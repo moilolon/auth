@@ -64,7 +64,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   their versions, and `@supabase/ssr` returns its client typed against the other.
 - `.github/workflows/checks.yml` (job `checks`, the status the `main` ruleset requires) runs the
   tests on every pull request.
-- It is published to npm by `.github/workflows/publish.yml` when a release is published, from
+- It is published to npm by `.github/workflows/publish.yml` when a release is published (or by
+  hand on a tag, `gh workflow run publish.yml --ref vX.Y.Z`, for a tag whose copy of the workflow
+  has that trigger), from
   the `npm` environment (which has to admit the tags `v*`), with provenance and no stored token:
   npm trusts the workflow (trusted publishing, OIDC; npm 11.5.1 and Node 22.14 at least). The
   trusted publisher on npmjs.com names `moilolon/auth`, `publish.yml` and the environment `npm`,
