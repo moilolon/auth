@@ -13,17 +13,65 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 
 ## Structure
 
-- `src/` is the package and `test/` its tests (`npm test`, `node:test`, no network: Supabase's
-  answers are faked). What each piece does and the variables a site sets are in the README
-  (*What it includes*, *Configuration*): that table is the contract, and a change to it changes
-  every site that installs the package.
+- `src/` is the package and `test/` its tests. What each piece does and the variables a site sets
+  are in the README (*What it includes*, *Configuration*): that table is the contract, and a
+  change to it changes every site that installs the package.
 - The package holds no key and knows no table. It never clears a session because a renewal
   failed on a rate limit (429) or on the network: only a token Supabase calls invalid does.
+- **Compiled, not sources.** It publishes `dist/` (JavaScript as ES modules, with `.d.ts`),
+  built by `tsc` in `prepack`. Sources would make every site list it in `transpilePackages` and
+  compile TypeScript from `node_modules`, and Node refuses to type-strip files there. Source
+  imports end in `.ts` (`rewriteRelativeImportExtensions` turns them into `.js`), and imports of
+  `next/...` end in `.js` because `next` has no `exports` map. TypeScript is limited to syntax
+  Node can strip (`erasableSyntaxOnly`), so the tests run the sources directly.
+- **`npm test`** is the whole check: `tsc` on `src/` and `test/`, the build, and `node --test`
+  (`node:test`, tests in TypeScript). No network: Supabase is a fake `fetch` that serves the
+  signing keys and answers the token endpoint, and the tokens are signed in the test with a key
+  made there. `checks.yml` is the workbench template, unchanged: it runs `npm ci` and `npm test`.
+- **Layout.** The logic takes what it needs as arguments and does not import `next`:
+  `config.ts` (the environment), `cookies.ts` (cookie options), `client.ts` (the Supabase client
+  and the refresh guard), `session.ts` (`getClaims`, `requireRoleWith`, the redirects),
+  `safe-next.ts`, `matcher.ts`. Only `next.ts` imports Next.js (`cookies()`, `headers()`,
+  `redirect`, `NextResponse`) and binds the rest to a request.
+- **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops the
+  session, and supabase-js drops it after a 429 (spike S2). The client wraps `fetch`: a refresh
+  that answers 429 or 5xx, or throws, is recorded, and from then on its cookie removals are not
+  written. A network error or 5xx is also turned into a final 429, because supabase-js would
+  otherwise retry for up to 30 s. A refresh Supabase rejects (400/401, `refresh_token_not_found`…)
+  still clears. **A sign-out always clears:** `createSessionClient` wraps `client.auth.signOut`, so
+  that whatever the sign-out did (with an expired token it refreshes first, and that refresh may
+  get a 429, a 5xx or the network, with scope `global` or `local`), the session cookies (`sb-…-auth-token`
+  and its chunks) are removed afterwards, written past the guard. Sites keep calling
+  `client.auth.signOut()`; there is no separate helper. The same wrapper cuts `provider_token` and `provider_refresh_token`
+  from the token endpoint's answers, so the GitHub token never reaches the cookie.
+- **The cookie.** `httpOnly`, `sameSite=lax`, `path=/`, set explicitly; `domain` is
+  `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
+  domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is
+  `@supabase/ssr`'s default, `sb-<project ref>-auth-token`, the same on every site.
+- **`next` and «no access».** `updateSession` copies the URL asked for into the request header
+  `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
+  whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and `requireRole` sends it as `?next=`, after `safeNext`;
+  without the proxy on that route, `requireRole(role, { next })`, where `next` must be an
+  absolute URL (`https://site/page`): the sign-in is on another host, so a relative one would
+  resolve there, and `requireRole` throws on it. `safeNext` also checks the normalised result,
+  so dot segments (`/.//evil.com`) cannot rebuild `//host`. The «no access» page is
+  `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5 has to serve that path.
+- Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
+  `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there. `updateSession` skips a
+  last path segment with a dot (`/messages/a.b`, taken for a file), so a private dynamic route
+  whose last segment has a dot is never refreshed there.
+- `next`, `@supabase/ssr` and `@supabase/supabase-js` are peer dependencies: the site owns
+  their versions, and `@supabase/ssr` returns its client typed against the other.
 - `.github/workflows/checks.yml` (job `checks`, the status the `main` ruleset requires) runs the
   tests on every pull request.
-- It is published to npm by its own workflow when a release is published, from the `npm`
-  environment, with provenance and no stored token. A version reaches the sites as a Dependabot
-  pull request in each one.
+- It is published to npm by `.github/workflows/publish.yml` when a release is published, from
+  the `npm` environment (which has to admit the tags `v*`), with provenance and no stored token:
+  npm trusts the workflow (trusted publishing, OIDC; npm 11.5.1 and Node 22.14 at least). The
+  trusted publisher on npmjs.com names `moilolon/auth`, `publish.yml` and the environment `npm`,
+  and has to allow `npm publish` (a publisher made after 2026-09-03 allows only `npm stage
+  publish` until told otherwise). The release is made by the release app, whose token does
+  start workflows (`GITHUB_TOKEN`'s would not). A version reaches the sites as a Dependabot pull
+  request in each one.
 - `assets/draw-images.ps1` (`powershell -NoProfile -File assets/draw-images.ps1`) draws, from
   shapes, the README cover (`cover.png`), the icon (`icon.png`, also the project's icon in Orca)
   and the GitHub social preview (`social-preview.png`, uploaded by hand in Settings). The base is

@@ -1,0 +1,65 @@
+name: Publish to npm
+
+# When a release is published (release.yml creates it, as the release app, when a pull request that
+# asks for a version is merged), this publishes that version to npm. There is no stored token: npm
+# trusts the identity of this workflow (trusted publishing, OIDC), and the release is published
+# with its provenance. It runs from the environment "npm", which the trusted publisher on npm
+# names, and which has to admit the tags v*: a release runs on its tag, not on main.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    permissions:
+      contents: read
+      # What lets npm exchange this run's identity for the right to publish
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Node of the Volta pin in package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          registry-url: https://registry.npmjs.org
+          # Never a cache in a release build
+          package-manager-cache: false
+
+      # Trusted publishing needs npm 11.5.1 or later (and Node 22.14 or later)
+      - name: Check the npm version
+        run: |
+          node -e '
+            const [major, minor, patch] = require("node:child_process").execSync("npm --version").toString().trim().split(".").map(Number);
+            console.log(`npm ${major}.${minor}.${patch}`);
+            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
+            if (!ok) { console.error("Trusted publishing needs npm 11.5.1 or later"); process.exit(1); }'
+
+      # The tag and the version in package.json are the same release
+      - name: Check the tag against package.json
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          if [ "v$VERSION" != "$TAG" ]; then
+            echo "The release is $TAG but package.json says $VERSION" >&2
+            exit 1
+          fi
+
+      - run: npm ci --ignore-scripts
+
+      # The tests, the types and the build, as the checks ran them
+      - run: npm test
+
+      - run: npm publish --provenance --access public

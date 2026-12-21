@@ -34,10 +34,10 @@ It is written for my own sites, and it is public so that they can install it wit
 
 | Piece | What it does |
 | --- | --- |
-| Server clients | The Supabase clients a site uses on the server, with the session cookie set for the whole domain |
-| `updateSession` | What a site calls from its `proxy.ts` to renew the session on the routes that need it |
-| `getSession`, `requireRole` | Who is visiting, read from a verified token; a page for one role sends anyone else to the sign-in or to «no access» |
-| `safeNext` | Where the sign-in may send the visitor back: only the sites on the list |
+| `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token |
+| `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page |
+| `getSession`, `requireRole` | Who is visiting, read from a verified token; a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
+| `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
 
 ---
 
@@ -56,8 +56,14 @@ flowchart LR
 The session lives in a cookie of the whole domain that JavaScript cannot read. The browser never
 talks to Supabase: signing in, coming back and reading data all go through each site's server.
 A site renews the session in its `proxy.ts`, only on its private routes, so the public pages stay
-static. The role comes inside the token, written by the Supabase project and never by the
-visitor, and it is checked against the token's signature, not against what the cookie says.
+static. The role comes inside the token, as the claim `user_role`, written by the Supabase project and
+never by the visitor, and it is checked against the token's signature, not against what the
+cookie says.
+
+A renewal that fails because Supabase is busy (a 429) or unreachable never closes the session:
+the cookie stays as it was and the next request tries again. Only a token that Supabase itself
+calls invalid closes it. Signing out (`client.auth.signOut()`) always clears the cookies, even
+when the token had expired and Supabase is busy or unreachable.
 
 ### 🔐 What is public
 
@@ -75,8 +81,11 @@ A site that uses the package sets these variables:
 | `SUPABASE_URL` | Preview and Production | The address of the Supabase project |
 | `SUPABASE_PUBLISHABLE_KEY` | Preview and Production | Its publishable key |
 | `AUTH_COOKIE_DOMAIN` | Production only | `.moilolon.com`. Without it the cookie belongs to the site's own host, which is what a preview and `localhost` need |
-| `AUTH_LOGIN_URL` | Optional | Where the sign-in is. By default, the one of `moilolon.com` |
-| `AUTH_ALLOWED_HOSTS` | Optional | The sites the sign-in may send back to. By default, the ones in production |
+| `AUTH_LOGIN_URL` | Optional | Where the sign-in is. By default, `https://moilolon.com/login`; «no access» is `/no-access` on the same host |
+| `AUTH_ALLOWED_HOSTS` | Optional | The sites the sign-in may send back to, comma separated and exact (`localhost:3000` for local work; never a wildcard). By default, `moilolon.com`, `portfolio.moilolon.com` and `dashboard.moilolon.com` |
+
+The cookie is always `secure`, except under `next dev` with no `AUTH_COOKIE_DOMAIN`, where the page
+is plain `http` and Safari would drop it.
 
 ---
 
@@ -85,14 +94,41 @@ A site that uses the package sets these variables:
 In a site:
 
 ```bash
-npm install @moilolon/auth
+npm install @moilolon/auth @supabase/ssr @supabase/supabase-js
+```
+
+`proxy.ts` (Next.js reads the matcher as a literal, so it is written out; `authMatcher` gives
+the same list to check it against):
+
+```ts
+import type { NextRequest } from "next/server";
+import { updateSession } from "@moilolon/auth";
+
+export const proxy = (request: NextRequest) => updateSession(request);
+
+export const config = { matcher: ["/messages/:path*", "/api/session"] };
+```
+
+A last path segment with a dot (`/messages/a.b`) is taken for a file and is not renewed. Where a
+route has no `proxy.ts`, `requireRole("owner", { next })` takes an absolute `next`
+(`https://site/page`).
+
+A private page:
+
+```ts
+import { requireRole } from "@moilolon/auth";
+
+export default async function Page() {
+  const session = await requireRole("owner"); // the sign-in with ?next=, or «no access»
+  return <p>{session.email}</p>;
+}
 ```
 
 In this repo:
 
 ```bash
 npm install
-npm test
+npm test   # types, build and tests; no network
 ```
 
 ---
