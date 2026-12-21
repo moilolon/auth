@@ -1,0 +1,28 @@
+name: Run the checks
+
+# What a pull request must pass: the job "checks" is the status the main ruleset requires.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      # The Node of the Volta pin in package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+
+      - if: hashFiles('package-lock.json') != ''
+        run: npm ci
+
+      - run: npm test

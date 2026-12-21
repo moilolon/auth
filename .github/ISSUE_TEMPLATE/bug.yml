@@ -1,0 +1,36 @@
+name: Something is broken
+description: Something does not do what it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: What you see, with the error message if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. …
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release or the commit where you see it, if you know it.
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Environment, screenshots or logs that help.

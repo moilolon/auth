@@ -1,0 +1,67 @@
+name: Publish the release
+
+# When a pull request that asks for a release is merged, its squash commit already carries the new
+# version (version.yml put it in the branch): this tags that commit as vX.Y.Z and publishes the
+# release, with notes grouped by label (.github/release.yml), as the release app.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+jobs:
+  plan:
+    # Only the squash of a pull request ("… (#12)") can release: a direct push never starts a runner.
+    if: contains(github.event.head_commit.message, '(#')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      pr: ${{ steps.plan.outputs.pr }}
+      level: ${{ steps.plan.outputs.level }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: node .github/scripts/release.mjs plan
+
+  # Its own job: the environment (and with it a deployment) is entered only when there is a
+  # release to publish.
+  publish:
+    needs: plan
+    if: needs.plan.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          PR: ${{ needs.plan.outputs.pr }}
+          LEVEL: ${{ needs.plan.outputs.level }}
+        run: node .github/scripts/release.mjs publish

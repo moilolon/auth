@@ -1,0 +1,23 @@
+# How GitHub groups the notes of a release (.github/workflows/release.yml), by the labels the
+# pull requests carry. A pull request goes in the first group one of its labels matches.
+changelog:
+  categories:
+    - title: Breaking changes
+      labels:
+        - breaking
+    - title: Features
+      labels:
+        - enhancement
+    - title: Fixes
+      labels:
+        - bug
+        - hotfix
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Other changes
+      labels:
+        - "*"

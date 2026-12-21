@@ -1,0 +1,30 @@
+name: Proposal
+description: An improvement or a change, whether you would make it or not.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Pull requests are closed to anyone who is not a collaborator. If the proposal goes ahead
+        and you want to make it, this is where we agree how your work comes in (`CONTRIBUTING.md`).
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem it solves
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you propose
+    validations:
+      required: true
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: Would you make it?
+      options:
+        - No, I am only proposing it
+        - Yes, if you agree
+    validations:
+      required: true

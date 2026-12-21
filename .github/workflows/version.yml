@@ -1,0 +1,72 @@
+name: Bump the version
+
+# A pull request whose title asks for a release (feature, bugfix, hotfix or a breaking "!")
+# carries the next version in its own branch, written by the release app, so the squash commit
+# already has it. It also gets its version and size labels. pull_request_target: the workflow and
+# the script are read from main, never from the pull request, and nothing of its branch is run;
+# only so can the app's key be used here.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: version-${{ github.event.pull_request.number }}
+
+jobs:
+  plan:
+    # Dependabot's pull requests release nothing, and their token cannot write labels.
+    if: >-
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    outputs:
+      bump: ${{ steps.plan.outputs.bump }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+        run: node .github/scripts/release.mjs pr
+
+  # Its own job: the environment (and with it a deployment) is entered only when there is a bump
+  # to write.
+  bump:
+    needs: plan
+    if: needs.plan.outputs.bump == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release
+    # Reading the pull request needs its own permission: a job with none inherits contents only.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+
+      - uses: actions/create-github-app-token@v3
+        id: app
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/release.mjs bump

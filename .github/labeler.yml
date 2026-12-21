@@ -1,0 +1,125 @@
+# Labels a pull request by its branch and by the files it changes (.github/workflows/labeler.yml).
+# The first block is the same in every moilolon repo and comes from workbench's reference: change
+# it there, not here. The branch gives the type, as the Git conventions name branches
+# (<type>/<description>). Top-level entries of a label are AND-ed: alternatives go inside "any".
+# The version labels (major, minor, patch) and the size ones come from version.yml; release and
+# breaking, from release.yml.
+
+# --- By type (the branch) ---
+
+enhancement:
+  - head-branch: ["^feature/"]
+
+bug:
+  - head-branch: ["^bugfix/"]
+
+hotfix:
+  - head-branch: ["^hotfix/"]
+
+refactor:
+  - head-branch: ["^refactor/"]
+
+style:
+  - head-branch: ["^style/"]
+
+maintenance:
+  - head-branch: ["^chore/"]
+
+documentation:
+  - any:
+      - changed-files:
+          - any-glob-to-any-file:
+              - "**/README.md"
+              - "docs/**"
+              - "LICENSE"
+      - head-branch: ["^docs/"]
+
+tests:
+  - any:
+      - changed-files:
+          - any-glob-to-any-file:
+              - "test/**"
+              - "tests/**"
+              - "**/*.test.*"
+              - "**/*.spec.*"
+      - head-branch: ["^test/"]
+
+# --- By content (the files) ---
+
+ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+
+# package.json and its lock are left out: every release changes their version.
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".npmrc"
+          - "requirements*.txt"
+          - "pyproject.toml"
+
+claude:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".claude/**"
+          - "**/CLAUDE.md"
+
+config:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".gitignore"
+          - ".gitattributes"
+          - ".editorconfig"
+          - "tsconfig*.json"
+          - "eslint.config.*"
+          - "vercel.json"
+
+images:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "assets/**"
+          - "**/*.png"
+          - "**/*.svg"
+          - "**/*.jpg"
+          - "**/*.webp"
+          - "**/*.ico"
+
+# --- By technology (the extension) ---
+
+javascript:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.js"
+          - "**/*.mjs"
+          - "**/*.cjs"
+
+typescript:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.ts"
+          - "**/*.tsx"
+
+python:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.py"
+
+powershell:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.ps1"
+
+web:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*.html"
+          - "**/*.css"
+
+# --- This repo's own labels: one per part of it, each with its description in the line above ---
+
+# The package's code
+package:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/**"
