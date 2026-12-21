@@ -1,6 +1,6 @@
 {
   "name": "@moilolon/auth",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The session the moilolon.com Next.js sites share, on top of Supabase Auth",
   "license": "MIT",
   "type": "module",
