@@ -26,7 +26,7 @@ const env = {
 
 let server: ReturnType<typeof spawn> | undefined;
 after(async () => {
-  if (server && server.exitCode === null) {
+  if (server && server.exitCode === null && server.signalCode === null) {
     server.kill();
     await once(server, "exit");
   }
