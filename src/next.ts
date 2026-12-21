@@ -1,10 +1,13 @@
 // The Next.js side: the clients bound to a request, `updateSession`, `getSession` and
 // `requireRole`. The logic is in the other files and takes what it needs as arguments, so the
 // tests run it without a Next.js server. Imports end in `.js` because `next` has no `exports`
-// map: Node's ES modules need the full file name.
+// map: Node's ES modules need the full file name. `next/navigation` cannot: Turbopack fails to
+// build a route that imports it with the extension. So it is `#next/navigation`, which
+// `package.json` resolves without it for Next's server code (the `react-server` condition) and
+// with it for Node.
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { cookies, headers } from "next/headers.js";
-import { redirect } from "next/navigation.js";
+import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
