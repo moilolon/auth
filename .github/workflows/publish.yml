@@ -5,9 +5,14 @@ name: Publish to npm
 # trusts the identity of this workflow (trusted publishing, OIDC), and the release is published
 # with its provenance. It runs from the environment "npm", which the trusted publisher on npm
 # names, and which has to admit the tags v*: a release runs on its tag, not on main.
+#
+# It can also be run by hand on a tag, if the release did not start it:
+#   gh workflow run publish.yml --ref vX.Y.Z
+# The tag has to carry this trigger in its own copy of the file.
 on:
   release:
     types: [published]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -49,11 +54,17 @@ jobs:
       # The tag and the version in package.json are the same release
       - name: Check the tag against package.json
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          # A run by hand has no release in its event: its tag is the ref it runs on
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
+          if [ "$REF_TYPE" != "tag" ]; then
+            echo "Run this on a tag (vX.Y.Z), not on the $REF_TYPE $TAG" >&2
+            exit 1
+          fi
           VERSION="$(node -p 'require("./package.json").version')"
           if [ "v$VERSION" != "$TAG" ]; then
-            echo "The release is $TAG but package.json says $VERSION" >&2
+            echo "The tag is $TAG but package.json says $VERSION" >&2
             exit 1
           fi
 
