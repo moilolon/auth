@@ -22,7 +22,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   built by `tsc` in `prepack`. Sources would make every site list it in `transpilePackages` and
   compile TypeScript from `node_modules`, and Node refuses to type-strip files there. Source
   imports end in `.ts` (`rewriteRelativeImportExtensions` turns them into `.js`), and imports of
-  `next/...` end in `.js` because `next` has no `exports` map. TypeScript is limited to syntax
+  `next/...` end in `.js` because `next` has no `exports` map (except `next/navigation`: Turbopack
+  cannot build it with the extension, so it is the subpath import `#next/navigation` of
+  `package.json`, which drops it under `react-server`; `test/next-build.test.ts` builds and starts
+  `test/fixtures/next-app`). TypeScript is limited to syntax
   Node can strip (`erasableSyntaxOnly`), so the tests run the sources directly.
 - **`npm test`** is the whole check: `tsc` on `src/` and `test/`, the build, and `node --test`
   (`node:test`, tests in TypeScript). No network: Supabase is a fake `fetch` that serves the
