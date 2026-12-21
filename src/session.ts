@@ -71,3 +71,15 @@ export async function requireRoleWith(
   if (session.role !== role) return context.redirect(noAccessUrl(context.config));
   return session;
 }
+
+/**
+ * `requireRole(role, { next })` has no host to resolve a relative `next` against (the sign-in is
+ * on another host, so `/messages` would send the visitor to the sign-in's host): it must be an
+ * absolute URL. Throws on anything else.
+ */
+export function assertAbsoluteNext(next: string): string {
+  if (!URL.canParse(next)) {
+    throw new Error(`requireRole: options.next must be an absolute URL (https://site/page), not "${next}"`);
+  }
+  return next;
+}

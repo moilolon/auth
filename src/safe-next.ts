@@ -34,7 +34,10 @@ export function safeNext(url: string | null | undefined, options: SafeNextOption
       return null;
     }
     if (parsed.origin !== PLACEHOLDER) return null;
-    return parsed.pathname + parsed.search + parsed.hash;
+    const result = parsed.pathname + parsed.search + parsed.hash;
+    // Removing dot segments can leave `//host` (`/.//evil.com`): check what comes out, not what went in.
+    if (result.startsWith("//") || result.startsWith("/\\")) return null;
+    return result;
   }
 
   let parsed: URL;

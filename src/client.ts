@@ -99,6 +99,8 @@ export function guardFetch(base: Fetch, state: RefreshState): Fetch {
   };
 }
 
+// `sb-<project ref>-auth-token`, and its chunks `.0`, `.1`…
+const SESSION_COOKIE = /^sb-.+-auth-token(\.\d+)?$/;
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
 export interface SessionClient {
@@ -128,6 +130,22 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     },
     global: { fetch: guardFetch(deps.fetch ?? fetch, state) },
   });
+  // A sign-out always clears the cookies. With an expired access token supabase-js refreshes
+  // first, and if that refresh fails for a 429, a 5xx or the network it returns without removing
+  // the session (and the guard drops the removals it did ask for): the visitor would stay signed
+  // in. So whatever signOut did, the removals are written here, past the guard.
+  const signOut = client.auth.signOut.bind(client.auth);
+  client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
+    try {
+      return await signOut(...args);
+    } finally {
+      const removals: CookieToSet[] = store
+        .getAll()
+        .filter(({ name }) => SESSION_COOKIE.test(name))
+        .map(({ name }) => ({ name, value: "", options: { ...cookieOptions(config), maxAge: 0 } }));
+      if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
+    }
+  };
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the
   // ES module one: the same class, which TypeScript sees as two.
   return { client: client as unknown as SupabaseClient, state };

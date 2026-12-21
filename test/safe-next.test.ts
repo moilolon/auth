@@ -89,6 +89,15 @@ describe("a path of the same site cannot leave it", () => {
   }
 });
 
+describe("dot segments cannot rebuild a protocol-relative URL", () => {
+  const inputs = ["/.//evil.com", "/..//evil.com", "/%2e//evil.com", "/%2E%2E//evil.com", "/a/..//evil.com", "/.//evil.com/x?y#z"];
+  for (const url of inputs) {
+    it(url, () => {
+      assert.equal(safeNext(url, { allowedHosts: ["moilolon.com"] }), null);
+    });
+  }
+});
+
 describe("the list", () => {
   it("is the production one by default", () => {
     assert.deepEqual(allowedHosts({}), hosts);

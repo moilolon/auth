@@ -57,7 +57,7 @@ jobs:
             exit 1
           fi
 
-      - run: npm ci
+      - run: npm ci --ignore-scripts
 
       # The tests, the types and the build, as the checks ran them
       - run: npm test

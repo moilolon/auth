@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
-import { readSession, requireRoleWith } from "../src/session.ts";
+import { assertAbsoluteNext, readSession, requireRoleWith } from "../src/session.ts";
 import { fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, testConfig } from "./helpers.ts";
 
 class Redirected extends Error {
@@ -17,9 +17,13 @@ const redirect = (url: string): never => {
 
 const config = testConfig();
 
+let lastCalls: { method: string; url: string }[] = [];
+const askedSupabaseToCheck = () => lastCalls.some((call) => call.url.includes("/auth/v1/user"));
+
 async function setup(cookiesFor: (key: Awaited<ReturnType<typeof makeKey>>) => Promise<{ name: string; value: string }[]>) {
   const key = await makeKey();
   const supabase = fakeSupabase({ keys: [key] });
+  lastCalls = supabase.calls;
   const { client } = createSessionClient(config, memoryStore(await cookiesFor(key)).store, { fetch: supabase.fetch });
   return client;
 }
@@ -97,6 +101,7 @@ describe("requireRole", () => {
     });
     const out = await outcome(ask(client));
     assert.notEqual(out, "allowed");
+    assert.ok(askedSupabaseToCheck(), "Supabase was asked, and answered 401: that is the rejection");
   });
 
   it("the role, but the payload was edited after signing: treated as no session", async () => {
@@ -119,6 +124,7 @@ describe("requireRole", () => {
       return [sessionCookie(token)];
     });
     assert.notEqual(await outcome(ask(client)), "allowed");
+    assert.ok(askedSupabaseToCheck(), "Supabase was asked, and answered 401: that is the rejection");
   });
 });
 
@@ -132,4 +138,15 @@ describe("getSession", () => {
     assert.equal(session?.role, null);
     assert.equal(session?.userId, "11111111-1111-4111-8111-111111111111");
   });
+});
+
+describe("assertAbsoluteNext", () => {
+  it("lets an absolute URL through", () => {
+    assert.equal(assertAbsoluteNext("https://dashboard.moilolon.com/messages"), "https://dashboard.moilolon.com/messages");
+  });
+  for (const value of ["/messages", "messages", "//dashboard.moilolon.com/x", ""]) {
+    it(`refuses ${JSON.stringify(value)} with a clear message`, () => {
+      assert.throws(() => assertAbsoluteNext(value), /must be an absolute URL/);
+    });
+  }
 });

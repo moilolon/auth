@@ -102,6 +102,10 @@ export function memoryStore(initial: { name: string; value: string }[] = []): Re
 export interface FakeSupabaseOptions {
   keys?: TestKey[];
   /** What `/auth/v1/token` answers; a function, or a ready `Response` factory. */
+  /** What `/auth/v1/user` answers (supabase-js asks it to check a token it cannot verify itself). Default: 401. */
+  user?: () => Response | Promise<Response>;
+  /** What `/auth/v1/logout` answers. Default: no route. */
+  logout?: () => Response | Promise<Response>;
   token?: (request: { url: URL; grant: string | null; body: unknown }) => Response | Promise<Response>;
 }
 
@@ -122,6 +126,10 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
     if (url.pathname.endsWith("/.well-known/jwks.json")) {
       return json(200, { keys: (options.keys ?? []).map((key) => key.jwk) });
     }
+    if (url.pathname.endsWith("/auth/v1/user")) {
+      return options.user ? options.user() : json(401, { code: "bad_jwt", message: "invalid JWT" });
+    }
+    if (url.pathname.endsWith("/auth/v1/logout") && options.logout) return options.logout();
     if (url.pathname.endsWith("/auth/v1/token") && options.token) {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
       return options.token({ url, grant: url.searchParams.get("grant_type"), body });

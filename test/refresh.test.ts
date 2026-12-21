@@ -51,8 +51,11 @@ describe("a refresh that fails but says nothing about the token leaves the sessi
   });
 
   for (const status of [500, 502, 503, 504]) {
-    it(`a ${status} from Supabase: the cookie is not cleared`, async () => {
-      const { recorded, state } = await run(() => json(status, { message: "unavailable" }));
+    it(`a ${status} from Supabase: the cookie is not cleared, with no retry`, async () => {
+      const started = Date.now();
+      const { recorded, state, refreshes } = await run(() => json(status, { message: "unavailable" }));
+      assert.equal(refreshes, 1, "no retry: supabase-js would wait up to 30 s");
+      assert.ok(Date.now() - started < 2000);
       assert.equal(state.transientFailure, true);
       assert.deepEqual(recorded.writes, []);
     });
@@ -125,4 +128,27 @@ describe("a token that Supabase declares invalid closes the session", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     assert.ok(clears(recorded.writes).length > 0);
   });
+
+  // With an expired access token, signing out first refreshes; whatever happens to that refresh,
+  // the cookies must be cleared.
+  const failures: [string, () => Response][] = [
+    ["a 429", () => json(429, { code: "over_request_rate_limit", message: "slow down" })],
+    ["a network error", () => { throw new TypeError("fetch failed"); }],
+    ["a 503", () => json(503, { message: "unavailable" })],
+  ];
+  for (const [name, token] of failures) {
+    for (const scope of ["global", "local"] as const) {
+      it(`a ${scope} sign-out with an expired token clears the cookie when the refresh gets ${name}`, async () => {
+        const { key, cookie } = await expiredSession();
+        const supabase = fakeSupabase({ keys: [key], token, logout: () => new Response(null, { status: 204 }) });
+        const recorded = memoryStore([cookie]);
+        const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
+        await client.auth.signOut({ scope });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const removals = clears(recorded.writes);
+        assert.ok(removals.length > 0, "the session cookie was cleared");
+        assert.ok(removals.every((write) => write.value === "" && write.options.maxAge === 0 && write.options.httpOnly === true));
+      });
+    }
+  }
 });

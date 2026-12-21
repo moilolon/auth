@@ -80,6 +80,22 @@ describe("updateSession", () => {
     assert.deepEqual(setCookies(response), []);
   });
 
+  it("a cookie that names a real kid with another alg is no session, not an error", async () => {
+    const key = await makeKey();
+    // Not expired: the key is only imported once the expiry has passed its check.
+    const [, payload, signature] = (await signToken(key, { user_role: "owner" })).split(".");
+    const header = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: key.kid })).toString("base64url");
+    const unknown = Buffer.from(JSON.stringify({ alg: "XX999", typ: "JWT", kid: key.kid })).toString("base64url");
+    for (const h of [header, unknown]) {
+      const crafted = sessionCookie(`${h}.${payload}.${signature}`);
+      const request = new NextRequest("https://dashboard.moilolon.com/messages", { headers: { cookie: `${crafted.name}=${crafted.value}` } });
+      const supabase = fakeSupabase({ keys: [key] });
+      const response = await updateSession(request, { fetch: supabase.fetch });
+      assert.equal(response.status, 200);
+      assert.deepEqual(setCookies(response), []);
+    }
+  });
+
   it("an invalid token clears the cookie on the response", async () => {
     const { key, request } = await expiredRequest();
     const supabase = fakeSupabase({ keys: [key], token: () => json(400, { code: "refresh_token_not_found", message: "Invalid Refresh Token" }) });

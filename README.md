@@ -62,7 +62,8 @@ cookie says.
 
 A renewal that fails because Supabase is busy (a 429) or unreachable never closes the session:
 the cookie stays as it was and the next request tries again. Only a token that Supabase itself
-calls invalid closes it.
+calls invalid closes it. Signing out (`client.auth.signOut()`) always clears the cookies, even
+when the token had expired and Supabase is busy or unreachable.
 
 ### 🔐 What is public
 
@@ -107,6 +108,10 @@ export const proxy = (request: NextRequest) => updateSession(request);
 
 export const config = { matcher: ["/messages/:path*", "/api/session"] };
 ```
+
+A last path segment with a dot (`/messages/a.b`) is taken for a file and is not renewed. Where a
+route has no `proxy.ts`, `requireRole("owner", { next })` takes an absolute `next`
+(`https://site/page`).
 
 A private page:
 

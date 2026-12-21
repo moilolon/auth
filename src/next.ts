@@ -9,7 +9,7 @@ import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
 import { isRefreshable } from "./matcher.ts";
-import { readSession, requireRoleWith, type Session } from "./session.ts";
+import { assertAbsoluteNext, readSession, requireRoleWith, type Session } from "./session.ts";
 
 /** The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as `?next=`. */
 export const NEXT_HEADER = "x-moilolon-next";
@@ -96,8 +96,13 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
     },
   };
   const { client } = createSessionClient(readConfig(), store, deps);
-  // Verifying the token is what renews it when it has expired.
-  await client.auth.getClaims();
+  // Verifying the token is what renews it when it has expired. A cookie that cannot be verified
+  // (a real `kid` with another `alg`, an unknown `alg`) is no session, not a 500 on every route.
+  try {
+    await client.auth.getClaims();
+  } catch {
+    // no session
+  }
   return response;
 }
 
@@ -108,11 +113,11 @@ export async function getSession(): Promise<Session | null> {
 
 /**
  * The session, if it has the role; for a page or a route. No session redirects to the sign-in
- * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`);
+ * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`, which must be an absolute URL);
  * a session without the role redirects to the «no access» page.
  */
 export async function requireRole(role: string, options: { next?: string } = {}): Promise<Session> {
   const config = readConfig();
-  const next = options.next ?? (await headers()).get(NEXT_HEADER);
+  const next = options.next === undefined ? (await headers()).get(NEXT_HEADER) : assertAbsoluteNext(options.next);
   return requireRoleWith(await createClient(), role, { config, next, redirect });
 }
