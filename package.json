@@ -1,11 +1,57 @@
 {
-  "name": "auth",
+  "name": "@moilolon/auth",
   "version": "0.0.0",
-  "private": true,
+  "description": "The session the moilolon.com Next.js sites share, on top of Supabase Auth",
+  "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22" },
-  "volta": { "node": "24.22.3" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/moilolon/auth.git"
+  },
+  "homepage": "https://github.com/moilolon/auth#readme",
+  "bugs": {
+    "url": "https://github.com/moilolon/auth/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22"
+  },
+  "volta": {
+    "node": "24.22.3"
+  },
   "scripts": {
-    "test": "node --test"
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "prepack": "npm run build",
+    "test": "npm run typecheck && npm run build && node --test \"test/**/*.test.ts\""
+  },
+  "peerDependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.1",
+    "next": "^16.0.0"
+  },
+  "devDependencies": {
+    "@supabase/ssr": "0.12.7",
+    "@supabase/supabase-js": "2.120.1",
+    "@types/node": "26.6.12",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2"
   }
 }

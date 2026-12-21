@@ -1,0 +1,118 @@
+// The Next.js side: the clients bound to a request, `updateSession`, `getSession` and
+// `requireRole`. The logic is in the other files and takes what it needs as arguments, so the
+// tests run it without a Next.js server. Imports end in `.js` because `next` has no `exports`
+// map: Node's ES modules need the full file name.
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { cookies, headers } from "next/headers.js";
+import { redirect } from "next/navigation.js";
+import { NextResponse, type NextRequest } from "next/server.js";
+import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
+import { readConfig } from "./config.ts";
+import { isRefreshable } from "./matcher.ts";
+import { readSession, requireRoleWith, type Session } from "./session.ts";
+
+/** The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as `?next=`. */
+export const NEXT_HEADER = "x-moilolon-next";
+
+/**
+ * The Supabase client for server components, server actions and route handlers that only read
+ * the session. In a server component the cookies cannot be written; the `proxy.ts` of the site
+ * renews the token before the page runs, so a write that is refused is ignored.
+ */
+export async function createClient(): Promise<SupabaseClient> {
+  const jar = await cookies();
+  const store: CookieStore = {
+    getAll: () => jar.getAll(),
+    setAll: (list) => {
+      try {
+        for (const { name, value, options } of list) jar.set(name, value, options);
+      } catch {
+        // A server component: see above.
+      }
+    },
+  };
+  return createSessionClient(readConfig(), store).client;
+}
+
+/**
+ * The Supabase client for a route handler that signs someone in or out (the callback, the
+ * logout): reads the request's cookies and writes the session onto `response`, with the cache
+ * headers @supabase/ssr asks for. Build the response first, return that same one.
+ */
+export function createRouteClient(request: NextRequest | Request, response: NextResponse): SupabaseClient {
+  const store: CookieStore = {
+    getAll: () => parseCookieHeader(request.headers.get("cookie")),
+    setAll: (list, extraHeaders) => {
+      for (const { name, value, options } of list) response.cookies.set(name, value, options);
+      for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
+    },
+  };
+  return createSessionClient(readConfig(), store).client;
+}
+
+function parseCookieHeader(header: string | null): { name: string; value: string }[] {
+  if (!header) return [];
+  return header
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      const at = part.indexOf("=");
+      const name = at === -1 ? part : part.slice(0, at);
+      const value = at === -1 ? "" : part.slice(at + 1);
+      try {
+        return { name, value: decodeURIComponent(value) };
+      } catch {
+        return { name, value };
+      }
+    });
+}
+
+/**
+ * What a site calls from its `proxy.ts` to renew the token before the page runs. Return what it
+ * returns. It renews on the request too, so the page in this same request sees the new token
+ * and does not spend the already-rotated refresh token again, and it copies onto the response
+ * the cookies and the cache headers @supabase/ssr asks for. A refresh that fails for a 429 or
+ * the network leaves the cookie as it was.
+ */
+export async function updateSession(request: NextRequest, deps: ClientDeps = {}): Promise<NextResponse> {
+  const requestHeaders = new Headers(request.headers);
+  // Always overwritten: what the visitor sent in this header is never trusted.
+  requestHeaders.set(NEXT_HEADER, request.nextUrl.href);
+  let response = NextResponse.next({ request: { headers: requestHeaders } });
+  if (!isRefreshable(request.nextUrl.pathname)) return response;
+
+  const store: CookieStore = {
+    getAll: () => request.cookies.getAll(),
+    setAll: (list: CookieToSet[], extraHeaders) => {
+      for (const { name, value, options } of list) {
+        if (value === "") request.cookies.delete(name);
+        else request.cookies.set(name, value);
+      }
+      requestHeaders.set("cookie", request.headers.get("cookie") ?? "");
+      response = NextResponse.next({ request: { headers: requestHeaders } });
+      for (const { name, value, options } of list) response.cookies.set(name, value, options);
+      for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
+    },
+  };
+  const { client } = createSessionClient(readConfig(), store, deps);
+  // Verifying the token is what renews it when it has expired.
+  await client.auth.getClaims();
+  return response;
+}
+
+/** Who is visiting, or `null`: from a token whose signature was verified. */
+export async function getSession(): Promise<Session | null> {
+  return readSession(await createClient());
+}
+
+/**
+ * The session, if it has the role; for a page or a route. No session redirects to the sign-in
+ * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`);
+ * a session without the role redirects to the «no access» page.
+ */
+export async function requireRole(role: string, options: { next?: string } = {}): Promise<Session> {
+  const config = readConfig();
+  const next = options.next ?? (await headers()).get(NEXT_HEADER);
+  return requireRoleWith(await createClient(), role, { config, next, redirect });
+}

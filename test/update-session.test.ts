@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { NextRequest } from "next/server.js";
+import { NEXT_HEADER, updateSession } from "../src/next.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
+
+const saved = { ...process.env };
+beforeEach(() => {
+  process.env.SUPABASE_URL = SUPABASE_URL;
+  process.env.SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+  process.env.AUTH_COOKIE_DOMAIN = ".moilolon.com";
+});
+afterEach(() => {
+  process.env = { ...saved };
+});
+
+const expiredAt = () => Math.floor(Date.now() / 1000) - 60;
+
+async function expiredRequest(path = "/messages", headers: Record<string, string> = {}) {
+  const key = await makeKey();
+  const cookie = sessionCookie(await signToken(key, { user_role: "owner", exp: expiredAt() }), { expires_at: expiredAt() });
+  const request = new NextRequest(`https://dashboard.moilolon.com${path}`, {
+    headers: { cookie: `${cookie.name}=${cookie.value}`, ...headers },
+  });
+  return { key, cookie, request };
+}
+
+const setCookies = (response: Response) => response.headers.getSetCookie();
+
+describe("updateSession", () => {
+  it("renews an expired token: the cookie on the response, the same one on the request, and the cache headers", async () => {
+    const { key, request } = await expiredRequest();
+    const fresh = await signToken(key, { user_role: "owner" });
+    const supabase = fakeSupabase({
+      keys: [key],
+      token: () =>
+        json(200, {
+          access_token: fresh,
+          refresh_token: "refresh-token-2",
+          token_type: "bearer",
+          expires_in: 3600,
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          user: { id: "11111111-1111-4111-8111-111111111111" },
+        }),
+    });
+    const response = await updateSession(request, { fetch: supabase.fetch });
+
+    const header = setCookies(response).find((line) => line.startsWith(`${COOKIE_NAME}=`));
+    assert.ok(header, "the response sets the session cookie");
+    assert.match(header, /HttpOnly/i);
+    assert.match(header, /Secure/i);
+    assert.match(header, /SameSite=lax/i);
+    assert.match(header, /Domain=\.moilolon\.com/i);
+    assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+
+    // The page of this same request reads the renewed cookie, not the expired one.
+    const forwarded = response.headers.get("x-middleware-request-cookie") ?? "";
+    assert.ok(forwarded.includes(COOKIE_NAME), "the request carries the renewed cookie");
+    const value = decodeURIComponent(forwarded.split(`${COOKIE_NAME}=`)[1] ?? "").split(";")[0] ?? "";
+    assert.equal(decodeCookie(value).refresh_token, "refresh-token-2");
+  });
+
+  it("a 429 on the refresh sets no cookie at all: the session stays as it was", async () => {
+    const { key, request } = await expiredRequest();
+    const supabase = fakeSupabase({ keys: [key], token: () => json(429, { code: "over_request_rate_limit", message: "slow down" }) });
+    const response = await updateSession(request, { fetch: supabase.fetch });
+    assert.deepEqual(setCookies(response), []);
+    assert.equal(response.headers.get("x-middleware-request-cookie")?.includes("refresh") ?? false, false);
+  });
+
+  it("a network error on the refresh sets no cookie either", async () => {
+    const { key, request } = await expiredRequest();
+    const supabase = fakeSupabase({
+      keys: [key],
+      token: () => {
+        throw new TypeError("fetch failed");
+      },
+    });
+    const response = await updateSession(request, { fetch: supabase.fetch });
+    assert.deepEqual(setCookies(response), []);
+  });
+
+  it("an invalid token clears the cookie on the response", async () => {
+    const { key, request } = await expiredRequest();
+    const supabase = fakeSupabase({ keys: [key], token: () => json(400, { code: "refresh_token_not_found", message: "Invalid Refresh Token" }) });
+    const response = await updateSession(request, { fetch: supabase.fetch });
+    const header = setCookies(response).find((line) => line.startsWith(`${COOKIE_NAME}=`));
+    assert.ok(header);
+    assert.match(header, /Max-Age=0|Expires=Thu, 01 Jan 1970/i);
+  });
+
+  it("tells the page which URL was asked for, whatever the visitor sent in that header", async () => {
+    const { request } = await expiredRequest("/messages?id=3", { [NEXT_HEADER]: "https://evil.com/" });
+    const supabase = fakeSupabase({ token: () => json(429, {}) });
+    const response = await updateSession(request, { fetch: supabase.fetch });
+    assert.equal(response.headers.get(`x-middleware-request-${NEXT_HEADER}`), "https://dashboard.moilolon.com/messages?id=3");
+  });
+
+  it("does nothing for a file", async () => {
+    const { request } = await expiredRequest("/nav.js");
+    const supabase = fakeSupabase();
+    const response = await updateSession(request, { fetch: supabase.fetch });
+    assert.deepEqual(supabase.calls, []);
+    assert.deepEqual(setCookies(response), []);
+  });
+});
