@@ -136,6 +136,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // in. So whatever signOut did, the removals are written here, past the guard.
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
+    // `others` signs out the other sessions and keeps this one: its cookie stays.
+    const keepsThisSession = args[0]?.scope === "others";
     try {
       return await signOut(...args);
     } finally {
@@ -143,7 +145,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         .getAll()
         .filter(({ name }) => SESSION_COOKIE.test(name))
         .map(({ name }) => ({ name, value: "", options: { ...cookieOptions(config), maxAge: 0 } }));
-      if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
+      if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the

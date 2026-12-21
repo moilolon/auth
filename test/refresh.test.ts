@@ -151,4 +151,38 @@ describe("a token that Supabase declares invalid closes the session", () => {
       });
     }
   }
+
+  for (const domain of [".moilolon.com", undefined]) {
+    it(`the sign-out removals carry the cookie options${domain ? ` and the domain ${domain}` : ", with no domain when AUTH_COOKIE_DOMAIN is not set"}`, async () => {
+      const key = await makeKey();
+      const cookie = sessionCookie(await signToken(key, { user_role: "owner" }));
+      const supabase = fakeSupabase({ keys: [key], logout: () => new Response(null, { status: 204 }) });
+      const recorded = memoryStore([cookie]);
+      const config = testConfig(domain ? { AUTH_COOKIE_DOMAIN: domain } : {});
+      const { client } = createSessionClient(config, recorded.store, { fetch: supabase.fetch });
+      await client.auth.signOut();
+      const removals = clears(recorded.writes);
+      assert.ok(removals.length > 0);
+      // @supabase/ssr writes a host-only removal first; the one that applies is the last per name.
+      const last = [...new Map(removals.map((write) => [write.name, write])).values()];
+      for (const write of last) {
+        assert.equal(write.options.domain, domain);
+        assert.equal(write.options.path, "/");
+        assert.equal(write.options.sameSite, "lax");
+        assert.equal(write.options.httpOnly, true);
+        assert.equal(write.options.secure, true);
+      }
+    });
+  }
+
+  it("a sign-out with scope others leaves this device's cookie", async () => {
+    const key = await makeKey();
+    const cookie = sessionCookie(await signToken(key, { user_role: "owner" }));
+    const supabase = fakeSupabase({ keys: [key], logout: () => new Response(null, { status: 204 }) });
+    const recorded = memoryStore([cookie]);
+    const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
+    await client.auth.signOut({ scope: "others" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(clears(recorded.writes), []);
+  });
 });

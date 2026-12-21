@@ -101,11 +101,11 @@ export function memoryStore(initial: { name: string; value: string }[] = []): Re
 
 export interface FakeSupabaseOptions {
   keys?: TestKey[];
-  /** What `/auth/v1/token` answers; a function, or a ready `Response` factory. */
   /** What `/auth/v1/user` answers (supabase-js asks it to check a token it cannot verify itself). Default: 401. */
   user?: () => Response | Promise<Response>;
   /** What `/auth/v1/logout` answers. Default: no route. */
   logout?: () => Response | Promise<Response>;
+  /** What `/auth/v1/token` answers; a function, or a ready `Response` factory. */
   token?: (request: { url: URL; grant: string | null; body: unknown }) => Response | Promise<Response>;
 }
 
