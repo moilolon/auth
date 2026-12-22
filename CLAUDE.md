@@ -50,8 +50,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   only the verifiers of the project of `SUPABASE_URL`. When Supabase rejects a session, supabase-js
   removes them in several writes (each `-flow-<id>-code-verifier`, their index
   `-flows-code-verifier`, then the rest with the session): `updateSession` builds the response
-  again on each one, so it carries over what the earlier ones wrote. The same wrapper cuts `provider_token` and `provider_refresh_token`
-  from the token endpoint's answers, so the GitHub token never reaches the cookie.
+  again on each one, so it carries over what the earlier ones wrote. The same
+  wrapper cuts `provider_token` and `provider_refresh_token` from the token endpoint's answers, so the GitHub token never reaches the cookie.
 - **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh, `GET
   /auth/v1/user` and the sign-out fail after it, body included (a sign-out that fails still clears
   the cookies: see above; but without an answer the refresh token may stay valid at Supabase until
