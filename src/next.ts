@@ -13,10 +13,17 @@ import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSe
 import { readConfig } from "./config.ts";
 import { cookieRemoval, isVerifierCookie } from "./cookies.ts";
 import { isRefreshable } from "./matcher.ts";
-import { assertAbsoluteNext, readSession, requireRoleWith, type Session } from "./session.ts";
+import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
 
 /** The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as `?next=`. */
 export const NEXT_HEADER = "x-moilolon-next";
+
+/**
+ * The request header `updateSession` sets when Supabase did not answer and it could not verify the
+ * visitor, so that the page does not wait for it again. It can only deny: it carries no session, and
+ * `getSession` and `requireRole` answer «no session» when they see it.
+ */
+export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
 
 /**
  * The Supabase client for server components, server actions and route handlers that only read
@@ -98,6 +105,8 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   const requestHeaders = new Headers(request.headers);
   // Always overwritten: what the visitor sent in this header is never trusted.
   requestHeaders.set(NEXT_HEADER, request.nextUrl.href);
+  // Deleted on every request: only what is set below reaches the page.
+  requestHeaders.delete(UNREACHABLE_HEADER);
   let response = NextResponse.next({ request: { headers: requestHeaders } });
   if (!isRefreshable(request.nextUrl.pathname)) return response;
 
@@ -114,19 +123,30 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
       for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
     },
   };
-  const { client } = createSessionClient(readConfig(), store, deps);
+  const { client, state } = createSessionClient(readConfig(), store, deps);
   // Verifying the token is what renews it when it has expired. A cookie that cannot be verified
   // (a real `kid` with another `alg`, an unknown `alg`) is no session, not a 500 on every route.
+  let verified = false;
   try {
-    await client.auth.getClaims();
+    const { data, error } = await client.auth.getClaims();
+    verified = !error && !!data;
   } catch {
     // no session
+  }
+  // With a verified token (a renewal that got no answer while the old one is still valid) nothing
+  // is said: the page verifies for itself.
+  if (!verified && state.unreachable) {
+    requestHeaders.set(UNREACHABLE_HEADER, "1");
+    // The request headers Next.js forwards are written on the response; the cookies already there stay.
+    const forwarded = NextResponse.next({ request: { headers: requestHeaders } });
+    forwarded.headers.forEach((value, key) => response.headers.set(key, value));
   }
   return response;
 }
 
 /** Who is visiting, or `null`: from a token whose signature was verified. */
 export async function getSession(): Promise<Session | null> {
+  if ((await headers()).has(UNREACHABLE_HEADER)) return null;
   return readSession(await createClient());
 }
 
@@ -137,6 +157,8 @@ export async function getSession(): Promise<Session | null> {
  */
 export async function requireRole(role: string, options: { next?: string } = {}): Promise<Session> {
   const config = readConfig();
-  const next = options.next === undefined ? (await headers()).get(NEXT_HEADER) : assertAbsoluteNext(options.next);
+  const incoming = await headers();
+  const next = options.next === undefined ? incoming.get(NEXT_HEADER) : assertAbsoluteNext(options.next);
+  if (incoming.has(UNREACHABLE_HEADER)) return redirect(loginRedirectUrl(config, next));
   return requireRoleWith(await createClient(), role, { config, next, redirect });
 }

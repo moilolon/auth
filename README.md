@@ -35,8 +35,8 @@ It is written for my own sites, and it is public so that they can install it wit
 | Piece | What it does |
 | --- | --- |
 | `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token |
-| `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page |
-| `getSession`, `requireRole` | Who is visiting, read from a verified token; a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
+| `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`, which it removes from whatever the browser sent |
+| `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
 | `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
 | `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
 
@@ -72,9 +72,17 @@ call counts as unreachable and the cookie stays. The request then has no session
 sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
 renewal of a token with less than 90 seconds left: that token is still verified and used.
 
-The 5 seconds are per call, not per request. `proxy.ts` and the page each ask on their own, so one
-endpoint that hangs holds a request for about 10 seconds, and in the worst case (the renewal and
-the signing keys both hang) about 20.
+The 5 seconds are per call. On the routes of `proxy.ts`, when `updateSession` gets no answer and
+cannot verify the visitor, the page does not ask again: one endpoint that hangs holds a request for
+about 5 seconds, and in the worst case (the renewal and the signing keys both hang) about 10. There
+is one exception, also about 10 seconds: only the renewal hangs and the token is still valid. The
+visitor keeps the session, and the page verifies the token itself, trying the renewal again. Every
+further client that page asks (a second `getSession`, a query through `createClient`) tries it once
+more. A route
+without `proxy.ts` waits for its own calls only.
+
+The header `x-moilolon-auth-unreachable` carries no session, user or role: whoever forges it can
+only get «no session» for that request.
 
 ### 🔐 What is public
 
