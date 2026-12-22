@@ -38,9 +38,23 @@ export function isVerifierCookie(name: string, supabaseUrl: string): boolean {
   return name.startsWith(session) && VERIFIER_SUFFIX.test(name.slice(session.length));
 }
 
-/** What removes a cookie written with `cookieOptions`: the same name, domain and path, expired. */
+/**
+ * What removes a cookie written with `cookieOptions`: the same name, domain and path, expired.
+ * `Expires` as well as `Max-Age=0`: when a route also writes through `cookies()`, Next.js merges
+ * both and drops a `Max-Age` of 0, which would leave the cookie there with an empty value.
+ */
 export function cookieRemoval(name: string, config: Pick<AuthConfig, "cookieDomain" | "secureCookies">) {
-  return { name, value: "", options: { ...cookieOptions(config), maxAge: 0 } };
+  return { name, value: "", options: { ...cookieOptions(config), maxAge: 0, expires: new Date(0) } };
+}
+
+/**
+ * With `AUTH_COOKIE_DOMAIN`, what removes the cookie of the same name that belongs to the host
+ * alone (written before the domain was set): for the browser it is another cookie. None without a
+ * domain, where `cookieRemoval` is already that one.
+ */
+export function hostOnlyRemovals(names: string[], config: Pick<AuthConfig, "cookieDomain" | "secureCookies">) {
+  if (!config.cookieDomain) return [];
+  return names.map((name) => cookieRemoval(name, { ...config, cookieDomain: undefined }));
 }
 
 /**

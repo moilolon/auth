@@ -64,7 +64,11 @@ cookie says.
 A renewal that fails because Supabase is busy (a 429) or unreachable never closes the session:
 the cookie stays as it was and the next request tries again. Only a token that Supabase itself
 calls invalid closes it. Signing out (`client.auth.signOut()`) always clears the cookies, even
-when the token had expired and Supabase is busy or unreachable.
+when the token had expired and Supabase is busy or unreachable. It clears the session cookies the
+visitor sent and the ones written while answering, and, with `AUTH_COOKIE_DOMAIN`, also those of
+the same name that belong to the site's own host, from before the domain was set. That last part
+needs `createRouteClient`: a sign-out through `createClient` writes with Next.js's `cookies()`,
+which keeps one cookie per name.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the

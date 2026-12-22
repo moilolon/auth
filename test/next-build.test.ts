@@ -89,7 +89,7 @@ it("a Next.js app that imports the package builds and runs", { timeout: 300_000 
   // `?next=` comes from the header the proxy sets.
   assert.equal(location.searchParams.get("next"), `http://localhost:${port}/api/session`, log);
 
-  await Promise.all([unreachable(t), renewalHangs(t)]);
+  await Promise.all([unreachable(t), renewalHangs(t), signsOut(t)]);
 });
 
 // A Supabase on this machine that leaves every request unanswered until it is given keys.
@@ -289,4 +289,60 @@ async function renewalHangs(t: TestContext) {
   assert.equal(again.renewals, 1);
   assert.ok(again.cookies.some((line) => line.startsWith("sb-127-auth-token=base64-")));
   assert.equal((await (await visitor(3600, await makeKey())).get("/api/who", forged)).body, null);
+}
+
+// A sign-out in a route that also writes through `cookies()`, with a domain: what Next.js sends.
+async function signsOut(t: TestContext) {
+  const key = await makeKey();
+  let renewals = 0;
+  // The renewed session needs chunks, and the one the visitor brings is one cookie.
+  const user = { id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: "x".repeat(4000) } };
+  const supabase = createHttpServer(async (request, response) => {
+    const url = request.url ?? "";
+    const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] });
+    if (url.includes("/logout")) return void response.writeHead(204).end();
+    // A refresh token is good once: the client of the route cannot renew what `getSession` did.
+    if (renewals++ > 0) return void response.writeHead(400).end('{"code":"refresh_token_already_used"}');
+    const expires_at = Math.floor(Date.now() / 1000) + 3600;
+    const access_token = await signToken(key, { user_role: "owner" });
+    answer({ access_token, refresh_token: "next", token_type: "bearer", expires_in: 3600, expires_at, user });
+  }).listen(0, "127.0.0.1");
+  await once(supabase, "listening");
+  t.after(() => {
+    supabase.closeAllConnections();
+    supabase.close();
+  });
+  const SUPABASE_URL = `http://127.0.0.1:${(supabase.address() as AddressInfo).port}`;
+  const port = await serve({ SUPABASE_URL, AUTH_COOKIE_DOMAIN: ".example.com" });
+  const name = "sb-127-auth-token";
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const visit = async (path: string, expires_at: number) => {
+    const { value } = sessionCookie(await signToken(key, { exp: expires_at }), { expires_at });
+    const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: `${name}=${value}` } });
+    assert.equal(response.status, 200, log);
+    return response.headers.getSetCookie();
+  };
+  const ofSession = (lines: string[]) => lines.filter((line) => line.startsWith(name));
+  const assertRemovals = (lines: string[]) => {
+    for (const line of ofSession(lines)) assert.match(line, /^[^=]+=;.*Expires=Thu, 01 Jan 1970/i);
+  };
+
+  // Only the response: both removals, the one of the host alone first, and the route's own cookie.
+  const plain = await visit("/api/sign-out", past + 3660);
+  assertRemovals(plain);
+  assert.deepEqual(ofSession(plain).map((line) => /Domain=\.example\.com/i.test(line)), [false, true]);
+  assert.ok(plain.some((line) => line.startsWith("marker=1")));
+
+  // `getSession` renews through `cookies()` first, into chunks that the response does not have.
+  // Next.js merges both and keeps one line per name, which has to be the removal with the domain.
+  const mixed = await visit("/api/sign-out?read=1", past);
+  assertRemovals(mixed);
+  assert.deepEqual(ofSession(mixed).map((line) => line.split("=")[0]).sort(), [name, `${name}.0`, `${name}.1`]);
+  for (const line of ofSession(mixed)) assert.match(line, /Domain=\.example\.com/i);
+
+  // `createClient` signs out through `cookies()`, which keeps one cookie per name.
+  const jar = await visit("/api/sign-out?jar=1", past + 3660);
+  assertRemovals(jar);
+  assert.deepEqual(ofSession(jar).map((line) => /Domain=\.example\.com/i.test(line)), [true]);
 }
