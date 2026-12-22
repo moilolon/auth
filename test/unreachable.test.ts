@@ -2,10 +2,10 @@
 // call needs Next.js's request, so `next-build.test.ts` proves it.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { NextRequest } from "next/server.js";
+import { NextRequest, NextResponse } from "next/server.js";
 import { createSessionClient } from "../src/client.ts";
 import { readConfig } from "../src/config.ts";
-import { SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
+import { createRouteClient, SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { readSession } from "../src/session.ts";
 import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
@@ -18,8 +18,12 @@ afterEach(() => {
   process.env = { ...saved };
 });
 
+// What Supabase answers. `fresh` is a token to renew with, signed beforehand: signing it inside the
+// fake answer would race with the 20 ms limit.
+type Options = (key: TestKey, fresh: string) => FakeSupabaseOptions;
+
 // `lifetime` is the seconds the access token has left; `null` sends no session.
-async function proxy(lifetime: number | null, options: (key: TestKey) => FakeSupabaseOptions, path = "/messages") {
+async function proxy(lifetime: number | null, options: Options, path = "/messages") {
   const key = await makeKey();
   const headers: Record<string, string> = { [UNREACHABLE_HEADER]: "forged", [SKIP_RENEWAL_HEADER]: "forged" };
   if (lifetime !== null) {
@@ -27,7 +31,7 @@ async function proxy(lifetime: number | null, options: (key: TestKey) => FakeSup
     const cookie = sessionCookie(await signToken(key, { user_role: "owner", exp }), { expires_at: exp });
     headers.cookie = `${cookie.name}=${cookie.value}`;
   }
-  const supabase = fakeSupabase(options(key));
+  const supabase = fakeSupabase(options(key, await signToken(key, { user_role: "owner" })));
   const request = new NextRequest(`https://dashboard.moilolon.com${path}`, { headers });
   const response = await updateSession(request, { fetch: supabase.fetch, timeoutMs: 20 });
   const overridden = (response.headers.get("x-middleware-override-headers") ?? "").split(",");
@@ -40,9 +44,9 @@ async function proxy(lifetime: number | null, options: (key: TestKey) => FakeSup
   return { key, response, told, skip, calls: supabase.calls.length, supabase, cookie: headers.cookie };
 }
 
-const renewed = (key: TestKey) => async () =>
+const renewed = (fresh: string) => () =>
   json(200, {
-    access_token: await signToken(key, { user_role: "owner" }),
+    access_token: fresh,
     refresh_token: "refresh-token-2",
     token_type: "bearer",
     expires_in: 3600,
@@ -51,13 +55,13 @@ const renewed = (key: TestKey) => async () =>
   });
 
 describe("updateSession tells the page that Supabase did not answer in time", () => {
-  const told: [string, number, number, (key: TestKey) => FakeSupabaseOptions][] = [
+  const told: [string, number, number, Options][] = [
     ["the keys hang", 3600, 1, () => ({ jwks: hang })],
-    ["the refresh of an expired token hangs", -60, 1, (key) => ({ keys: [key], token: hang })],
+    ["the refresh of an expired token hangs", -60, 2, (key) => ({ keys: [key], token: hang })],
     ["the refresh and the keys both hang", 60, 2, () => ({ jwks: hang, token: hang })],
   ];
   for (const [name, lifetime, calls, options] of told) {
-    it(`when ${name}: the header, after ${calls} time limit(s), and no cookie`, { timeout: 5000 }, async () => {
+    it(`when ${name}: the header, after ${calls} call(s), and no cookie`, { timeout: 5000 }, async () => {
       const result = await proxy(lifetime, options);
       assert.equal(result.told, "1");
       assert.equal(result.skip, null);
@@ -67,14 +71,14 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
   }
 
   it("keeps the renewed cookie when the refresh answers and the keys hang", { timeout: 5000 }, async () => {
-    const { response, told } = await proxy(-60, (key) => ({ jwks: hang, token: renewed(key) }));
+    const { response, told } = await proxy(-60, (_key, fresh) => ({ jwks: hang, token: renewed(fresh) }));
     assert.equal(told, "1");
     assert.ok(response.headers.getSetCookie().some((line) => line.startsWith(`${COOKIE_NAME}=base64-`)));
     assert.match(response.headers.get("cache-control") ?? "", /no-store/);
     assert.ok(response.headers.get("x-middleware-request-cookie")?.includes(COOKIE_NAME));
   });
 
-  const silent: [string, number | null, (key: TestKey) => FakeSupabaseOptions, string?][] = [
+  const silent: [string, number | null, Options, string?][] = [
     ["the token is verified", 3600, (key) => ({ keys: [key] })],
     ["the refresh of a token still valid gets a 503", 60, (key) => ({ keys: [key], token: () => json(503, {}) })],
     ["there is no session", null, () => ({})],
@@ -101,6 +105,61 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
     assert.equal(response.headers.get("x-middleware-request-cookie")?.includes(COOKIE_NAME), true);
   });
 
+  it("asks for the keys together with the renewal, not after it", { timeout: 5000 }, async () => {
+    const asked: string[] = [];
+    let answerRenewal = () => {};
+    const { told, skip } = await proxy(-60, (key, fresh) => ({
+      token: () => {
+        asked.push("renewal");
+        return new Promise((resolve) => (answerRenewal = () => resolve(renewed(fresh)())));
+      },
+      jwks: () => {
+        asked.push("keys");
+        // The renewal is answered only once the keys have been asked for.
+        queueMicrotask(() => answerRenewal());
+        return json(200, { keys: [key.jwk] });
+      },
+    }));
+    assert.deepEqual(asked.sort(), ["keys", "renewal"]);
+    assert.equal(told, null);
+    assert.equal(skip, null);
+  });
+
+  // The client of a route, after `proxy.ts` found that Supabase does not answer.
+  const signOuts: [string, number, Options, string[]][] = [
+    ["only the renewal hangs", 60, (key) => ({ keys: [key], token: hang }), ["/auth/v1/logout"]],
+    ["everything hangs and the token is about to expire", 60, () => ({ jwks: hang, token: hang }), ["/auth/v1/logout"]],
+    ["everything hangs and the token is valid", 3600, () => ({ jwks: hang }), ["/auth/v1/logout"]],
+    // No token to sign out with: only this browser's cookies are left to remove.
+    ["everything hangs and the token has expired", -60, () => ({ jwks: hang, token: hang }), []],
+  ];
+  for (const [name, lifetime, options, expected] of signOuts) {
+    it(`a sign-out tries no renewal when ${name}`, { timeout: 5000 }, async (t) => {
+      const { response, told, skip, cookie = "" } = await proxy(lifetime, options);
+      const headers: Record<string, string> = { cookie };
+      if (told) headers[UNREACHABLE_HEADER] = told;
+      if (skip) headers[SKIP_RENEWAL_HEADER] = skip;
+      assert.deepEqual(response.headers.getSetCookie(), []);
+      const supabase = fakeSupabase({ token: hang, logout: () => json(500, {}) });
+      t.mock.method(globalThis, "fetch", supabase.fetch);
+      const answer = NextResponse.json(null);
+      await createRouteClient(new NextRequest("https://moilolon.com/logout", { headers }), answer).auth.signOut();
+      assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), expected);
+      assert.ok(answer.headers.getSetCookie().some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
+    });
+  }
+
+  it("the client of a route renews when no header says otherwise", async (t) => {
+    const key = await makeKey();
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const { name, value } = sessionCookie(await signToken(key, { exp }), { expires_at: exp });
+    const supabase = fakeSupabase({ token: () => json(429, {}) });
+    t.mock.method(globalThis, "fetch", supabase.fetch);
+    const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie: `${name}=${value}` } });
+    await createRouteClient(request, NextResponse.json(null)).auth.getSession();
+    assert.equal(supabase.calls.length, 1);
+  });
+
   // Fails the first call at once, then answers.
   const once = (answer: () => Response | Promise<Response>) => {
     let failed = false;
@@ -110,10 +169,10 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
       throw new TypeError("fetch failed");
     };
   };
-  const blips: [string, number, (key: TestKey) => FakeSupabaseOptions][] = [
+  const blips: [string, number, Options][] = [
     ["the keys", 3600, (key) => ({ jwks: once(() => json(200, { keys: [key.jwk] })) })],
-    ["the refresh of an expired token", -60, (key) => ({ keys: [key], token: once(renewed(key)) })],
-    ["the refresh of a token still valid", 60, (key) => ({ keys: [key], token: once(renewed(key)) })],
+    ["the refresh of an expired token", -60, (key, fresh) => ({ keys: [key], token: once(renewed(fresh)) })],
+    ["the refresh of a token still valid", 60, (key, fresh) => ({ keys: [key], token: once(renewed(fresh)) })],
   ];
   for (const [name, lifetime, options] of blips) {
     it(`says nothing on an instant network error of ${name}: the page tries again and succeeds`, async () => {

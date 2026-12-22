@@ -114,10 +114,10 @@ async function unreachable(t: TestContext) {
   const cookie = `sb-127-auth-token=${session.value}`;
   const forged = { "x-moilolon-auth-unreachable": "1" };
 
-  async function get(path: string, headers: Record<string, string> = {}) {
+  async function get(path: string, headers: Record<string, string> = {}, method = "GET") {
     asked.length = 0;
     const started = Date.now();
-    const response = await fetch(`http://localhost:${port}${path}`, { headers: { cookie, ...headers }, redirect: "manual" });
+    const response = await fetch(`http://localhost:${port}${path}`, { method, headers: { cookie, ...headers }, redirect: "manual" });
     const body = response.status === 200 ? await response.json() : null;
     return { response, body, calls: asked.length, ms: Date.now() - started };
   }
@@ -132,19 +132,26 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     assert.deepEqual(result.response.headers.getSetCookie(), []);
   }
-  // The renewal and the keys both hang: two calls and two time limits, and the page adds none.
+  // The renewal and the keys both hang: with `proxy.ts` the two calls share one time limit and the
+  // page adds none, or the sign-out's; without it they are one after the other.
   const expiring = await signToken(key, { user_role: "owner", exp: Math.floor(Date.now() / 1000) + 60 });
   const both = {
     cookie: `sb-127-auth-token=${sessionCookie(expiring, { expires_at: Math.floor(Date.now() / 1000) + 60 }).value}`,
   };
   // At once, so the calls counted are those of the two.
-  await Promise.all(["/api/who", "/api/direct"].map(async (path) => {
-    const result = await get(path, both);
-    t.diagnostic(`renewal and keys hung, ${path}: ${result.ms} ms`);
-    assert.ok(result.ms >= 9_900, `${path}: ${result.ms} ms`);
+  const signOut = `/api/session?next=${encodeURIComponent(`http://localhost:${port}/`)}`;
+  const visits: [string, number, string?][] = [["/api/who", 1], ["/api/direct", 2], [signOut, 2, "POST"]];
+  await Promise.all(visits.map(async ([path, limits, method]) => {
+    const result = await get(path, both, method);
+    t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
     assert.equal(result.body, null);
+    const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
+    assert.equal(removed, method === "POST");
   }));
-  assert.equal(asked.length, 4, log);
+  // Three renewals and three times the keys, and one sign-out.
+  assert.equal(asked.length, 7, asked.join(" "));
+  assert.equal(asked.filter((url) => url.includes("/logout")).length, 1);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
   t.diagnostic(`keys hung, /api/direct: ${direct.ms} ms, ${direct.calls} call(s)`);

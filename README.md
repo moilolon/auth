@@ -71,12 +71,15 @@ of the token and the check of a token that cannot be verified with those keys). 
 call counts as unreachable and the cookie stays. The request then has no session (`requireRole`
 sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
 renewal of a token with less than 90 seconds left: that token is still verified and used. The
-sign-out has the same 5 seconds, and removes the cookies whether Supabase answers or not.
+sign-out has the same 5 seconds, and removes the cookies whether Supabase answers or not; without
+an answer only this browser is sure to be signed out, as the refresh token may stay valid at
+Supabase until it expires.
 
 The 5 seconds are per call. On the routes of `proxy.ts`, when a call of `updateSession` runs out
-of time and it cannot verify the visitor, the page does not ask again: one endpoint that hangs
-holds a request for about 5 seconds, and in the worst case (the renewal and the signing keys both
-hang) about 10. A network error that fails at once says nothing: the page tries again by itself.
+of time and it cannot verify the visitor, the page does not ask again. A renewal and the signing
+keys are asked for at once, so a page is held for about 5 seconds even when both hang. A sign-out
+adds its own 5: about 10 with everything hung. A network error that fails at once says nothing:
+the page tries again by itself.
 
 When only the renewal hangs and the token is still valid, the visitor keeps the session and gets
 the page after those same 5 seconds: `proxy.ts` tells it not to try the renewal again, and every
@@ -88,7 +91,10 @@ waits for its own calls: 5 seconds for each client it creates.
 | --- | --- | --- |
 | The signing keys, or the renewal of an expired token | About 5 s, no session | About 5 s per client, no session |
 | The renewal of a token still valid | About 5 s, with the session | About 5 s per client, with the session |
-| That renewal and the signing keys | About 10 s, no session | About 10 s per client, no session |
+| That renewal and the signing keys | About 5 s, no session | About 10 s per client, no session |
+
+Under either header a sign-out does not try to renew the token first: it uses the one it has, and
+with an expired one it only removes the cookies.
 
 Neither header carries a session, user or role. Whoever forges `x-moilolon-auth-unreachable` can
 only get «no session» for that request; whoever forges `x-moilolon-auth-skip-renewal`, a valid

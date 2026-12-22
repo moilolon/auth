@@ -32,6 +32,12 @@ export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
  */
 export const SKIP_RENEWAL_HEADER = "x-moilolon-auth-skip-renewal";
 
+// Under either header, a token that still wants a renewal is one whose renewal already failed in
+// `proxy.ts`: a client that tried it again would wait for nothing. A page has no session under
+// `UNREACHABLE_HEADER`, but a sign-out still runs.
+const skipsRenewal = (incoming: Pick<Headers, "has">) =>
+  incoming.has(SKIP_RENEWAL_HEADER) || incoming.has(UNREACHABLE_HEADER);
+
 /**
  * The Supabase client for server components, server actions and route handlers that only read
  * the session. In a server component the cookies cannot be written; the `proxy.ts` of the site
@@ -49,7 +55,7 @@ export async function createClient(): Promise<SupabaseClient> {
       }
     },
   };
-  const skipRenewal = (await headers()).has(SKIP_RENEWAL_HEADER);
+  const skipRenewal = skipsRenewal(await headers());
   return createSessionClient(readConfig(), store, { skipRenewal }).client;
 }
 
@@ -66,7 +72,7 @@ export function createRouteClient(request: NextRequest | Request, response: Next
       for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
     },
   };
-  const skipRenewal = request.headers.has(SKIP_RENEWAL_HEADER);
+  const skipRenewal = skipsRenewal(request.headers);
   return createSessionClient(readConfig(), store, { skipRenewal }).client;
 }
 
@@ -140,7 +146,7 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
       for (const [key, value] of Object.entries(writtenHeaders)) response.headers.set(key, value);
     },
   };
-  const { client, state } = createSessionClient(readConfig(), store, deps);
+  const { client, state } = createSessionClient(readConfig(), store, { ...deps, keysWithRenewal: true });
   // Verifying the token is what renews it when it has expired. A cookie that cannot be verified
   // (a real `kid` with another `alg`, an unknown `alg`) is no session, not a 500 on every route.
   let verified = false;
