@@ -19,13 +19,14 @@ afterEach(() => {
 
 const now = () => Math.floor(Date.now() / 1000);
 
-const cases: [string, number, (key: TestKey) => FakeSupabaseOptions][] = [
-  ["the signing keys", 3600, () => ({ jwks: hang })],
-  ["the refresh", -60, (key) => ({ keys: [key], token: hang })],
+// The number is that of the calls of `updateSession`: with a renewal it asks for the keys too.
+const cases: [string, number, number, (key: TestKey) => FakeSupabaseOptions][] = [
+  ["the signing keys", 3600, 1, () => ({ jwks: hang })],
+  ["the refresh", -60, 2, (key) => ({ keys: [key], token: hang })],
 ];
 
 describe("a call Supabase never answers", () => {
-  for (const [name, lifetime, options] of cases) {
+  for (const [name, lifetime, calls, options] of cases) {
     async function setup() {
       const key = await makeKey();
       const exp = now() + lifetime;
@@ -41,7 +42,7 @@ describe("a call Supabase never answers", () => {
       const response = await updateSession(request, { fetch: supabase.fetch, timeoutMs: 20 });
       assert.equal(response.status, 200);
       assert.deepEqual(response.headers.getSetCookie(), []);
-      assert.equal(supabase.calls.length, 1);
+      assert.equal(supabase.calls.length, calls);
     });
 
     it(`${name}: requireRole sends to the sign-in, and the cookie stays`, { timeout: 5000 }, async () => {
@@ -84,7 +85,6 @@ describe("a call Supabase never answers", () => {
 
   const unlimited: [string, string, string][] = [
     ["the code exchange", "POST", "/auth/v1/token?grant_type=pkce"],
-    ["the sign-out", "POST", "/auth/v1/logout"],
     ["a change of the user", "PUT", "/auth/v1/user"],
     ["a data query", "GET", "/rest/v1/messages"],
   ];

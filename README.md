@@ -34,8 +34,8 @@ It is written for my own sites, and it is public so that they can install it wit
 
 | Piece | What it does |
 | --- | --- |
-| `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token |
-| `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it in time and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`, which it removes from whatever the browser sent |
+| `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token. Under `x-moilolon-auth-skip-renewal` they use the token as it is, without renewing it; under `x-moilolon-auth-unreachable` too, unless it has expired: then they renew it, which is what a sign-out needs to revoke the session |
+| `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it in time and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`; when only the renewal hung and the token is still valid, with `x-moilolon-auth-skip-renewal`. It removes both from whatever the browser sent |
 | `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
 | `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
 | `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
@@ -70,21 +70,36 @@ Supabase has 5 seconds to answer each call that verifies a visitor (the signing 
 of the token and the check of a token that cannot be verified with those keys). After that the
 call counts as unreachable and the cookie stays. The request then has no session (`requireRole`
 sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
-renewal of a token with less than 90 seconds left: that token is still verified and used.
+renewal of a token with less than 90 seconds left: that token is still verified and used. The
+sign-out has the same 5 seconds, and removes the cookies whether Supabase answers or not; without
+an answer only this browser is sure to be signed out, as the refresh token may stay valid at
+Supabase until it expires.
 
 The 5 seconds are per call. On the routes of `proxy.ts`, when a call of `updateSession` runs out
-of time and it cannot verify the visitor, the page does not ask again: one endpoint that hangs
-holds a request for about 5 seconds, and in the worst case (the renewal and the signing keys both
-hang) about 10. A network error that fails at once says nothing: the page tries again by itself.
+of time and it cannot verify the visitor, the page does not ask again. A renewal and the signing
+keys are asked for at once, so a page is held for about 5 seconds even when both hang. A sign-out
+adds its own 5: about 10 with everything hung. A network error that fails at once says nothing:
+the page tries again by itself.
 
-There is one exception: only the renewal hangs and the token is still valid. The visitor keeps the
-session, and `proxy.ts` and each client the page creates (`requireRole`, `getSession`, a query
-through `createClient`) wait 5 seconds for the renewal in turn: about 10 seconds for a page with
-one client, about 15 for one that also reads data with a second. A route without `proxy.ts` waits
-for its own calls only.
+When only the renewal hangs and the token is still valid, the visitor keeps the session and gets
+the page after those same 5 seconds: `proxy.ts` tells it not to try the renewal again, and every
+client the page creates (`requireRole`, `getSession`, a query through `createClient`) verifies
+and uses the token it has. The next request tries the renewal again. A route without `proxy.ts`
+waits for its own calls: 5 seconds for each client it creates.
 
-The header `x-moilolon-auth-unreachable` carries no session, user or role: whoever forges it can
-only get «no session» for that request.
+| What hangs | With `proxy.ts` | Without it |
+| --- | --- | --- |
+| The signing keys, or the renewal of an expired token | About 5 s, no session | About 5 s per client, no session |
+| The renewal of a token still valid | About 5 s, with the session | About 5 s per client, with the session |
+| That renewal and the signing keys | About 5 s, no session | About 10 s per client, no session |
+
+Under either header a sign-out uses the token it has, without renewing it first. Only when the
+token has expired and Supabase did not answer `proxy.ts` does it try the renewal once more, so
+that the session is revoked if Supabase answers again; if not, it only removes the cookies.
+
+Neither header carries a session, user or role. Whoever forges `x-moilolon-auth-unreachable` can
+only get «no session» for that request; whoever forges `x-moilolon-auth-skip-renewal`, a valid
+token used without being renewed, or an expired one refused as always.
 
 ### 🔐 What is public
 

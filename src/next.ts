@@ -26,6 +26,22 @@ export const NEXT_HEADER = "x-moilolon-next";
 export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
 
 /**
+ * The request header `updateSession` sets when the renewal of a token did not answer in time and
+ * the token, still valid, was verified. It only keeps the clients of this request from trying that
+ * renewal again: each one still verifies the token, and an expired one is no session.
+ */
+export const SKIP_RENEWAL_HEADER = "x-moilolon-auth-skip-renewal";
+
+// Under either header, a token that still wants a renewal is one whose renewal already failed in
+// `proxy.ts`, and a client uses it as it is. `getSession` and `requireRole` never get here under
+// `UNREACHABLE_HEADER`, but a sign-out does: with an expired token it has to renew it first, or
+// nothing would be revoked at Supabase, which may be answering again by now.
+function skipsRenewal(incoming: Pick<Headers, "has">): ClientDeps["skipRenewal"] {
+  if (incoming.has(SKIP_RENEWAL_HEADER)) return true;
+  return incoming.has(UNREACHABLE_HEADER) ? "unexpired" : false;
+}
+
+/**
  * The Supabase client for server components, server actions and route handlers that only read
  * the session. In a server component the cookies cannot be written; the `proxy.ts` of the site
  * renews the token before the page runs, so a write that is refused is ignored.
@@ -42,7 +58,8 @@ export async function createClient(): Promise<SupabaseClient> {
       }
     },
   };
-  return createSessionClient(readConfig(), store).client;
+  const skipRenewal = skipsRenewal(await headers());
+  return createSessionClient(readConfig(), store, { skipRenewal }).client;
 }
 
 /**
@@ -58,7 +75,8 @@ export function createRouteClient(request: NextRequest | Request, response: Next
       for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
     },
   };
-  return createSessionClient(readConfig(), store).client;
+  const skipRenewal = skipsRenewal(request.headers);
+  return createSessionClient(readConfig(), store, { skipRenewal }).client;
 }
 
 /**
@@ -107,23 +125,31 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   requestHeaders.set(NEXT_HEADER, request.nextUrl.href);
   // Deleted on every request: only what is set below reaches the page.
   requestHeaders.delete(UNREACHABLE_HEADER);
+  requestHeaders.delete(SKIP_RENEWAL_HEADER);
   let response = NextResponse.next({ request: { headers: requestHeaders } });
   if (!isRefreshable(request.nextUrl.pathname)) return response;
 
+  // supabase-js writes in several goes (a rejected session: each pending verifier, their index and
+  // then the rest) and each one builds the response again, so what was written before is kept here:
+  // those cookies are already off the request, and no later code could remove them.
+  const written = new Map<string, CookieToSet>();
+  const writtenHeaders: Record<string, string> = {};
   const store: CookieStore = {
     getAll: () => request.cookies.getAll(),
     setAll: (list: CookieToSet[], extraHeaders) => {
-      for (const { name, value, options } of list) {
-        if (value === "") request.cookies.delete(name);
-        else request.cookies.set(name, value);
+      for (const cookie of list) {
+        if (cookie.value === "") request.cookies.delete(cookie.name);
+        else request.cookies.set(cookie.name, cookie.value);
+        written.set(cookie.name, cookie);
       }
+      Object.assign(writtenHeaders, extraHeaders);
       requestHeaders.set("cookie", request.headers.get("cookie") ?? "");
       response = NextResponse.next({ request: { headers: requestHeaders } });
-      for (const { name, value, options } of list) response.cookies.set(name, value, options);
-      for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
+      for (const { name, value, options } of written.values()) response.cookies.set(name, value, options);
+      for (const [key, value] of Object.entries(writtenHeaders)) response.headers.set(key, value);
     },
   };
-  const { client, state } = createSessionClient(readConfig(), store, deps);
+  const { client, state } = createSessionClient(readConfig(), store, { ...deps, keysWithRenewal: true });
   // Verifying the token is what renews it when it has expired. A cookie that cannot be verified
   // (a real `kid` with another `alg`, an unknown `alg`) is no session, not a 500 on every route.
   let verified = false;
@@ -133,10 +159,10 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   } catch {
     // no session
   }
-  // With a verified token (a renewal that timed out while the old one is still valid) nothing
-  // is said: the page verifies for itself.
-  if (!verified && state.timedOut) {
-    requestHeaders.set(UNREACHABLE_HEADER, "1");
+  // With a verified token, the call that ran out of time can only be the renewal: the page verifies
+  // the token for itself, and is only told not to wait for that renewal again.
+  if (state.timedOut) {
+    requestHeaders.set(verified ? SKIP_RENEWAL_HEADER : UNREACHABLE_HEADER, "1");
     // The request headers Next.js forwards are written on the response; the cookies already there stay.
     const forwarded = NextResponse.next({ request: { headers: requestHeaders } });
     forwarded.headers.forEach((value, key) => response.headers.set(key, value));

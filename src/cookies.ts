@@ -12,21 +12,29 @@ export interface SessionCookieOptions {
 // The session lives as long as @supabase/ssr's own default (400 days, the most browsers keep).
 const MAX_AGE = 400 * 24 * 60 * 60;
 
-// `sb-<project ref>-auth-token`, and its chunks `.0`, `.1`…
-const SESSION_COOKIE = /^sb-.+-auth-token(\.\d+)?$/;
 // What follows the session cookie's name in the PKCE verifiers: the current one, one per recent
 // flow and the index of those, each whole or in chunks.
 const VERIFIER_SUFFIX = /^-(?:flows?-(?:[A-Za-z0-9_-]+-)?)?code-verifier(?:\.\d+)?$/;
 
-export const isSessionCookie = (name: string): boolean => SESSION_COOKIE.test(name);
+/**
+ * The session cookie of a project, as supabase-js names it: its ref is the first label of the
+ * URL's host.
+ */
+export const sessionCookieName = (supabaseUrl: string): string =>
+  `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+
+/** Whether it is the session cookie of this project, or one of its chunks (`.0`, `.1`…). */
+export function isSessionCookie(name: string, supabaseUrl: string): boolean {
+  const session = sessionCookieName(supabaseUrl);
+  return name.startsWith(session) && /^(\.\d+)?$/.test(name.slice(session.length));
+}
 
 /**
- * Whether it is a verifier of this project: its ref is the first label of the Supabase URL's host,
- * as supabase-js names the cookie. Another project's, on a host that shares cookies (`localhost`
- * across ports), is not.
+ * Whether it is a verifier of this project. Another project's, on a host that shares cookies
+ * (`localhost` across ports), is not.
  */
 export function isVerifierCookie(name: string, supabaseUrl: string): boolean {
-  const session = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+  const session = sessionCookieName(supabaseUrl);
   return name.startsWith(session) && VERIFIER_SUFFIX.test(name.slice(session.length));
 }
 

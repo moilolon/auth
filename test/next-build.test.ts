@@ -37,11 +37,15 @@ after(async () => {
   rmSync(app, { recursive: true, force: true, maxRetries: 5 });
 });
 
+// Two servers start at once: a port is never given twice.
+const given = new Set<number>();
 async function freePort(): Promise<number> {
   const probe = createServer().listen(0, "localhost");
   await once(probe, "listening");
   const { port } = probe.address() as AddressInfo;
   probe.close();
+  if (given.has(port)) return freePort();
+  given.add(port);
   return port;
 }
 
@@ -85,7 +89,7 @@ it("a Next.js app that imports the package builds and runs", { timeout: 300_000 
   // `?next=` comes from the header the proxy sets.
   assert.equal(location.searchParams.get("next"), `http://localhost:${port}/api/session`, log);
 
-  await unreachable(t);
+  await Promise.all([unreachable(t), renewalHangs(t)]);
 });
 
 // A Supabase on this machine that leaves every request unanswered until it is given keys.
@@ -110,10 +114,10 @@ async function unreachable(t: TestContext) {
   const cookie = `sb-127-auth-token=${session.value}`;
   const forged = { "x-moilolon-auth-unreachable": "1" };
 
-  async function get(path: string, headers: Record<string, string> = {}) {
+  async function get(path: string, headers: Record<string, string> = {}, method = "GET") {
     asked.length = 0;
     const started = Date.now();
-    const response = await fetch(`http://localhost:${port}${path}`, { headers: { cookie, ...headers }, redirect: "manual" });
+    const response = await fetch(`http://localhost:${port}${path}`, { method, headers: { cookie, ...headers }, redirect: "manual" });
     const body = response.status === 200 ? await response.json() : null;
     return { response, body, calls: asked.length, ms: Date.now() - started };
   }
@@ -128,14 +132,49 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     assert.deepEqual(result.response.headers.getSetCookie(), []);
   }
+  // The renewal and the keys both hang: with `proxy.ts` the two calls share one time limit and the
+  // page adds none, or the sign-out's; without it they are one after the other.
+  const expiring = await signToken(key, { user_role: "owner", exp: Math.floor(Date.now() / 1000) + 60 });
+  const both = {
+    cookie: `sb-127-auth-token=${sessionCookie(expiring, { expires_at: Math.floor(Date.now() / 1000) + 60 }).value}`,
+  };
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const expired = {
+    cookie: `sb-127-auth-token=${sessionCookie(await signToken(key, { exp: past }), { expires_at: past }).value}`,
+  };
+  // At once, so the calls counted are those of the two.
+  const signOut = `/api/session?next=${encodeURIComponent(`http://localhost:${port}/`)}`;
+  const visits: [string, number, typeof both, string?][] = [
+    ["/api/who", 1, both],
+    ["/api/who", 1, expired],
+    ["/api/direct", 2, both],
+    [signOut, 2, both, "POST"],
+    [signOut, 2, expired, "POST"],
+  ];
+  await Promise.all(visits.map(async ([path, limits, visitor, method]) => {
+    const result = await get(path, visitor, method);
+    const token = visitor === expired ? "expired" : "near expiry";
+    t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}, ${token}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    assert.equal(result.body, null);
+    const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
+    assert.equal(removed, method === "POST");
+  }));
+  // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
+  // expired token tries again.
+  assert.equal(asked.length, 12, asked.join(" "));
+  assert.equal(asked.filter((url) => url.includes("/logout")).length, 1);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
+  t.diagnostic(`keys hung, /api/direct: ${direct.ms} ms, ${direct.calls} call(s)`);
   assert.equal(direct.calls, 1, log);
   assert.equal(direct.body, null);
-  // A forged header there only denies, and costs Supabase nothing.
-  const denied = await get("/api/direct", forged);
-  assert.equal(denied.calls, 0, log);
-  assert.equal(denied.body, null);
+  // A forged header there only denies, and costs Supabase nothing, whatever the token.
+  for (const visitor of [{}, both, expired]) {
+    const denied = await get("/api/direct", { ...visitor, ...forged });
+    assert.equal(denied.calls, 0, log);
+    assert.equal(denied.body, null);
+  }
 
   // Supabase answers: `proxy.ts` removes a forged header, and the page verifies the token itself.
   answers = true;
@@ -147,4 +186,107 @@ async function unreachable(t: TestContext) {
   const allowed = await get("/api/who", forged);
   assert.equal((allowed.body as { role?: string } | null)?.role, "owner", log);
   assert.ok(allowed.calls > 0);
+}
+
+// A Supabase whose renewal never answers, while the keys and the data do. The access token has a
+// minute left, so every client wants to renew it.
+async function renewalHangs(t: TestContext) {
+  const key = await makeKey();
+  // The renewals asked for and the token of each data query, by the visit they belong to.
+  const renewals: string[] = [];
+  const queries: (string | undefined)[] = [];
+  let renewed: (() => Promise<string>) | undefined;
+  const supabase = createHttpServer(async (request, response) => {
+    const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
+    const url = request.url ?? "";
+    if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] });
+    if (url.startsWith("/rest/v1/messages")) {
+      queries.push(request.headers.authorization);
+      return void answer([{ id: 1 }]);
+    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    renewals.push(JSON.parse(body).refresh_token);
+    if (!renewed) return;
+    const user = { id: "11111111-1111-4111-8111-111111111111" };
+    const expires_at = Math.floor(Date.now() / 1000) + 3600;
+    answer({ access_token: await renewed(), refresh_token: "next", token_type: "bearer", expires_in: 3600, expires_at, user });
+  }).listen(0, "127.0.0.1");
+  await once(supabase, "listening");
+  t.after(() => {
+    supabase.closeAllConnections();
+    supabase.close();
+  });
+  const port = await serve({ SUPABASE_URL: `http://127.0.0.1:${(supabase.address() as AddressInfo).port}` });
+  const forged = { "x-moilolon-auth-skip-renewal": "1" };
+  let visits = 0;
+
+  // A visit with a token of its own, so that several can run at once.
+  async function visitor(lifetime = 60, signer = key) {
+    const exp = Math.floor(Date.now() / 1000) + lifetime;
+    const refresh = `refresh-${++visits}`;
+    const token = await signToken(signer, { user_role: "owner", exp, visit: visits }, key.kid);
+    const cookie = `sb-127-auth-token=${sessionCookie(token, { expires_at: exp, refresh_token: refresh }).value}`;
+    const get = async (path: string, headers: Record<string, string> = {}) => {
+      const before = renewals.length;
+      const started = Date.now();
+      const response = await fetch(`http://localhost:${port}${path}`, { headers: { cookie, ...headers }, redirect: "manual" });
+      const body = response.status === 200 ? ((await response.json()) as { role?: string; rows?: unknown[] } | null) : null;
+      const ms = Date.now() - started;
+      const asked = renewals.slice(before).filter((one) => one === refresh).length;
+      return { status: response.status, body, ms, renewals: asked, cookies: response.headers.getSetCookie() };
+    };
+    return { get, asked: () => queries.filter((one) => one === `Bearer ${token}`).length };
+  }
+
+  // How many waits there were is told by the renewals, not by an upper bound of the time, which a
+  // busy machine breaks.
+  // [route, time limits it waits for]: with `proxy.ts`, one whatever the page creates; without it,
+  // one per client, as each one asks for itself.
+  const cases: [string, number][] = [["/api/who", 1], ["/api/data", 1], ["/api/direct", 1], ["/api/direct-data", 2]];
+  // An expired token is no session after one time limit, on both kinds of route.
+  const expired = ["/api/who", "/api/direct"].map(async (path) => {
+    const result = await (await visitor(-60)).get(path);
+    t.diagnostic(`renewal of an expired token hung, ${path}: ${result.ms} ms, ${result.renewals} renewal(s)`);
+    assert.equal(result.body, null);
+    assert.equal(result.renewals, 1, log);
+    assert.ok(result.ms >= 4_900, `${path}: ${result.ms} ms`);
+    assert.deepEqual(result.cookies, []);
+  });
+  await Promise.all([...expired, ...cases.map(async ([path, limits]) => {
+    const { get, asked } = await visitor();
+    const result = await get(path);
+    t.diagnostic(`renewal hung, ${path}: ${result.ms} ms, ${result.renewals} renewal(s)`);
+    assert.equal(result.status, 200, log);
+    assert.equal(result.body?.role, "owner", log);
+    assert.equal(result.renewals, limits, log);
+    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    // The data is asked for with the token the visitor came with, and the cookie stays.
+    if (path.endsWith("data")) {
+      assert.deepEqual(result.body?.rows, [{ id: 1 }]);
+      assert.equal(asked(), 1);
+    }
+    assert.deepEqual(result.cookies, []);
+    // The next request tries the renewal again: the signal lasts one request.
+    if (path === "/api/data") assert.equal((await get(path)).renewals, 1);
+  })]);
+
+  // A forged header without `proxy.ts`: a valid token is used without being renewed, and nothing else.
+  const valid = await (await visitor()).get("/api/direct-data", forged);
+  assert.equal(valid.body?.role, "owner", log);
+  assert.equal(valid.renewals, 0);
+  assert.deepEqual(valid.cookies, []);
+  for (const [lifetime, signer] of [[-60, key], [60, await makeKey()]] as const) {
+    const denied = await (await visitor(lifetime, signer)).get("/api/direct", forged);
+    assert.equal(denied.body, null);
+    assert.equal(denied.renewals, 0);
+  }
+
+  // With `proxy.ts` it is removed: the token is renewed, and one signed by another key is no session.
+  renewed = () => signToken(key, { user_role: "owner" });
+  const again = await (await visitor()).get("/api/who", forged);
+  assert.equal(again.body?.role, "owner", log);
+  assert.equal(again.renewals, 1);
+  assert.ok(again.cookies.some((line) => line.startsWith("sb-127-auth-token=base64-")));
+  assert.equal((await (await visitor(3600, await makeKey())).get("/api/who", forged)).body, null);
 }

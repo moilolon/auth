@@ -1,13 +1,13 @@
-import { createServerClient } from "@supabase/ssr";
+import { combineChunks, createServerClient, stringFromBase64URL } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie } from "./cookies.ts";
+import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
 
 type Fetch = typeof fetch;
 
 /**
  * How long Supabase has to answer the calls that verify a visitor (the signing keys, the token
- * refresh and `/auth/v1/user`) before they count as failed.
+ * refresh and `/auth/v1/user`) and the sign-out before they count as failed.
  */
 export const AUTH_TIMEOUT_MS = 5_000;
 
@@ -26,26 +26,42 @@ export interface CookieStore {
 export interface ClientDeps {
   /** The `fetch` the client talks to Supabase with. Tests pass a fake; sites never do. */
   fetch?: Fetch;
-  /** The time limit of the calls that verify a visitor. By default, `AUTH_TIMEOUT_MS`. */
+  /**
+   * The time limit of the calls that verify a visitor and of the sign-out. By default,
+   * `AUTH_TIMEOUT_MS`.
+   */
   timeoutMs?: number;
+  /**
+   * Do not ask Supabase to renew the token: a renewal this client wants fails at once, as one that
+   * got no answer. supabase-js then goes on with the token while it has not expired, and without
+   * a session once it has; the cookie stays either way. With `"unexpired"`, only while the token
+   * has not expired: an expired one is renewed, as there is nothing else to go on with.
+   */
+  skipRenewal?: boolean | "unexpired";
+  /**
+   * Ask for the signing keys together with a renewal, not after it, so that both share one time
+   * limit. For `updateSession`, which always needs them next.
+   */
+  keysWithRenewal?: boolean;
 }
 
 /** What happened to the token refresh of one client. */
 export interface RefreshState {
   /** The refresh failed for a reason that says nothing about the token (429, 5xx, network). */
   transientFailure: boolean;
-  /** A call that verifies the visitor got no answer within the time limit. */
+  /** A call that has the time limit got no answer within it. */
   timedOut?: boolean;
 }
 
 const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
 const isRefreshUrl = (url: string) => isTokenUrl(url) && url.includes("grant_type=refresh_token");
 
-// The calls a page waits for before it knows who is visiting.
-function isVerificationCall(url: string, method: string): boolean {
+// The calls a page waits for before it knows who is visiting, and the one a sign-out waits for.
+function hasTimeLimit(url: string, method: string): boolean {
   const path = new URL(url).pathname;
   if (path.endsWith("/auth/v1/.well-known/jwks.json")) return true;
   if (path.endsWith("/auth/v1/user")) return method === "GET";
+  if (path.endsWith("/auth/v1/logout")) return true;
   return isRefreshUrl(url);
 }
 
@@ -119,24 +135,46 @@ async function withoutProviderTokens(response: Response): Promise<Response> {
 }
 
 /**
- * Wraps `fetch` so that (1) a call that verifies the visitor fails after `timeoutMs`, (2) a
- * refresh that fails with a 429, a 5xx, a network error or that time limit is recorded in
- * `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub provider
- * token is cut from what the token endpoint returns.
+ * Wraps `fetch` so that (1) a call that verifies the visitor, or the sign-out, fails after
+ * `timeoutMs`, (2) a refresh that fails with a 429, a 5xx, a network error or that time limit is
+ * recorded in `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub
+ * provider token is cut from what the token endpoint returns. When `skipRenewal` says so, a refresh
+ * is not sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the
+ * signing keys, and the next call for them gets that answer.
  */
-export function guardFetch(base: Fetch, state: RefreshState, timeoutMs: number = AUTH_TIMEOUT_MS): Fetch {
+export function guardFetch(
+  base: Fetch,
+  state: RefreshState,
+  timeoutMs: number = AUTH_TIMEOUT_MS,
+  options: { skipRenewal?: () => Promise<boolean>; keysWithRenewal?: boolean } = {},
+): Fetch {
+  let keys: { url: string; answer: Promise<Response> } | undefined;
   return async (input, init) => {
     const url = requestUrl(input);
     const refresh = isRefreshUrl(url);
-    const verification = isVerificationCall(url, init?.method ?? "GET");
+    if (refresh && (await options.skipRenewal?.())) {
+      state.transientFailure = true;
+      return transientRefreshFailure();
+    }
+    const limited = hasTimeLimit(url, init?.method ?? "GET");
+    if (refresh && options.keysWithRenewal) {
+      const keysUrl = new URL(".well-known/jwks.json", url).href;
+      const apikey = new Headers(init?.headers).get("apikey");
+      const answer = fetchWithin(base, timeoutMs, keysUrl, apikey ? { headers: { apikey } } : undefined);
+      // Nobody may ask for them (no session is left): a failure then is nobody's.
+      answer.catch(() => undefined);
+      keys = { url: keysUrl, answer };
+    }
+    const ahead = keys?.url === url ? keys.answer : undefined;
+    if (ahead) keys = undefined;
     let response: Response;
     try {
-      response = verification
-        ? await fetchWithin(base, timeoutMs, input, init)
+      response = limited
+        ? await (ahead ?? fetchWithin(base, timeoutMs, input, init))
         : await base(input, init);
     } catch (error) {
       // Only the time limit: an error that fails at once has no wait to spare the next client.
-      if (verification && (error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
+      if (limited && (error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
       if (!refresh) throw error;
       state.transientFailure = true;
       return transientRefreshFailure();
@@ -150,6 +188,20 @@ export function guardFetch(base: Fetch, state: RefreshState, timeoutMs: number =
     if (isTokenUrl(url) && response.ok) return withoutProviderTokens(response);
     return response;
   };
+}
+
+// Whether the token of the session cookie is still good, by the `expires_at` supabase-js goes by.
+// It only decides whether to renew: who is visiting is always read from the verified token.
+async function hasUnexpiredToken(config: AuthConfig, store: CookieStore): Promise<boolean> {
+  const cookies = new Map(store.getAll().map(({ name, value }) => [name, value]));
+  try {
+    const value = await combineChunks(sessionCookieName(config.supabaseUrl), (name) => cookies.get(name));
+    if (!value) return false;
+    const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
+    return typeof session?.expires_at === "number" && session.expires_at * 1000 > Date.now();
+  } catch {
+    return false;
+  }
 }
 
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
@@ -169,6 +221,9 @@ export interface SessionClient {
  */
 export function createSessionClient(config: AuthConfig, store: CookieStore, deps: ClientDeps = {}): SessionClient {
   const state: RefreshState = { transientFailure: false };
+  const { skipRenewal = false, keysWithRenewal } = deps;
+  // The cookies this client wrote: the store may only give back the ones the request brought.
+  const written = new Set<string>();
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
@@ -176,16 +231,23 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       setAll: (cookies, headers) => {
         const toWrite = state.transientFailure ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
         if (toWrite.length === 0) return;
+        for (const { name } of toWrite) written.add(name);
         return store.setAll(toWrite as CookieToSet[], headers);
       },
     },
-    global: { fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs) },
+    global: {
+      fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs, {
+        skipRenewal: async () => (skipRenewal === "unexpired" ? hasUnexpiredToken(config, store) : skipRenewal),
+        keysWithRenewal,
+      }),
+    },
   });
   // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
   // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
-  // the network it returns without removing the session (and the guard drops the removals it did
-  // ask for): the visitor would stay signed in. So whatever signOut did, the removals are written
-  // here, past the guard.
+  // the network, or if the sign-out itself gets no answer in time, it returns without removing the
+  // session (and the guard drops the removals it did ask for): the visitor would stay signed in.
+  // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
+  // of a session renewed on the way too, which may have other names (one cookie, or chunks).
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
@@ -193,10 +255,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     try {
       return await signOut(...args);
     } finally {
-      const removals: CookieToSet[] = store
-        .getAll()
-        .filter(({ name }) => isSessionCookie(name) || isVerifierCookie(name, config.supabaseUrl))
-        .map(({ name }) => cookieRemoval(name, config));
+      const url = config.supabaseUrl;
+      const names = new Set([...store.getAll().map(({ name }) => name), ...written]);
+      const removals: CookieToSet[] = [...names]
+        .filter((name) => isSessionCookie(name, url) || isVerifierCookie(name, url))
+        .map((name) => cookieRemoval(name, config));
       if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };
