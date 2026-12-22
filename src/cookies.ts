@@ -12,6 +12,29 @@ export interface SessionCookieOptions {
 // The session lives as long as @supabase/ssr's own default (400 days, the most browsers keep).
 const MAX_AGE = 400 * 24 * 60 * 60;
 
+// `sb-<project ref>-auth-token`, and its chunks `.0`, `.1`…
+const SESSION_COOKIE = /^sb-.+-auth-token(\.\d+)?$/;
+// What follows the session cookie's name in the PKCE verifiers: the current one, one per recent
+// flow and the index of those, each whole or in chunks.
+const VERIFIER_SUFFIX = /^-(?:flows?-(?:[A-Za-z0-9_-]+-)?)?code-verifier(?:\.\d+)?$/;
+
+export const isSessionCookie = (name: string): boolean => SESSION_COOKIE.test(name);
+
+/**
+ * Whether it is a verifier of this project: its ref is the first label of the Supabase URL's host,
+ * as supabase-js names the cookie. Another project's, on a host that shares cookies (`localhost`
+ * across ports), is not.
+ */
+export function isVerifierCookie(name: string, supabaseUrl: string): boolean {
+  const session = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+  return name.startsWith(session) && VERIFIER_SUFFIX.test(name.slice(session.length));
+}
+
+/** What removes a cookie written with `cookieOptions`: the same name, domain and path, expired. */
+export function cookieRemoval(name: string, config: Pick<AuthConfig, "cookieDomain" | "secureCookies">) {
+  return { name, value: "", options: { ...cookieOptions(config), maxAge: 0 } };
+}
+
 /**
  * The options of every session cookie, set explicitly because @supabase/ssr does not make the
  * cookie `httpOnly` by itself.

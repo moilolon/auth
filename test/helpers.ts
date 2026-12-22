@@ -101,6 +101,8 @@ export function memoryStore(initial: { name: string; value: string }[] = []): Re
 
 export interface FakeSupabaseOptions {
   keys?: TestKey[];
+  /** Replaces what the signing keys endpoint answers. */
+  jwks?: () => Response | Promise<Response>;
   /** What `/auth/v1/user` answers (supabase-js asks it to check a token it cannot verify itself). Default: 401. */
   user?: () => Response | Promise<Response>;
   /** What `/auth/v1/logout` answers. Default: no route. */
@@ -114,6 +116,9 @@ export interface FakeSupabase {
   calls: { method: string; url: string }[];
 }
 
+/** A Supabase call that never answers, and ignores the abort signal. */
+export const hang = () => new Promise<Response>(() => {});
+
 export const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
@@ -124,6 +129,7 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     calls.push({ method: init?.method ?? "GET", url: url.href });
     if (url.pathname.endsWith("/.well-known/jwks.json")) {
+      if (options.jwks) return options.jwks();
       return json(200, { keys: (options.keys ?? []).map((key) => key.jwk) });
     }
     if (url.pathname.endsWith("/auth/v1/user")) {

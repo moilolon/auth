@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type AddressInfo, type Socket } from "node:net";
+import { afterEach, beforeEach, describe, it } from "node:test";
+import { NextRequest } from "next/server.js";
+import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch } from "../src/client.ts";
+import { updateSession } from "../src/next.ts";
+import { readSession, requireRoleWith } from "../src/session.ts";
+import { fakeSupabase, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+
+const saved = { ...process.env };
+beforeEach(() => {
+  process.env.SUPABASE_URL = SUPABASE_URL;
+  process.env.SUPABASE_PUBLISHABLE_KEY = "sb_publishable_test";
+});
+afterEach(() => {
+  process.env = { ...saved };
+});
+
+const now = () => Math.floor(Date.now() / 1000);
+
+const cases: [string, number, (key: TestKey) => FakeSupabaseOptions][] = [
+  ["the signing keys", 3600, () => ({ jwks: hang })],
+  ["the refresh", -60, (key) => ({ keys: [key], token: hang })],
+];
+
+describe("a call Supabase never answers", () => {
+  for (const [name, lifetime, options] of cases) {
+    async function setup() {
+      const key = await makeKey();
+      const exp = now() + lifetime;
+      const cookie = sessionCookie(await signToken(key, { user_role: "owner", exp }), { expires_at: exp });
+      return { cookie, supabase: fakeSupabase(options(key)) };
+    }
+
+    it(`${name}: updateSession goes on, and writes no cookie`, { timeout: 5000 }, async () => {
+      const { cookie, supabase } = await setup();
+      const request = new NextRequest("https://dashboard.moilolon.com/messages", {
+        headers: { cookie: `${cookie.name}=${cookie.value}` },
+      });
+      const response = await updateSession(request, { fetch: supabase.fetch, timeoutMs: 20 });
+      assert.equal(response.status, 200);
+      assert.deepEqual(response.headers.getSetCookie(), []);
+      assert.equal(supabase.calls.length, 1);
+    });
+
+    it(`${name}: requireRole sends to the sign-in, and the cookie stays`, { timeout: 5000 }, async () => {
+      const { cookie, supabase } = await setup();
+      const recorded = memoryStore([cookie]);
+      const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch, timeoutMs: 20 });
+      const redirect = (url: string): never => {
+        throw new Error(url);
+      };
+      await assert.rejects(requireRoleWith(client, "owner", { config: testConfig(), redirect }), /moilolon\.com\/login/);
+      assert.deepEqual(recorded.writes, []);
+    });
+  }
+
+  it(`has ${AUTH_TIMEOUT_MS} ms by default`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let failure: unknown;
+    const guarded = guardFetch(hang, { transientFailure: false });
+    const call = guarded(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`).catch((error) => (failure = error));
+    t.mock.timers.tick(AUTH_TIMEOUT_MS - 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(failure, undefined);
+    t.mock.timers.tick(1);
+    await call;
+    assert.equal((failure as unknown as Error).name, "TimeoutError");
+  });
+
+  it("the check of a token the keys cannot verify: no session, and the cookie stays", { timeout: 5000 }, async () => {
+    const key = await makeKey();
+    // No `kid`: supabase-js asks `/auth/v1/user` instead of verifying it with the keys.
+    const cookie = sessionCookie(await signToken(key, { user_role: "owner" }, ""));
+    const supabase = fakeSupabase({ user: hang });
+    const recorded = memoryStore([cookie]);
+    const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch, timeoutMs: 20 });
+    assert.equal(await readSession(client), null);
+    assert.equal(supabase.calls.length, 1);
+    assert.ok(supabase.calls[0]?.url.endsWith("/auth/v1/user"));
+    assert.deepEqual(recorded.writes, []);
+  });
+
+  const unlimited: [string, string, string][] = [
+    ["the code exchange", "POST", "/auth/v1/token?grant_type=pkce"],
+    ["the sign-out", "POST", "/auth/v1/logout"],
+    ["a change of the user", "PUT", "/auth/v1/user"],
+    ["a data query", "GET", "/rest/v1/messages"],
+  ];
+  for (const [name, method, path] of unlimited) {
+    it(`${name} has no time limit`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      let signal: AbortSignal | null | undefined;
+      let settled = false;
+      const base: typeof fetch = (_input, init) => {
+        signal = init?.signal;
+        return hang();
+      };
+      const settle = () => (settled = true);
+      void guardFetch(base, { transientFailure: false })(`${SUPABASE_URL}${path}`, { method }).then(settle, settle);
+      t.mock.timers.tick(AUTH_TIMEOUT_MS * 10);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(settled, false);
+      assert.equal(signal, undefined);
+    });
+  }
+
+  const endings: [string, () => Promise<Response>][] = [
+    ["an answer", async () => new Response("{}")],
+    ["a network error", async () => Promise.reject(new TypeError("fetch failed"))],
+  ];
+  for (const [name, ending] of endings) {
+    it(`leaves no timer behind after ${name}`, async (t) => {
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      let signal: AbortSignal | null | undefined;
+      const base: typeof fetch = (_input, init) => {
+        signal = init?.signal;
+        return ending();
+      };
+      const guarded = guardFetch(base, { transientFailure: false });
+      await guarded(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`).catch(() => undefined);
+      t.mock.timers.tick(AUTH_TIMEOUT_MS);
+      // A timer still running would have aborted the call by now.
+      assert.equal(signal?.aborted, false);
+    });
+  }
+
+  it("covers a real fetch whose body never ends", { timeout: 5000 }, async () => {
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      socket.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\n\r\n{");
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    try {
+      const guarded = guardFetch(fetch, { transientFailure: false }, 100);
+      await assert.rejects(guarded(`http://127.0.0.1:${port}/auth/v1/.well-known/jwks.json`), { name: "TimeoutError" });
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      server.close();
+    }
+  });
+});
