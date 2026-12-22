@@ -139,8 +139,8 @@ async function withoutProviderTokens(response: Response): Promise<Response> {
  * `timeoutMs`, (2) a refresh that fails with a 429, a 5xx, a network error or that time limit is
  * recorded in `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub
  * provider token is cut from what the token endpoint returns. When `skipRenewal` says so, a refresh
- * is not sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the signing
- * keys, and the next call for them gets that answer.
+ * is not sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the
+ * signing keys, and the next call for them gets that answer.
  */
 export function guardFetch(
   base: Fetch,
