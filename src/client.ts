@@ -34,6 +34,8 @@ export interface ClientDeps {
 export interface RefreshState {
   /** The refresh failed for a reason that says nothing about the token (429, 5xx, network). */
   transientFailure: boolean;
+  /** A call that verifies the visitor got no answer within the time limit. */
+  timedOut?: boolean;
 }
 
 const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
@@ -126,12 +128,15 @@ export function guardFetch(base: Fetch, state: RefreshState, timeoutMs: number =
   return async (input, init) => {
     const url = requestUrl(input);
     const refresh = isRefreshUrl(url);
+    const verification = isVerificationCall(url, init?.method ?? "GET");
     let response: Response;
     try {
-      response = isVerificationCall(url, init?.method ?? "GET")
+      response = verification
         ? await fetchWithin(base, timeoutMs, input, init)
         : await base(input, init);
     } catch (error) {
+      // Only the time limit: an error that fails at once has no wait to spare the next client.
+      if (verification && (error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
       if (!refresh) throw error;
       state.transientFailure = true;
       return transientRefreshFailure();
