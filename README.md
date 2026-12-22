@@ -74,8 +74,10 @@ clears depends on the client:
 
 With `AUTH_COOKIE_DOMAIN`, both also remove the cookies of the same names that belong to the site's
 own host, from before the domain was set. Each name then gets two `Set-Cookie` lines, and the one of
-the host alone has a space after the name (`sb-<ref>-auth-token =`): Next.js keeps one line per name,
-and browsers ignore that space.
+the host alone has a space after the name (`sb-<ref>-auth-token =`). Next.js keeps one line per name
+when it merges the cookies of a route, so without the space one of the two would be lost. For the
+browser it is the same name: RFC 6265, section 5.2, tells it to remove the whitespace around it.
+Chrome, Edge and Brave were tried and remove both cookies; Firefox and Safari are not verified.
 
 A sign-out revokes at Supabase every session it finds in those same places, not only the one the
 client reads: the two of a browser that holds a cookie of the host alone and another of the domain,

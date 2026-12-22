@@ -51,8 +51,9 @@ export function cookieRemoval(name: string, config: Pick<AuthConfig, "cookieDoma
  * The name under which the removal of the cookie of the host alone is written: the same one and a
  * space. Next.js keeps one cookie per name, in `response.cookies`, in `cookies()` and when it
  * merges both, and that removal and the one with the domain have to reach the browser together. The
- * space makes them two names for Next.js and one for the browser, which removes the spaces around
- * the name of a `Set-Cookie` (RFC 6265, 5.2). It is only good for a removal, never for a value.
+ * space makes them two names for Next.js and one for the browser: RFC 6265, section 5.2, has it
+ * remove the whitespace around the name of a `Set-Cookie`. Tried in Chrome, Edge and Brave; not
+ * verified in Firefox or Safari. It is only good for a removal, never for a value.
  */
 export const hostOnlyName = (name: string): string => `${name} `;
 

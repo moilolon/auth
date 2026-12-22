@@ -2,6 +2,10 @@
 // than the request brought (one cookie, or chunks), and none may be left behind.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import {
+  appendMutableCookies,
+  MutableRequestCookiesAdapter,
+} from "next/dist/server/web/spec-extension/adapters/request-cookies.js";
 import { NextRequest, NextResponse } from "next/server.js";
 import { clearVerifiers, createRouteClient, updateSession } from "../src/next.ts";
 import { browserJar, COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, nameOf, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
@@ -160,6 +164,25 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     const lines = response.headers.getSetCookie();
     assertBoth(lines, [COOKIE_NAME, verifier]);
     assert.deepEqual([...new Set(lines.map(nameOf))].sort(), [COOKIE_NAME, verifier, "marker"].sort());
+  });
+
+  // What the space after the name is for (`hostOnlyName`): without it, one of the two is lost here.
+  it("both removals survive the merge Next.js does when the route writes through cookies()", async (t) => {
+    const supabase = fakeSupabase({ logout: () => new Response(null, { status: 204 }) });
+    t.mock.method(globalThis, "fetch", supabase.fetch);
+    const response = NextResponse.json(null);
+    const request = visit(`${COOKIE_NAME}=${await valid()}`);
+    await createRouteClient(request, response).auth.signOut();
+    // Next.js's own code: the `cookies()` of a route, and what it does with it at the end.
+    const jar = MutableRequestCookiesAdapter.wrap(request.cookies);
+    jar.set("other", "1");
+    const merged = new Headers(response.headers);
+    assert.equal(appendMutableCookies(merged, jar), true);
+    const lines = merged.getSetCookie();
+    assert.ok(lines.some((line) => line.startsWith("other=1")));
+    const removals = lines.filter((line) => nameOf(line) === COOKIE_NAME);
+    assert.equal(removals.length, 2);
+    assertBoth(removals, [COOKIE_NAME]);
   });
 
   it("clearVerifiers removes it too", () => {
