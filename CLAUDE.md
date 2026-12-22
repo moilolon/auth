@@ -46,12 +46,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   get a 429, a 5xx or the network, with scope `global` or `local`), the session cookies (`sb-…-auth-token`
   and its chunks) are removed afterwards, written past the guard. Sites keep calling
   `client.auth.signOut()`; there is no separate helper. It removes the PKCE verifier cookies too
-  (not with scope `others`); a sign-in callback removes them with `clearVerifiers`. The same wrapper cuts `provider_token` and `provider_refresh_token`
+  (not with scope `others`); a sign-in callback removes them with `clearVerifiers`. Both remove
+  only the verifiers of the project of `SUPABASE_URL`. The same wrapper cuts `provider_token` and `provider_refresh_token`
   from the token endpoint's answers, so the GitHub token never reaches the cookie.
 - **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh and `GET
   /auth/v1/user` fail after it, body included. A refresh that times out is a network error to the
   guard, so the cookie stays. The rest (code exchange, sign-out, data queries) has no limit.
-  `ClientDeps.timeoutMs` overrides it, for the tests.
+  `ClientDeps.timeoutMs` overrides it, for the tests. The proxy and the page each repeat the
+  calls, so a hung endpoint costs a request about 10 s, 20 s at worst.
 - **The cookie.** `httpOnly`, `sameSite=lax`, `path=/`, set explicitly; `domain` is
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is

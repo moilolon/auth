@@ -68,9 +68,13 @@ when the token had expired and Supabase is busy or unreachable.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the
-call counts as unreachable: that request has no session (`requireRole` sends the visitor to the
-sign-in, `updateSession` lets the page run) and the cookie stays. A request that needs two of
-those calls can wait for both.
+call counts as unreachable and the cookie stays. The request then has no session (`requireRole`
+sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
+renewal of a token with less than 90 seconds left: that token is still verified and used.
+
+The 5 seconds are per call, not per request. `proxy.ts` and the page each ask on their own, so one
+endpoint that hangs holds a request for about 10 seconds, and in the worst case (the renewal and
+the signing keys both hang) about 20.
 
 ### 🔐 What is public
 

@@ -11,7 +11,9 @@ const VERIFIERS = [
   `${COOKIE_NAME}-flow-0123456789abcdef-code-verifier`,
   `${COOKIE_NAME}-flows-code-verifier`,
 ];
-const KEPT = [COOKIE_NAME, `${COOKIE_NAME}.0`, "moilolon-next"];
+// The last two are another project's, as on `localhost`, where ports share cookies.
+const OTHER = ["sb-otherref-auth-token-code-verifier", `${COOKIE_NAME.replace("-auth", "x-auth")}-code-verifier`];
+const KEPT = [COOKIE_NAME, `${COOKIE_NAME}.0`, "moilolon-next", ...OTHER];
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -51,10 +53,11 @@ for (const domain of [".moilolon.com", undefined]) {
       for (const scope of ["global", "others"] as const) {
         const key = await makeKey();
         const session = sessionCookie(await signToken(key));
-        const recorded = memoryStore([session, ...VERIFIERS.map((name) => ({ name, value: "x" }))]);
+        const recorded = memoryStore([session, ...[...VERIFIERS, ...OTHER].map((name) => ({ name, value: "x" }))]);
         const supabase = fakeSupabase({ keys: [key], logout: () => new Response(null, { status: 204 }) });
         const config = testConfig(domain ? { AUTH_COOKIE_DOMAIN: domain } : {});
         await createSessionClient(config, recorded.store, { fetch: supabase.fetch }).client.auth.signOut({ scope });
+        for (const name of OTHER) assert.ok(!recorded.writes.some((write) => write.name === name), name);
         // supabase-js itself may drop the current verifier; the others are only ours to remove.
         for (const name of VERIFIERS.slice(1)) {
           const last = recorded.writes.filter((write) => write.name === name).at(-1);

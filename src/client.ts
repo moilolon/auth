@@ -190,7 +190,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     } finally {
       const removals: CookieToSet[] = store
         .getAll()
-        .filter(({ name }) => isSessionCookie(name) || isVerifierCookie(name))
+        .filter(({ name }) => isSessionCookie(name) || isVerifierCookie(name, config.supabaseUrl))
         .map(({ name }) => cookieRemoval(name, config));
       if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }

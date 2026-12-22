@@ -63,7 +63,7 @@ export function createRouteClient(request: NextRequest | Request, response: Next
 export function clearVerifiers(request: NextRequest | Request, response: NextResponse): void {
   const config = readConfig();
   for (const { name } of parseCookieHeader(request.headers.get("cookie"))) {
-    if (!isVerifierCookie(name)) continue;
+    if (!isVerifierCookie(name, config.supabaseUrl)) continue;
     const removal = cookieRemoval(name, config);
     response.cookies.set(removal.name, removal.value, removal.options);
   }
