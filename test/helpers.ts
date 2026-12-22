@@ -1,6 +1,7 @@
 // Fakes for the tests: a Supabase that signs tokens with a key made here, and cookies in memory.
 // Nothing touches the network.
 import { stringToBase64URL } from "@supabase/ssr";
+import { NextRequest, type NextResponse } from "next/server.js";
 import { readConfig, type AuthConfig } from "../src/config.ts";
 import type { CookieStore, CookieToSet } from "../src/client.ts";
 
@@ -151,6 +152,114 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
     throw new Error(`The test did not expect a request to ${url.href}`);
   };
   return { fetch: fake, calls };
+}
+
+export type Kind = "live" | "expired" | "dead";
+
+/** A session as a browser holds it. */
+export interface HeldSession {
+  id: string;
+  kind: Kind;
+  token: string;
+  /** The cookies that hold it: one, or chunks. */
+  cookies: { name: string; value: string }[];
+}
+
+/** How long a session is: `size` more characters after the tokens, `pad` more in the access one. */
+export interface SessionSize {
+  size?: number;
+  pad?: number;
+}
+
+const CHUNK = 3180; // @supabase/ssr's
+
+/**
+ * A Supabase that knows its sessions: `live` and `expired` ones are valid there (the second needs a
+ * renewal), a `dead` one is not. Each refresh token is good once, and it refuses an expired access
+ * token or one it did not issue, as if its signature were wrong. `start` puts it back to the
+ * sessions given, so that they can be used again: making one is what takes time.
+ */
+export async function sessionsAtSupabase() {
+  const key = await makeKey();
+  // The session of each token it ever issued, and the refresh tokens already used.
+  const issued = new Map<string, { id: string; exp: number }>();
+  const refreshes = new Map<string, { id: string; after: SessionSize }>();
+  const spent = new Set<string>();
+  const valid = new Set<string>();
+  const revoked: string[] = [];
+  let count = 0;
+  const now = () => Math.floor(Date.now() / 1000);
+
+  async function tokens(id: string, exp: number, { size = 0, pad = 0 }: SessionSize, after: SessionSize) {
+    const refresh_token = `refresh-${++count}`;
+    refreshes.set(refresh_token, { id, after });
+    const user = { id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: id.padEnd(size, id) } };
+    // `session_id` comes last, as in a real token, so a cut may leave it apart from `exp`.
+    const access_token = await signToken(key, { exp, count, pad: id.repeat(pad), session_id: id });
+    issued.set(access_token, { id, exp });
+    return { access_token, refresh_token, token_type: "bearer", expires_in: 3600, expires_at: exp, user };
+  }
+
+  /** `life` is how long a live token has left, and `after` the size of the session once renewed. */
+  async function issue(
+    id: string,
+    kind: Kind,
+    { life = 3600, after, ...size }: SessionSize & { life?: number; after?: SessionSize } = {},
+  ): Promise<HeldSession> {
+    const { access_token, ...rest } = await tokens(id, kind === "live" ? now() + life : now() - 60, size, after ?? size);
+    const { value } = sessionCookie(access_token, rest);
+    const chunks = value.match(new RegExp(`.{1,${CHUNK}}`, "g")) ?? [];
+    const cookies = chunks.length === 1
+      ? [{ name: COOKIE_NAME, value }]
+      : chunks.map((chunk, i) => ({ name: `${COOKIE_NAME}.${i}`, value: chunk }));
+    return { id, kind, token: access_token, cookies };
+  }
+
+  const { fetch, calls } = fakeSupabase({
+    keys: [key],
+    token: async ({ body }) => {
+      const { refresh_token } = body as { refresh_token: string };
+      const { id = "", after = {} } = refreshes.get(refresh_token) ?? {};
+      if (!valid.has(id) || spent.has(refresh_token)) return json(400, { code: "refresh_token_not_found", message: "Not found" });
+      spent.add(refresh_token);
+      return json(200, await tokens(id, now() + 3600, after, after));
+    },
+    logout: (token) => {
+      const { id = "", exp = 0 } = issued.get(token) ?? {};
+      if (exp <= now()) return json(403, { code: "bad_jwt", message: "invalid JWT" });
+      if (!valid.delete(id)) return json(403, { code: "session_not_found", message: "Not found" });
+      revoked.push(id);
+      return new Response(null, { status: 204 });
+    },
+  });
+  return {
+    issue,
+    start(sessions: HeldSession[]) {
+      valid.clear();
+      spent.clear();
+      revoked.length = 0;
+      calls.length = 0;
+      for (const { id, kind } of sessions) if (kind !== "dead") valid.add(id);
+    },
+    /** The session a call to renew or to sign out is about, if its token is one it issued. */
+    sessionOf(init?: RequestInit): string | undefined {
+      const token = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
+      return issued.get(token)?.id ?? refreshes.get(JSON.parse(String(init?.body ?? "{}")).refresh_token)?.id;
+    },
+    valid,
+    revoked,
+    calls,
+    fetch,
+  };
+}
+
+/** The request a route gets once `proxy.ts` has run, as Next.js builds it. */
+export function forwarded(url: string, response: NextResponse): NextRequest {
+  const headers = new Headers();
+  for (const name of (response.headers.get("x-middleware-override-headers") ?? "").split(",")) {
+    headers.set(name, response.headers.get(`x-middleware-request-${name}`) ?? "");
+  }
+  return new NextRequest(url, { headers });
 }
 
 /**

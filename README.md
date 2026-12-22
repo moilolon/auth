@@ -86,8 +86,9 @@ is `test=3`, without the space. It is not verified on a device with Safari.
 A sign-out revokes at Supabase every session it finds in those same places, not only the one the
 client reads: the two of a browser that holds a cookie of the host alone and another of the domain,
 and one renewed earlier in the same route (`getSession`, `requireRole`, `createClient`). It revokes
-them all at once, so they share the time limit below, up to eight besides its own. If Supabase could
-not revoke one of them, `signOut()` returns that error.
+them all at once, so they share the time limit below, up to eight besides its own. `signOut()`
+returns an error when a call failed and its session may still be valid at Supabase; a session that
+Supabase says is already over is no error.
 
 When the browser sends two session cookies of one name, every client, `proxy.ts` and the pages read
 the last one.

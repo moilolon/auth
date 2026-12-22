@@ -10,130 +10,117 @@ export interface Cookie {
 
 /** A session as it is in the cookies: not verified. */
 export interface StoredSession {
-  /** What its cookie holds, with the chunks put together. */
-  value: string;
   accessToken: string;
   refreshToken: string;
+  /**
+   * When the token expires, as it says itself: a mix of chunks may have the two tokens of a session
+   * and the `expires_at` of nobody.
+   */
   expiresAt?: number;
   /** The claim `session_id`, which stays the same when the session is renewed. */
   id?: string;
-  /** Put together from chunks that other sessions may have too, so it may be a mix of two. */
+  /** Put together from chunks when a name had several values: it may be a mix of two sessions. */
   mayBeMix?: true;
 }
 
 // Bounds for a header made to be expensive. Two whole sessions of four chunks take 30 attempts.
 const MAX_ATTEMPTS = 128;
 
-// The characters of a token. A mix of chunks may have others where they join, which cannot even be
-// sent in a header: nothing that has them is a session.
-const TOKEN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
-
-function sessionId(accessToken: string): string | undefined {
+function claimsOf(accessToken: string): Record<string, unknown> {
   try {
-    const { session_id: id } = JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? ""));
-    return typeof id === "string" ? id : undefined;
+    return JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? "")) ?? {};
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** The claim `session_id` of a token that nobody has verified. */
+export function sessionId(accessToken: string): string | undefined {
+  const { session_id: id } = claimsOf(accessToken);
+  return typeof id === "string" ? id : undefined;
 }
 
 function decode(value: string): StoredSession | undefined {
   try {
     const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
-    const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = session;
+    const { access_token: accessToken, refresh_token: refreshToken, expires_at } = session;
     if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
-    if (!TOKEN.test(accessToken)) return undefined;
+    const { exp = expires_at } = claimsOf(accessToken);
     const id = sessionId(accessToken);
-    return { value, accessToken, refreshToken, ...(typeof expiresAt === "number" ? { expiresAt } : {}), ...(id ? { id } : {}) };
+    return { accessToken, refreshToken, ...(typeof exp === "number" ? { expiresAt: exp } : {}), ...(id ? { id } : {}) };
   } catch {
     return undefined;
   }
 }
 
+/** What a cookie with only this session holds. */
+export const cookieValueOf = ({ accessToken, refreshToken, expiresAt }: StoredSession): string =>
+  JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, token_type: "bearer", expires_at: expiresAt });
+
 /** Whether both are the same session with the same tokens. */
-const isSame = (a: StoredSession, b: StoredSession): boolean =>
+export const isSame = (a: StoredSession, b: StoredSession): boolean =>
   a.accessToken === b.accessToken && a.refreshToken === b.refreshToken;
 
 /**
- * Whether revoking `a` revokes `b`: the same one, or `b` as it was before `a` renewed it. A mix may
- * have the `session_id` of one session and the later `expires_at` of another, and revokes neither:
- * what may be one only covers itself.
+ * Whether revoking `a` revokes `b`: it is `b` after a renewal. A mix may have the `session_id` of
+ * one session and the later `expires_at` of another, so what may be one takes nobody's place.
  */
-export const covers = (a: StoredSession, b: StoredSession): boolean =>
-  isSame(a, b) || (!a.mayBeMix && a.id !== undefined && a.id === b.id && (a.expiresAt ?? 0) > (b.expiresAt ?? 0));
-
-/** The names that come with more than one value in the lists, taken together. */
-export function repeatedNames(lists: Cookie[][]): Set<string> {
-  const values = new Map<string, string>();
-  const repeated = new Set<string>();
-  for (const { name, value } of lists.flat()) {
-    if (value === "") continue;
-    if ((values.get(name) ?? value) !== value) repeated.add(name);
-    values.set(name, value);
-  }
-  return repeated;
-}
-
-// With one chunk there is nothing to mix, and with no name repeated, nothing to mix it with.
-const asChunks = (session: StoredSession, names: string[], repeated: Set<string>): StoredSession =>
-  names.length > 1 && names.some((name) => repeated.has(name)) ? { ...session, mayBeMix: true } : session;
+export const isRenewalOf = (a: StoredSession, b: StoredSession): boolean =>
+  !a.mayBeMix && a.id !== undefined && a.id === b.id && (a.expiresAt ?? 0) > (b.expiresAt ?? 0);
 
 /**
  * The session @supabase/ssr reads from the cookies: the whole cookie if there is one, or the
- * chunks. `repeated` are the names that had other values where the cookies come from: a list with
- * one cookie per name does not say so by itself.
+ * chunks; of a repeated name, the first.
  */
-export function readStoredSession(
-  cookies: Cookie[],
-  supabaseUrl: string,
-  repeated: Set<string> = new Set(),
-): StoredSession | undefined {
+export function readStoredSession(cookies: Cookie[], supabaseUrl: string): StoredSession | undefined {
   const name = sessionCookieName(supabaseUrl);
   const valueOf = (wanted: string) => cookies.find((cookie) => cookie.name === wanted)?.value;
   const whole = valueOf(name);
   if (whole) return decode(whole);
   let value = "";
-  const names: string[] = [];
-  for (let i = 0, chunk = valueOf(`${name}.0`); chunk; chunk = valueOf(`${name}.${++i}`)) {
-    value += chunk;
-    names.push(`${name}.${i}`);
-  }
-  const session = decode(value);
-  return session && asChunks(session, names, repeated);
+  for (let i = 0, chunk = valueOf(`${name}.0`); chunk; chunk = valueOf(`${name}.${++i}`)) value += chunk;
+  return decode(value);
 }
 
 /**
- * Every session the cookies hold, with a name that comes more than once read each time. The order
- * of the header does not say which chunks go together (a cookie written again keeps its place), so
- * the chunks of one name are tried with each of the next until they read as a session. A mix of two
- * sessions may read as one: Supabase refuses its token, and the two are in the list as well, as
- * `covers` keeps it from taking their place. `repeated` is as in `readStoredSession`.
+ * Every session the lists hold, each once: a whole cookie, chunks, and a name that comes more than
+ * once in a list read each time. The order of the header does not say which chunks go together (a
+ * cookie written again keeps its place), so the chunks of one name are tried with each of the next
+ * until they read as a session. A mix of two sessions may read as one: Supabase refuses its token,
+ * and the two are in the result as well. Chunks of different lists are never put together: each
+ * list is what one place held at one time.
  */
-export function storedSessions(cookies: Cookie[], supabaseUrl: string, repeated: Set<string>): StoredSession[] {
+export function storedSessions(lists: Cookie[][], supabaseUrl: string): StoredSession[] {
   const name = sessionCookieName(supabaseUrl);
-  const values = (wanted: string) =>
-    [...new Set(cookies.filter((cookie) => cookie.name === wanted && cookie.value).map(({ value }) => value))];
   const found: StoredSession[] = [];
-  const add = (value: string, names: string[]): boolean => {
+  const add = (value: string, mayBeMix: boolean): boolean => {
     const session = decode(value);
-    if (session && !found.some((one) => isSame(one, session))) found.push(asChunks(session, names, repeated));
-    return session !== undefined;
+    if (!session) return false;
+    let known = found.find((one) => isSame(one, session));
+    if (!known) found.push((known = session));
+    // A list with one cookie per name does not say that it was made from one that had more.
+    if (mayBeMix) known.mayBeMix = true;
+    return true;
   };
-  for (const value of values(name)) add(value, [name]);
   let attempts = 0;
-  let pending = [""];
-  const names: string[] = [];
-  for (let i = 0; pending.length > 0; i++) {
-    const chunks = values(`${name}.${i}`);
-    const unfinished: string[] = [];
-    names.push(`${name}.${i}`);
-    for (const start of pending) {
-      for (const chunk of chunks) {
-        if (++attempts > MAX_ATTEMPTS) return found;
-        if (!add(start + chunk, names)) unfinished.push(start + chunk);
+  for (const cookies of lists) {
+    const values = (wanted: string) =>
+      [...new Set(cookies.filter((cookie) => cookie.name === wanted && cookie.value).map(({ value }) => value))];
+    for (const value of values(name)) add(value, false);
+    let mayBeMix = false;
+    let pending = [""];
+    for (let i = 0; pending.length > 0; i++) {
+      const chunks = values(`${name}.${i}`);
+      mayBeMix ||= chunks.length > 1;
+      const unfinished: string[] = [];
+      for (const start of pending) {
+        for (const chunk of chunks) {
+          if (++attempts > MAX_ATTEMPTS) return found;
+          if (!add(start + chunk, mayBeMix)) unfinished.push(start + chunk);
+        }
       }
+      pending = unfinished;
     }
-    pending = unfinished;
   }
   return found;
 }
