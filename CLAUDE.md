@@ -86,6 +86,21 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is
   `@supabase/ssr`'s default, `sb-<project ref>-auth-token`, the same on every site.
+- **Removing a cookie** (`cookieRemoval`, `hostOnlyRemovals`, and `writeCookies` in `next.ts`). A
+  removal carries `Expires` as well as `Max-Age=0`: when a route also writes through `cookies()`,
+  Next.js merges both into one cookie per name and drops a `Max-Age` of 0. With
+  `AUTH_COOKIE_DOMAIN` there are two per name, the one of the host alone (the browser may keep one
+  from before the domain was set) and then the one with the domain. `response.cookies` is a map
+  and rewrites every `Set-Cookie` on each write, so the first goes under a key of its own
+  (`<name>!host-only`, the real name in the options; `headers.append` would be lost on the next
+  write), always before the other, because in that merge the last one of a name is the one that
+  stays. For the same reason it is left out when the name is already on the response, and that merge
+  drops it whenever the route writes through `cookies()`: the cookie of the host alone then stays.
+  `cookies()` cannot send the two, so `createClient` sends only the one with the domain. A
+  sign-out writes the ones of the host alone first, and at the end the rest: what the request
+  brought, what the client wrote, what `response` holds from another client (`createRouteClient`
+  reads it over the request's cookies) and what `cookies()` holds (`CookieStore.alsoWritten`).
+  `test/sign-out.test.ts` has the cases, and `test/next-build.test.ts` what a real Next.js sends.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
   whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and

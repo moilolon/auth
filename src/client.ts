@@ -1,7 +1,7 @@
 import { combineChunks, createServerClient, stringFromBase64URL } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
+import { cookieOptions, cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
 
 type Fetch = typeof fetch;
 
@@ -21,6 +21,8 @@ export interface CookieToSet {
 export interface CookieStore {
   getAll(): { name: string; value: string }[];
   setAll(cookies: CookieToSet[], headers: Record<string, string>): void | Promise<void>;
+  /** The names of cookies written elsewhere in this request, which a sign-out has to remove too. */
+  alsoWritten?(): Promise<string[]>;
 }
 
 export interface ClientDeps {
@@ -222,6 +224,8 @@ export interface SessionClient {
 export function createSessionClient(config: AuthConfig, store: CookieStore, deps: ClientDeps = {}): SessionClient {
   const state: RefreshState = { transientFailure: false };
   const { skipRenewal = false, keysWithRenewal } = deps;
+  const ofThisProject = (name: string) =>
+    isSessionCookie(name, config.supabaseUrl) || isVerifierCookie(name, config.supabaseUrl);
   // The cookies this client wrote: the store may only give back the ones the request brought.
   const written = new Set<string>();
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
@@ -232,7 +236,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         const toWrite = state.transientFailure ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
         if (toWrite.length === 0) return;
         for (const { name } of toWrite) written.add(name);
-        return store.setAll(toWrite as CookieToSet[], headers);
+        // A removal also carries `Expires`, as `cookieRemoval` says.
+        const list = (toWrite as CookieToSet[]).map((cookie) =>
+          isRemoval(cookie) ? { ...cookie, options: { ...cookie.options, expires: new Date(0) } } : cookie,
+        );
+        return store.setAll(list, headers);
       },
     },
     global: {
@@ -251,16 +259,17 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
-    const keepsThisSession = args[0]?.scope === "others";
+    if (args[0]?.scope === "others") return signOut(...args);
+    const names = () => new Set([...store.getAll().map(({ name }) => name), ...written].filter(ofThisProject));
+    // Before anything else, so that on the response they come before the ones with the domain.
+    const hostOnly = hostOnlyRemovals([...names()], config);
+    if (hostOnly.length > 0) await store.setAll(hostOnly, {});
     try {
       return await signOut(...args);
     } finally {
-      const url = config.supabaseUrl;
-      const names = new Set([...store.getAll().map(({ name }) => name), ...written]);
-      const removals: CookieToSet[] = [...names]
-        .filter((name) => isSessionCookie(name, url) || isVerifierCookie(name, url))
-        .map((name) => cookieRemoval(name, config));
-      if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
+      const elsewhere = ((await store.alsoWritten?.()) ?? []).filter(ofThisProject);
+      const removals: CookieToSet[] = [...names(), ...elsewhere].map((name) => cookieRemoval(name, config));
+      if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the

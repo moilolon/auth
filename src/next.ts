@@ -10,8 +10,8 @@ import { cookies, headers } from "next/headers.js";
 import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
-import { readConfig } from "./config.ts";
-import { cookieRemoval, isVerifierCookie } from "./cookies.ts";
+import { readConfig, type AuthConfig } from "./config.ts";
+import { cookieRemoval, hostOnlyRemovals, isVerifierCookie } from "./cookies.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
 
@@ -41,42 +41,88 @@ function skipsRenewal(incoming: Pick<Headers, "has">): ClientDeps["skipRenewal"]
   return incoming.has(UNREACHABLE_HEADER) ? "unexpired" : false;
 }
 
+// Whether it removes the cookie of the host alone while the package's cookies have a domain.
+const isHostOnlyRemoval = (value: string, domain: unknown, config: AuthConfig) =>
+  value === "" && !domain && config.cookieDomain !== undefined;
+
+// Writes the cookies on a response. `response.cookies` keeps one cookie per key, and rewrites every
+// `Set-Cookie` from them on each write, so a removal of the host-only cookie goes under a key of
+// its own, with the real name in the options, or the one with the domain would replace it. It is
+// left out when the name is already on the response: it would come last there, and where Next.js
+// merges by name (a route that also writes through `cookies()`) the last one is the one it keeps.
+function writeCookies(response: NextResponse, list: Iterable<CookieToSet>, config: AuthConfig): void {
+  for (const { name, value, options } of list) {
+    if (!isHostOnlyRemoval(value, options.domain, config)) response.cookies.set(name, value, options);
+    else if (!response.cookies.has(name)) response.cookies.set(`${name}!host-only`, value, { ...options, name });
+  }
+}
+
 /**
  * The Supabase client for server components, server actions and route handlers that only read
  * the session. In a server component the cookies cannot be written; the `proxy.ts` of the site
- * renews the token before the page runs, so a write that is refused is ignored.
+ * renews the token before the page runs, so a write that is refused is ignored. To sign out, use
+ * `createRouteClient`: `cookies()` keeps one cookie per name, so here a sign-out cannot also remove
+ * a cookie of the host alone when there is an `AUTH_COOKIE_DOMAIN`.
  */
 export async function createClient(): Promise<SupabaseClient> {
+  const config = readConfig();
   const jar = await cookies();
   const store: CookieStore = {
     getAll: () => jar.getAll(),
     setAll: (list) => {
       try {
-        for (const { name, value, options } of list) jar.set(name, value, options);
+        for (const { name, value, options } of list) {
+          // It would hide the session from the client, and the removal with the domain replaces it.
+          if (isHostOnlyRemoval(value, options.domain, config)) continue;
+          jar.set(name, value, options);
+        }
       } catch {
         // A server component: see above.
       }
     },
   };
   const skipRenewal = skipsRenewal(await headers());
-  return createSessionClient(readConfig(), store, { skipRenewal }).client;
+  return createSessionClient(config, store, { skipRenewal }).client;
 }
 
 /**
  * The Supabase client for a route handler that signs someone in or out (the callback, the
- * logout): reads the request's cookies and writes the session onto `response`, with the cache
- * headers @supabase/ssr asks for. Build the response first, return that same one.
+ * logout): reads the request's cookies, and what `response` already changes in them, and writes the
+ * session onto `response`, with the cache headers @supabase/ssr asks for. Build the response
+ * first, return that same one.
  */
 export function createRouteClient(request: NextRequest | Request, response: NextResponse): SupabaseClient {
+  const config = readConfig();
   const store: CookieStore = {
-    getAll: () => parseCookieHeader(request.headers.get("cookie")),
+    // As the browser will have them: another client of this route may have written on the response.
+    getAll: () => {
+      const now = new Map<string, string>();
+      for (const { name, value } of parseCookieHeader(request.headers.get("cookie"))) {
+        // Sent twice (with the domain and of the host alone), supabase-js reads the first.
+        if (!now.has(name)) now.set(name, value);
+      }
+      for (const { name, value, domain } of response.cookies.getAll()) {
+        if (value !== "") now.set(name, value);
+        else if (!isHostOnlyRemoval(value, domain, config)) now.delete(name);
+      }
+      return [...now].map(([name, value]) => ({ name, value }));
+    },
     setAll: (list, extraHeaders) => {
-      for (const { name, value, options } of list) response.cookies.set(name, value, options);
+      writeCookies(response, list, config);
       for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
+    },
+    // What `getSession` or `createClient` renewed before in this route: Next.js adds it to the
+    // response at the end, except for the names the response already has.
+    alsoWritten: async () => {
+      try {
+        return (await cookies()).getAll().map(({ name }) => name);
+      } catch {
+        return []; // Not inside a request of Next.js.
+      }
     },
   };
   const skipRenewal = skipsRenewal(request.headers);
-  return createSessionClient(readConfig(), store, { skipRenewal }).client;
+  return createSessionClient(config, store, { skipRenewal }).client;
 }
 
 /**
@@ -87,11 +133,10 @@ export function createRouteClient(request: NextRequest | Request, response: Next
  */
 export function clearVerifiers(request: NextRequest | Request, response: NextResponse): void {
   const config = readConfig();
-  for (const { name } of parseCookieHeader(request.headers.get("cookie"))) {
-    if (!isVerifierCookie(name, config.supabaseUrl)) continue;
-    const removal = cookieRemoval(name, config);
-    response.cookies.set(removal.name, removal.value, removal.options);
-  }
+  const names = parseCookieHeader(request.headers.get("cookie"))
+    .map(({ name }) => name)
+    .filter((name) => isVerifierCookie(name, config.supabaseUrl));
+  writeCookies(response, [...hostOnlyRemovals(names, config), ...names.map((name) => cookieRemoval(name, config))], config);
 }
 
 function parseCookieHeader(header: string | null): { name: string; value: string }[] {
@@ -132,6 +177,7 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // supabase-js writes in several goes (a rejected session: each pending verifier, their index and
   // then the rest) and each one builds the response again, so what was written before is kept here:
   // those cookies are already off the request, and no later code could remove them.
+  const config = readConfig();
   const written = new Map<string, CookieToSet>();
   const writtenHeaders: Record<string, string> = {};
   const store: CookieStore = {
@@ -140,16 +186,17 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
       for (const cookie of list) {
         if (cookie.value === "") request.cookies.delete(cookie.name);
         else request.cookies.set(cookie.name, cookie.value);
-        written.set(cookie.name, cookie);
+        const hostOnly = isHostOnlyRemoval(cookie.value, cookie.options.domain, config);
+        written.set(hostOnly ? `${cookie.name}!host-only` : cookie.name, cookie);
       }
       Object.assign(writtenHeaders, extraHeaders);
       requestHeaders.set("cookie", request.headers.get("cookie") ?? "");
       response = NextResponse.next({ request: { headers: requestHeaders } });
-      for (const { name, value, options } of written.values()) response.cookies.set(name, value, options);
+      writeCookies(response, written.values(), config);
       for (const [key, value] of Object.entries(writtenHeaders)) response.headers.set(key, value);
     },
   };
-  const { client, state } = createSessionClient(readConfig(), store, { ...deps, keysWithRenewal: true });
+  const { client, state } = createSessionClient(config, store, { ...deps, keysWithRenewal: true });
   // Verifying the token is what renews it when it has expired. A cookie that cannot be verified
   // (a real `kid` with another `alg`, an unknown `alg`) is no session, not a 500 on every route.
   let verified = false;

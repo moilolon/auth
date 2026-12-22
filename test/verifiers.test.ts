@@ -37,8 +37,12 @@ for (const domain of [".moilolon.com", undefined]) {
       const response = NextResponse.next();
       clearVerifiers(request(), response);
       const lines = response.headers.getSetCookie();
-      assert.deepEqual(lines.map((line) => line.split("=")[0]).sort(), [...VERIFIERS].sort());
-      for (const line of lines) {
+      // With a domain, one more removal for the cookie of the host alone.
+      const hostOnly = domain ? lines.filter((line) => !/Domain=/i.test(line)) : [];
+      if (domain) assert.deepEqual(hostOnly.map((line) => line.split("=")[0]).sort(), [...VERIFIERS].sort());
+      const rest = lines.filter((line) => !hostOnly.includes(line));
+      assert.deepEqual(rest.map((line) => line.split("=")[0]).sort(), [...VERIFIERS].sort());
+      for (const line of rest) {
         assert.match(line, /Max-Age=0|Expires=Thu, 01 Jan 1970/i);
         assert.match(line, /Path=\/(;|$)/i);
         assert.match(line, /HttpOnly/i);
@@ -67,8 +71,11 @@ for (const domain of [".moilolon.com", undefined]) {
       const visit = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
       const response = await updateSession(visit, { fetch: rejected.fetch });
       const lines = response.headers.getSetCookie();
-      assert.deepEqual(lines.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
-      for (const line of lines) {
+      const hostOnly = domain ? lines.filter((line) => !/Domain=/i.test(line)) : [];
+      if (domain) assert.deepEqual(hostOnly.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
+      const rest = lines.filter((line) => !hostOnly.includes(line));
+      assert.deepEqual(rest.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
+      for (const line of rest) {
         assert.match(line, /^[^=]+=;.*Max-Age=0/i);
         assert.match(line, /HttpOnly/i);
         assert.match(line, /Secure/i);
