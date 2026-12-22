@@ -26,7 +26,10 @@ export interface CookieStore {
 export interface ClientDeps {
   /** The `fetch` the client talks to Supabase with. Tests pass a fake; sites never do. */
   fetch?: Fetch;
-  /** The time limit of the calls that verify a visitor and of the sign-out. By default, `AUTH_TIMEOUT_MS`. */
+  /**
+   * The time limit of the calls that verify a visitor and of the sign-out. By default,
+   * `AUTH_TIMEOUT_MS`.
+   */
   timeoutMs?: number;
   /**
    * Do not ask Supabase to renew the token: a renewal this client wants fails at once, as one that
@@ -219,6 +222,8 @@ export interface SessionClient {
 export function createSessionClient(config: AuthConfig, store: CookieStore, deps: ClientDeps = {}): SessionClient {
   const state: RefreshState = { transientFailure: false };
   const { skipRenewal = false, keysWithRenewal } = deps;
+  // The cookies this client wrote: the store may only give back the ones the request brought.
+  const written = new Set<string>();
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
@@ -226,6 +231,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       setAll: (cookies, headers) => {
         const toWrite = state.transientFailure ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
         if (toWrite.length === 0) return;
+        for (const { name } of toWrite) written.add(name);
         return store.setAll(toWrite as CookieToSet[], headers);
       },
     },
@@ -240,7 +246,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
   // the network, or if the sign-out itself gets no answer in time, it returns without removing the
   // session (and the guard drops the removals it did ask for): the visitor would stay signed in.
-  // So whatever signOut did, the removals are written here, past the guard.
+  // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
+  // of a session renewed on the way too, which may have other names (one cookie, or chunks).
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
@@ -248,10 +255,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     try {
       return await signOut(...args);
     } finally {
-      const removals: CookieToSet[] = store
-        .getAll()
-        .filter(({ name }) => isSessionCookie(name) || isVerifierCookie(name, config.supabaseUrl))
-        .map(({ name }) => cookieRemoval(name, config));
+      const url = config.supabaseUrl;
+      const names = new Set([...store.getAll().map(({ name }) => name), ...written]);
+      const removals: CookieToSet[] = [...names]
+        .filter((name) => isSessionCookie(name, url) || isVerifierCookie(name, url))
+        .map((name) => cookieRemoval(name, config));
       if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };

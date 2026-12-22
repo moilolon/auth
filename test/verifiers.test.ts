@@ -11,8 +11,8 @@ const VERIFIERS = [
   `${COOKIE_NAME}-flow-0123456789abcdef-code-verifier`,
   `${COOKIE_NAME}-flows-code-verifier`,
 ];
-// The last two are another project's, as on `localhost`, where ports share cookies.
-const OTHER = ["sb-otherref-auth-token-code-verifier", `${COOKIE_NAME.replace("-auth", "x-auth")}-code-verifier`];
+// Another project's, as on `localhost`, where ports share cookies.
+const OTHER = ["sb-otherref-auth-token", "sb-otherref-auth-token.0", "sb-otherref-auth-token-code-verifier", `${COOKIE_NAME.replace("-auth", "x-auth")}-code-verifier`];
 const KEPT = [COOKIE_NAME, `${COOKIE_NAME}.0`, "moilolon-next", ...OTHER];
 
 const saved = { ...process.env };

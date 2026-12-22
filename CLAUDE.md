@@ -36,22 +36,25 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   and the refresh guard), `session.ts` (`getClaims`, `requireRoleWith`, the redirects),
   `safe-next.ts`, `matcher.ts`. Only `next.ts` imports Next.js (`cookies()`, `headers()`,
   `redirect`, `NextResponse`) and binds the rest to a request.
-- **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops the
-  session, and supabase-js drops it after a 429 (spike S2). The client wraps `fetch`: a refresh
-  that answers 429 or 5xx, or throws, is recorded, and from then on its cookie removals are not
-  written. A network error or 5xx is also turned into a final 429, because supabase-js would
-  otherwise retry for up to 30 s. A refresh Supabase rejects (400/401, `refresh_token_not_found`…)
-  still clears. **A sign-out always clears:** `createSessionClient` wraps `client.auth.signOut`, so
-  that whatever the sign-out did (with an expired token it refreshes first, and that refresh may
-  get a 429, a 5xx or the network, with scope `global` or `local`), the session cookies (`sb-…-auth-token`
-  and its chunks) are removed afterwards, written past the guard. Sites keep calling
-  `client.auth.signOut()`; there is no separate helper. It removes the PKCE verifier cookies too
-  (not with scope `others`); a sign-in callback removes them with `clearVerifiers`. Both remove
-  only the verifiers of the project of `SUPABASE_URL`. When Supabase rejects a session, supabase-js
-  removes them in several writes (each `-flow-<id>-code-verifier`, their index
-  `-flows-code-verifier`, then the rest with the session): `updateSession` builds the response
-  again on each one, so it carries over what the earlier ones wrote. The same
-  wrapper cuts `provider_token` and `provider_refresh_token` from the token endpoint's answers, so the GitHub token never reaches the cookie.
+- **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
+  the session, and supabase-js drops it after a 429 (spike S2). The client wraps `fetch`: a
+  refresh that answers 429 or 5xx, or throws, is recorded, and from then on its cookie removals
+  are not written. A network error or 5xx is also turned into a final 429, because supabase-js
+  would otherwise retry for up to 30 s. A refresh Supabase rejects (400/401,
+  `refresh_token_not_found`…) still clears. **A sign-out always clears:** `createSessionClient`
+  wraps `client.auth.signOut`, so that whatever the sign-out did (with an expired token it
+  refreshes first, and that refresh may get a 429, a 5xx or the network, with scope `global` or
+  `local`), the session cookies (`sb-<ref>-auth-token` and its chunks, only of the project of
+  `SUPABASE_URL`) are removed afterwards, written past the guard: the ones the request brought and
+  the ones this client wrote, since a session renewed on the way may go from one cookie to chunks
+  or back. Sites keep calling `client.auth.signOut()`; there is no separate helper. It removes the
+  PKCE verifier cookies too (not with scope `others`); a sign-in callback removes them with
+  `clearVerifiers`. Both remove only the verifiers of the project of `SUPABASE_URL`. When Supabase
+  rejects a session, supabase-js removes them in several writes (each `-flow-<id>-code-verifier`,
+  their index `-flows-code-verifier`, then the rest with the session): `updateSession` builds the
+  response again on each one, so it carries over what the earlier ones wrote. The same wrapper
+  cuts `provider_token` and `provider_refresh_token` from the token endpoint's answers, so the
+  GitHub token never reaches the cookie.
 - **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh, `GET
   /auth/v1/user` and the sign-out fail after it, body included (a sign-out that fails still clears
   the cookies: see above; but without an answer the refresh token may stay valid at Supabase until
@@ -85,16 +88,17 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `@supabase/ssr`'s default, `sb-<project ref>-auth-token`, the same on every site.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
-  whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and `requireRole` sends it as `?next=`, after `safeNext`;
-  without the proxy on that route, `requireRole(role, { next })`, where `next` must be an
-  absolute URL (`https://site/page`): the sign-in is on another host, so a relative one would
-  resolve there, and `requireRole` throws on it. `safeNext` also checks the normalised result,
-  so dot segments (`/.//evil.com`) cannot rebuild `//host`. The «no access» page is
-  `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5 has to serve that path.
+  whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and
+  `requireRole` sends it as `?next=`, after `safeNext`; without the proxy on that route,
+  `requireRole(role, { next })`, where `next` must be an absolute URL (`https://site/page`): the
+  sign-in is on another host, so a relative one would resolve there, and `requireRole` throws on
+  it. `safeNext` also checks the normalised result, so dot segments (`/.//evil.com`) cannot
+  rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5
+  has to serve that path.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
-  `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there. `updateSession` skips a
-  last path segment with a dot (`/messages/a.b`, taken for a file), so a private dynamic route
-  whose last segment has a dot is never refreshed there.
+  `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there.
+  `updateSession` skips a last path segment with a dot (`/messages/a.b`, taken for a file), so a
+  private dynamic route whose last segment has a dot is never refreshed there.
 - `next`, `@supabase/ssr` and `@supabase/supabase-js` are peer dependencies: the site owns
   their versions, and `@supabase/ssr` returns its client typed against the other.
 - `.github/workflows/checks.yml` (job `checks`, the status the `main` ruleset requires) runs the
