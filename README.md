@@ -64,11 +64,27 @@ cookie says.
 A renewal that fails because Supabase is busy (a 429) or unreachable never closes the session:
 the cookie stays as it was and the next request tries again. Only a token that Supabase itself
 calls invalid closes it. Signing out (`client.auth.signOut()`) always clears the cookies, even
-when the token had expired and Supabase is busy or unreachable. It clears the session cookies the
-visitor sent and the ones written while answering, and, with `AUTH_COOKIE_DOMAIN`, also those of
-the same name that belong to the site's own host, from before the domain was set. That last part
-needs `createRouteClient`: a sign-out through `createClient` writes with Next.js's `cookies()`,
-which keeps one cookie per name.
+when the token had expired and Supabase is busy or unreachable. What it
+clears depends on the client:
+
+- **`createRouteClient`**, the one to sign out with: the session cookies the visitor sent, the ones
+  already written on the response or through Next.js's `cookies()`, and, with `AUTH_COOKIE_DOMAIN`,
+  also those of the same name that belong to the site's own host, from before the domain was set.
+- **`createClient`**: only the ones the visitor sent and the ones written through `cookies()`. A
+  session another client wrote on the response stays, and the visitor is still signed in; so does a
+  cookie of the host alone.
+
+Known limits of a sign-out:
+
+- The cookie of the host alone also stays when its name was already on the response, or when the
+  route writes anything through `cookies()`: Next.js then sends one cookie per name.
+- When the browser holds two session cookies of one name (of the host alone and of the domain),
+  `createRouteClient` reads the first and `proxy.ts` the last. If the first is a dead session, the
+  sign-out removes the cookies but does not revoke the live one, which stays valid at Supabase.
+- `createRouteClient` does not see a session renewed through `cookies()` in the same route
+  (`getSession`, `requireRole`, `createClient`). If Supabase takes each refresh token only once, the
+  cookies are removed but the renewed session stays valid at Supabase. Sign out with the client that
+  renewed, or, as home does, with a `createRouteClient` that is the only client of the route.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the
