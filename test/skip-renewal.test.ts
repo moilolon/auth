@@ -8,7 +8,8 @@ import { fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToke
 
 const now = () => Math.floor(Date.now() / 1000);
 
-// `lifetime` is the seconds the token has left; `signer` signs it, by default the key Supabase serves.
+// `lifetime` is the seconds the token has left; `signer` signs it, by default the key Supabase
+// serves.
 async function page(lifetime: number, options: FakeSupabaseOptions = {}, signer?: TestKey) {
   const key = await makeKey();
   const exp = now() + lifetime;

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { after, it, type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { makeKey, sessionCookie, signToken } from "./helpers.ts";
+import { browserJar, makeKey, nameOf, sessionCookie, signToken } from "./helpers.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const next = createRequire(import.meta.url).resolve("next/dist/bin/next");
@@ -122,7 +122,8 @@ async function unreachable(t: TestContext) {
     return { response, body, calls: asked.length, ms: Date.now() - started };
   }
 
-  // The keys hang. With `proxy.ts`: one call and one time limit, for `requireRole` and `getSession`.
+  // The keys hang. With `proxy.ts`: one call and one time limit, for `requireRole` and
+  // `getSession`.
   for (const path of ["/api/session", "/api/who"]) {
     const result = await get(path);
     t.diagnostic(`keys hung, ${path}: ${result.ms} ms, ${result.calls} call(s)`);
@@ -271,7 +272,8 @@ async function renewalHangs(t: TestContext) {
     if (path === "/api/data") assert.equal((await get(path)).renewals, 1);
   })]);
 
-  // A forged header without `proxy.ts`: a valid token is used without being renewed, and nothing else.
+  // A forged header without `proxy.ts`: a valid token is used without being renewed, and nothing
+  // else.
   const valid = await (await visitor()).get("/api/direct-data", forged);
   assert.equal(valid.body?.role, "owner", log);
   assert.equal(valid.renewals, 0);
@@ -282,7 +284,8 @@ async function renewalHangs(t: TestContext) {
     assert.equal(denied.renewals, 0);
   }
 
-  // With `proxy.ts` it is removed: the token is renewed, and one signed by another key is no session.
+  // With `proxy.ts` it is removed: the token is renewed, and one signed by another key is no
+  // session.
   renewed = () => signToken(key, { user_role: "owner" });
   const again = await (await visitor()).get("/api/who", forged);
   assert.equal(again.body?.role, "owner", log);
@@ -291,21 +294,33 @@ async function renewalHangs(t: TestContext) {
   assert.equal((await (await visitor(3600, await makeKey())).get("/api/who", forged)).body, null);
 }
 
-// A sign-out in a route that also writes through `cookies()`, with a domain: what Next.js sends.
+// A sign-out with a domain, in routes that also write on the response or through `cookies()`: what
+// Next.js sends, and what is revoked at Supabase.
 async function signsOut(t: TestContext) {
   const key = await makeKey();
-  let renewals = 0;
   // The renewed session needs chunks, and the one the visitor brings is one cookie.
   const user = { id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: "x".repeat(4000) } };
+  // The refresh tokens that are good, each once, and the `session_id` of the tokens revoked.
+  const good = new Map<string, string>();
+  const revoked: string[] = [];
   const supabase = createHttpServer(async (request, response) => {
     const url = request.url ?? "";
     const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] });
-    if (url.includes("/logout")) return void response.writeHead(204).end();
-    // A refresh token is good once: the client of the route cannot renew what `getSession` did.
-    if (renewals++ > 0) return void response.writeHead(400).end('{"code":"refresh_token_already_used"}');
+    if (url.includes("/logout")) {
+      const payload = request.headers.authorization?.split(".")[1] ?? "";
+      const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
+      revoked.push(`${claims.session_id}${claims.renewed ? " renewed" : ""}`);
+      return void response.writeHead(204).end();
+    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const { refresh_token } = JSON.parse(body);
+    const session_id = good.get(refresh_token);
+    good.delete(refresh_token);
+    if (!session_id) return void response.writeHead(400).end('{"code":"refresh_token_already_used"}');
     const expires_at = Math.floor(Date.now() / 1000) + 3600;
-    const access_token = await signToken(key, { user_role: "owner" });
+    const access_token = await signToken(key, { user_role: "owner", session_id, renewed: true });
     answer({ access_token, refresh_token: "next", token_type: "bearer", expires_in: 3600, expires_at, user });
   }).listen(0, "127.0.0.1");
   await once(supabase, "listening");
@@ -316,33 +331,92 @@ async function signsOut(t: TestContext) {
   const SUPABASE_URL = `http://127.0.0.1:${(supabase.address() as AddressInfo).port}`;
   const port = await serve({ SUPABASE_URL, AUTH_COOKIE_DOMAIN: ".example.com" });
   const name = "sb-127-auth-token";
-  const past = Math.floor(Date.now() / 1000) - 60;
-  const visit = async (path: string, expires_at: number) => {
-    const { value } = sessionCookie(await signToken(key, { exp: expires_at }), { expires_at });
-    const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: `${name}=${value}` } });
-    assert.equal(response.status, 200, log);
-    return response.headers.getSetCookie();
+  let sessions = 0;
+  // The `Set-Cookie` line of a session that is valid at Supabase, or of one that is not.
+  const session = async (lifetime: number, valid = true, domain = "") => {
+    const id = `session-${++sessions}`;
+    const expires_at = Math.floor(Date.now() / 1000) + lifetime;
+    if (valid) good.set(`refresh-${id}`, id);
+    const token = await signToken(key, { exp: expires_at, session_id: id });
+    const { value } = sessionCookie(token, { expires_at, refresh_token: `refresh-${id}` });
+    return { id, line: `${name}=${value}; Path=/${domain}` };
   };
-  const ofSession = (lines: string[]) => lines.filter((line) => line.startsWith(name));
-  const assertRemovals = (lines: string[]) => {
-    for (const line of ofSession(lines)) assert.match(line, /^[^=]+=;.*Expires=Thu, 01 Jan 1970/i);
+  // The session cookies the browser still has after the last visit.
+  let left: string[] = [];
+  const visit = async (t: TestContext, path: string, brought: string[]) => {
+    revoked.length = 0;
+    const jar = browserJar("www.example.com");
+    jar.receive(brought);
+    const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: jar.header() }, redirect: "manual" });
+    assert.ok(response.status < 400, log);
+    const lines = response.headers.getSetCookie();
+    for (const line of lines) t.diagnostic(line.length > 200 ? `${line.slice(0, 40)}...` : line);
+    jar.receive(lines);
+    left = jar.names().filter((one) => one.startsWith(name));
+    return lines;
   };
+  // For each name, one removal of the cookie of the host alone and one of the cookie of the domain.
+  const assertBoth = (lines: string[], names: string[]) => {
+    assert.deepEqual(left, []);
+    const ofSession = lines.filter((line) => line.startsWith(name));
+    assert.deepEqual([...new Set(ofSession.map(nameOf))].sort(), names);
+    for (const one of names) {
+      const removals = ofSession.filter((line) => nameOf(line) === one);
+      for (const line of removals) assert.match(line, /^[^=]+=;.*Expires=Thu, 01 Jan 1970/i);
+      assert.deepEqual(removals.map((line) => /Domain=\.example\.com/i.test(line)).sort(), [false, true], one);
+    }
+  };
+  const chunks = [`${name}.0`, `${name}.1`];
 
-  // Only the response: both removals, the one of the host alone first, and the route's own cookie.
-  const plain = await visit("/api/sign-out", past + 3660);
-  assertRemovals(plain);
-  assert.deepEqual(ofSession(plain).map((line) => /Domain=\.example\.com/i.test(line)), [false, true]);
-  assert.ok(plain.some((line) => line.startsWith("marker=1")));
+  const domain = "; Domain=.example.com";
+  const next = encodeURIComponent(`http://localhost:${port}/`);
 
-  // `getSession` renews through `cookies()` first, into chunks that the response does not have.
-  // Next.js merges both and keeps one line per name, which has to be the removal with the domain.
-  const mixed = await visit("/api/sign-out?read=1", past);
-  assertRemovals(mixed);
-  assert.deepEqual(ofSession(mixed).map((line) => line.split("=")[0]).sort(), [name, `${name}.0`, `${name}.1`]);
-  for (const line of ofSession(mixed)) assert.match(line, /Domain=\.example\.com/i);
+  // One after the other: they share the Supabase.
+  await t.test("a sign-out with nothing else on the response removes both cookies", async (t) => {
+    const { id, line } = await session(3600);
+    const lines = await visit(t, "/api/sign-out", [line]);
+    assertBoth(lines, [name]);
+    assert.ok(lines.some((one) => one.startsWith("marker=1")));
+    assert.deepEqual(revoked, [id]);
+  });
 
-  // `createClient` signs out through `cookies()`, which keeps one cookie per name.
-  const jar = await visit("/api/sign-out?jar=1", past + 3660);
-  assertRemovals(jar);
-  assert.deepEqual(ofSession(jar).map((line) => /Domain=\.example\.com/i.test(line)), [true]);
+  await t.test("a sign-out in a route that writes through cookies() removes both cookies", async (t) => {
+    // Next.js merges what is on the response and what was written there, by name.
+    assertBoth(await visit(t, "/api/sign-out?write=1", [(await session(3600)).line]), [name]);
+  });
+
+  await t.test("a sign-out removes both cookies of a name already on the response", async (t) => {
+    // Another client of the route renews onto the response first.
+    const { id, line } = await session(-60);
+    assertBoth(await visit(t, "/api/sign-out?twice=1", [line]), [name, ...chunks]);
+    assert.deepEqual(revoked, [`${id} renewed`]);
+  });
+
+  await t.test("a sign-out through cookies() removes both cookies", async (t) => {
+    assertBoth(await visit(t, "/api/sign-out?jar=1", [(await session(3600)).line]), [name]);
+  });
+
+  await t.test("a sign-out revokes the session getSession renewed through cookies()", async (t) => {
+    // Into chunks that the response does not have. The refresh token the visitor brought is spent.
+    const { id, line } = await session(-60);
+    const lines = await visit(t, "/api/sign-out?read=1", [line]);
+    assert.deepEqual(revoked, [`${id} renewed`]);
+    assertBoth(lines, [name, ...chunks]);
+  });
+
+  // `/api/session` has `proxy.ts`, which only reads the last session: it renews that one, or
+  // removes it when Supabase refuses it.
+  for (const path of ["/api/sign-out", "/api/sign-out?jar=1", `/api/session?next=${next}`]) {
+    for (const [first, second] of [[true, true], [true, false], [false, true]] as const) {
+      const what = `${first ? "live" : "dead"} and ${second ? "live" : "dead"}, ${path.split("?next")[0]}`;
+      await t.test(`a sign-out revokes every live session of two: ${what}`, async (t) => {
+        const a = await session(first ? 3600 : -60, first);
+        const b = await session(-60, second, domain);
+        await visit(t, path, [a.line, b.line]);
+        const live = [...(first ? [a.id] : []), ...(second ? [`${b.id} renewed`] : [])];
+        assert.deepEqual([...revoked].sort(), live.sort());
+        assert.deepEqual(left, []);
+      });
+    }
+  }
 }

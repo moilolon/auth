@@ -1,5 +1,5 @@
-// What `updateSession` tells the page when Supabase does not answer in time. That the page then makes no
-// call needs Next.js's request, so `next-build.test.ts` proves it.
+// What `updateSession` tells the page when Supabase does not answer in time. That the page then
+// makes no call needs Next.js's request, so `next-build.test.ts` proves it.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";

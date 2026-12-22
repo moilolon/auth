@@ -1,7 +1,8 @@
-import { combineChunks, createServerClient, stringFromBase64URL } from "@supabase/ssr";
+import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions, cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
+import { cookieOptions, cookieRemoval, hostOnlyName, hostOnlyRemovals, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
+import { covers, readStoredSession, storedSessions, type Cookie, type StoredSession } from "./stored-session.ts";
 
 type Fetch = typeof fetch;
 
@@ -19,10 +20,14 @@ export interface CookieToSet {
 
 /** Where a client reads the request's cookies and writes the response's. */
 export interface CookieStore {
-  getAll(): { name: string; value: string }[];
+  getAll(): Cookie[];
   setAll(cookies: CookieToSet[], headers: Record<string, string>): void | Promise<void>;
-  /** The names of cookies written elsewhere in this request, which a sign-out has to remove too. */
-  alsoWritten?(): Promise<string[]>;
+  /**
+   * Every cookie this request has seen, one list per place it was seen in: what the browser sent, a
+   * repeated name as many times as it came, and what other clients wrote. `getAll` gives the one
+   * session the client works with; a sign-out revokes and removes the ones here too.
+   */
+  seen?(): Promise<Cookie[][]>;
 }
 
 export interface ClientDeps {
@@ -194,16 +199,19 @@ export function guardFetch(
 
 // Whether the token of the session cookie is still good, by the `expires_at` supabase-js goes by.
 // It only decides whether to renew: who is visiting is always read from the verified token.
-async function hasUnexpiredToken(config: AuthConfig, store: CookieStore): Promise<boolean> {
-  const cookies = new Map(store.getAll().map(({ name, value }) => [name, value]));
-  try {
-    const value = await combineChunks(sessionCookieName(config.supabaseUrl), (name) => cookies.get(name));
-    if (!value) return false;
-    const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
-    return typeof session?.expires_at === "number" && session.expires_at * 1000 > Date.now();
-  } catch {
-    return false;
-  }
+function hasUnexpiredToken(config: AuthConfig, store: CookieStore): boolean {
+  const { expiresAt } = readStoredSession(store.getAll(), config.supabaseUrl) ?? {};
+  return expiresAt !== undefined && expiresAt * 1000 > Date.now();
+}
+
+// How many sessions a sign-out revokes besides its own. A browser holds two at most, or three with
+// one renewed on the way: the bound is for a header made to send Supabase a call per cookie.
+const MAX_OTHER_SESSIONS = 8;
+
+// Supabase refused the token itself, so there is nothing left to revoke with it.
+function isRefusal(error: { status?: number }): boolean {
+  const { status = 0 } = error;
+  return status >= 400 && status < 500 && status !== 429;
 }
 
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
@@ -236,10 +244,14 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         const toWrite = state.transientFailure ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
         if (toWrite.length === 0) return;
         for (const { name } of toWrite) written.add(name);
-        // A removal also carries `Expires`, as `cookieRemoval` says.
-        const list = (toWrite as CookieToSet[]).map((cookie) =>
-          isRemoval(cookie) ? { ...cookie, options: { ...cookie.options, expires: new Date(0) } } : cookie,
-        );
+        // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
+        // host alone get their name, as `hostOnlyRemovals` says.
+        const list = (toWrite as CookieToSet[]).map((cookie) => {
+          if (!isRemoval(cookie)) return cookie;
+          const hostOnly = config.cookieDomain !== undefined && !cookie.options.domain;
+          const name = hostOnly ? hostOnlyName(cookie.name) : cookie.name;
+          return { ...cookie, name, options: { ...cookie.options, expires: new Date(0) } };
+        });
         return store.setAll(list, headers);
       },
     },
@@ -256,22 +268,52 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // session (and the guard drops the removals it did ask for): the visitor would stay signed in.
   // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
   // of a session renewed on the way too, which may have other names (one cookie, or chunks).
+  // supabase-js revokes the one session it reads. The others the request has seen (`seen`) are
+  // revoked at the same time, each by a client of its own that holds nothing else.
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
     if (args[0]?.scope === "others") return signOut(...args);
-    const names = () => new Set([...store.getAll().map(({ name }) => name), ...written].filter(ofThisProject));
-    // Before anything else, so that on the response they come before the ones with the domain.
-    const hostOnly = hostOnlyRemovals([...names()], config);
-    if (hostOnly.length > 0) await store.setAll(hostOnly, {});
+    const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
+    const others = Promise.all(otherSessions(await seen()).map((session) => revoke(session, args)));
     try {
-      return await signOut(...args);
+      const own = await signOut(...args);
+      const results = await others;
+      const failed = results.find(({ error }) => error && !isRefusal(error));
+      // Its own session was already dead and another one was the live one: that is a sign-out.
+      const replaced = own.error && isRefusal(own.error) && results.some(({ error }) => !error);
+      return own.error && !replaced ? own : (failed ?? { error: null });
     } finally {
-      const elsewhere = ((await store.alsoWritten?.()) ?? []).filter(ofThisProject);
-      const removals: CookieToSet[] = [...names(), ...elsewhere].map((name) => cookieRemoval(name, config));
+      await others;
+      const names = new Set([...(await seen()).flat().map(({ name }) => name), ...written].filter(ofThisProject));
+      const removals: CookieToSet[] = [
+        ...hostOnlyRemovals([...names], config),
+        ...[...names].map((name) => cookieRemoval(name, config)),
+      ];
       if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };
+  function otherSessions(seen: Cookie[][]): StoredSession[] {
+    const own = readStoredSession(store.getAll(), config.supabaseUrl);
+    let found: StoredSession[] = [];
+    for (const session of seen.flatMap((cookies) => storedSessions(cookies, config.supabaseUrl))) {
+      if ((own && covers(own, session)) || found.some((one) => covers(one, session))) continue;
+      found = [...found.filter((one) => !covers(session, one)), session];
+    }
+    return found.slice(0, MAX_OTHER_SESSIONS);
+  }
+  // Never rejects: what it could not do is in the error.
+  async function revoke(session: StoredSession, args: Parameters<typeof signOut>): ReturnType<typeof signOut> {
+    const cookie = { name: sessionCookieName(config.supabaseUrl), value: session.value };
+    // The proxy's renewal that hung was not this session's, so an expired one is renewed.
+    const own = { ...deps, skipRenewal: skipRenewal && ("unexpired" as const) };
+    const other = createSessionClient(config, { getAll: () => [cookie], setAll: () => {} }, own);
+    try {
+      return (await other.client.auth.signOut(...args)) as Awaited<ReturnType<typeof signOut>>;
+    } catch (error) {
+      return { error: error as NonNullable<Awaited<ReturnType<typeof signOut>>["error"]> };
+    }
+  }
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the
   // ES module one: the same class, which TypeScript sees as two.
   return { client: client as unknown as SupabaseClient, state };
