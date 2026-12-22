@@ -88,15 +88,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is
   `@supabase/ssr`'s default, `sb-<project ref>-auth-token`, the same on every site.
-- **Removing a cookie** (`cookieRemoval`, `hostOnlyRemovals`). A removal carries `Expires` as
-  well as `Max-Age=0`: when a route also writes through `cookies()`, Next.js merges both into one cookie per name and drops a `Max-Age` of 0. With
-  `AUTH_COOKIE_DOMAIN` there are two per name, the one of the host alone (the browser may keep one
-  from before the domain was set) and the one with the domain. Next.js keeps one cookie per name
-  everywhere (`response.cookies`, `cookies()`, and the merge of both, which parses the `Set-Cookie`
-  lines again, so a key of its own in `response.cookies` does not survive it). So the one of the
-  host alone is written with a space after the name (`hostOnlyName`): another name for Next.js, the
-  same one for the browser, which trims it (RFC 6265, 5.2). @supabase/ssr writes host-only removals
-  too, and `createSessionClient` renames them. Never write a value under that name.
+- **Removing a cookie** (`cookieRemoval`, `hostOnlyRemovals`). A removal carries `Expires` as well
+  as `Max-Age=0`: when a route also writes through `cookies()`, Next.js merges both into one cookie
+  per name and drops a `Max-Age` of 0. With `AUTH_COOKIE_DOMAIN` there are two per name, the one of
+  the host alone (the browser may keep one from before the domain was set) and the one with the
+  domain. Next.js keeps one cookie per name everywhere (`response.cookies`, `cookies()`, and the
+  merge of both, which parses the `Set-Cookie` lines again, so a key of its own in
+  `response.cookies` does not survive it). So the one of the host alone is written with a space
+  after the name (`hostOnlyName`): another name for Next.js, the same one for the browser, which
+  trims it (RFC 6265, 5.2). @supabase/ssr writes host-only removals too, and `createSessionClient`
+  renames them. Never write a value under that name.
 - **A sign-out revokes every session** the request has seen (`CookieStore.seen`: the raw `Cookie`
   header, `cookies()` and, in `createRouteClient`, `response`), not only the one supabase-js reads.
   `storedSessions` (`stored-session.ts`) is the one place that says which they are: a name may come
@@ -111,8 +112,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `session_id` of each one it signs out is kept (`RefreshState.ended`). A failed call is an error
   unless Supabase refused the refresh token (400, 403, 404) or another call ended the same session.
   One case stays: when the access token itself is cut between two chunks (over some 2,370
-  characters) and the browser holds two such sessions, a 429 or a 5xx for a mix may be returned with everything
-  revoked, because telling a mix apart would need its signature checked.
+  characters) and the browser holds two such sessions, a 429 or a 5xx for a mix may be returned
+  with everything revoked, because telling a mix apart would need its signature checked.
 - **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes
   the cookies of another one off the request. When the browser sent a session that is not the one it
   read, it forwards the session cookies it drops or replaces, before the rest, and an empty one for

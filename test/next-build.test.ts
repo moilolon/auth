@@ -333,13 +333,18 @@ async function signsOut(t: TestContext) {
   const name = "sb-127-auth-token";
   let sessions = 0;
   // The `Set-Cookie` line of a session that is valid at Supabase, or of one that is not.
-  const session = async (lifetime: number, valid = true, domain = "") => {
+  const session = async (lifetime: number, valid = true, domain = "", user = {}) => {
     const id = `session-${++sessions}`;
     const expires_at = Math.floor(Date.now() / 1000) + lifetime;
     if (valid) good.set(`refresh-${id}`, id);
     const token = await signToken(key, { exp: expires_at, session_id: id });
-    const { value } = sessionCookie(token, { expires_at, refresh_token: `refresh-${id}` });
-    return { id, line: `${name}=${value}; Path=/${domain}` };
+    const { value } = sessionCookie(token, { expires_at, refresh_token: `refresh-${id}`, user });
+    const chunks = value.length > 3180 ? (value.match(/.{1,3180}/g) ?? []) : [];
+    return {
+      id,
+      line: `${name}=${value}; Path=/${domain}`,
+      chunks: chunks.map((chunk, i) => `${name}.${i}=${chunk}; Path=/${domain}`),
+    };
   };
   // The session cookies the browser still has after the last visit.
   let left: string[] = [];
@@ -415,6 +420,19 @@ async function signsOut(t: TestContext) {
         await visit(t, path, [a.line, b.line]);
         const live = [...(first ? [a.id] : []), ...(second ? [`${b.id} renewed`] : [])];
         assert.deepEqual([...revoked].sort(), live.sort());
+        assert.deepEqual(left, []);
+      });
+    }
+    // One whole and one in chunks: no name comes twice, and `proxy.ts` reads the whole one.
+    for (const first of [true, false]) {
+      const what = `${first ? "expired" : "dead"} in one cookie and live in chunks, ${path.split("?next")[0]}`;
+      await t.test(`a sign-out revokes every live session of two: ${what}`, async (t) => {
+        const a = await session(-60, first);
+        const b = await session(3600, true, domain, user);
+        assert.equal(b.chunks.length, 2);
+        await visit(t, path, [a.line, ...b.chunks]);
+        // Sessions, not calls: one whose chunks may be a mix is signed out twice.
+        assert.deepEqual([...new Set(revoked)].sort(), [...(first ? [`${a.id} renewed`] : []), b.id].sort());
         assert.deepEqual(left, []);
       });
     }
