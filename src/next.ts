@@ -11,6 +11,7 @@ import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
+import { cookieRemoval, isVerifierCookie } from "./cookies.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, readSession, requireRoleWith, type Session } from "./session.ts";
 
@@ -51,6 +52,21 @@ export function createRouteClient(request: NextRequest | Request, response: Next
     },
   };
   return createSessionClient(readConfig(), store).client;
+}
+
+/**
+ * Removes the PKCE verifiers the request carries, for the callback of the sign-in: call it on the
+ * response it returns, however the sign-in ended (a cancel or an error never reaches Supabase,
+ * which leaves them in the browser). Call it after `exchangeCodeForSession`, so that its removal
+ * is the one that stays. The session cookies are not touched.
+ */
+export function clearVerifiers(request: NextRequest | Request, response: NextResponse): void {
+  const config = readConfig();
+  for (const { name } of parseCookieHeader(request.headers.get("cookie"))) {
+    if (!isVerifierCookie(name)) continue;
+    const removal = cookieRemoval(name, config);
+    response.cookies.set(removal.name, removal.value, removal.options);
+  }
 }
 
 function parseCookieHeader(header: string | null): { name: string; value: string }[] {

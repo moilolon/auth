@@ -1,9 +1,15 @@
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions } from "./cookies.ts";
+import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie } from "./cookies.ts";
 
 type Fetch = typeof fetch;
+
+/**
+ * How long Supabase has to answer the calls that verify a visitor (the signing keys, the token
+ * refresh and `/auth/v1/user`) before they count as failed.
+ */
+export const AUTH_TIMEOUT_MS = 5_000;
 
 export interface CookieToSet {
   name: string;
@@ -20,6 +26,8 @@ export interface CookieStore {
 export interface ClientDeps {
   /** The `fetch` the client talks to Supabase with. Tests pass a fake; sites never do. */
   fetch?: Fetch;
+  /** The time limit of the calls that verify a visitor. By default, `AUTH_TIMEOUT_MS`. */
+  timeoutMs?: number;
 }
 
 /** What happened to the token refresh of one client. */
@@ -30,6 +38,43 @@ export interface RefreshState {
 
 const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
 const isRefreshUrl = (url: string) => isTokenUrl(url) && url.includes("grant_type=refresh_token");
+
+// The calls a page waits for before it knows who is visiting.
+function isVerificationCall(url: string, method: string): boolean {
+  const path = new URL(url).pathname;
+  if (path.endsWith("/auth/v1/.well-known/jwks.json")) return true;
+  if (path.endsWith("/auth/v1/user")) return method === "GET";
+  return isRefreshUrl(url);
+}
+
+// `fetch` that gives up after `ms`, on the headers or on the body: the body is read here, inside
+// the limit. The race is what ends the wait even with a `fetch` that ignores the signal.
+async function fetchWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const error = new DOMException(`Supabase did not answer in ${ms} ms`, "TimeoutError");
+      controller.abort(error);
+      reject(error);
+    }, ms);
+  });
+  const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
+  const answer = async () => {
+    const response = await base(input, { ...init, signal });
+    const body = await response.arrayBuffer();
+    return new Response(body.byteLength > 0 ? body : null, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+  try {
+    return await Promise.race([answer(), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function requestUrl(input: Parameters<Fetch>[0]): string {
   if (typeof input === "string") return input;
@@ -72,17 +117,20 @@ async function withoutProviderTokens(response: Response): Promise<Response> {
 }
 
 /**
- * Wraps `fetch` so that (1) a refresh that fails with a 429, a 5xx or a network error is
- * recorded in `state` and, if it was a network error or a 5xx, turned into a final answer, and
- * (2) the GitHub provider token is cut from what the token endpoint returns.
+ * Wraps `fetch` so that (1) a call that verifies the visitor fails after `timeoutMs`, (2) a
+ * refresh that fails with a 429, a 5xx, a network error or that time limit is recorded in
+ * `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub provider
+ * token is cut from what the token endpoint returns.
  */
-export function guardFetch(base: Fetch, state: RefreshState): Fetch {
+export function guardFetch(base: Fetch, state: RefreshState, timeoutMs: number = AUTH_TIMEOUT_MS): Fetch {
   return async (input, init) => {
     const url = requestUrl(input);
     const refresh = isRefreshUrl(url);
     let response: Response;
     try {
-      response = await base(input, init);
+      response = isVerificationCall(url, init?.method ?? "GET")
+        ? await fetchWithin(base, timeoutMs, input, init)
+        : await base(input, init);
     } catch (error) {
       if (!refresh) throw error;
       state.transientFailure = true;
@@ -99,8 +147,6 @@ export function guardFetch(base: Fetch, state: RefreshState): Fetch {
   };
 }
 
-// `sb-<project ref>-auth-token`, and its chunks `.0`, `.1`…
-const SESSION_COOKIE = /^sb-.+-auth-token(\.\d+)?$/;
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
 export interface SessionClient {
@@ -128,12 +174,13 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         return store.setAll(toWrite as CookieToSet[], headers);
       },
     },
-    global: { fetch: guardFetch(deps.fetch ?? fetch, state) },
+    global: { fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs) },
   });
-  // A sign-out always clears the cookies. With an expired access token supabase-js refreshes
-  // first, and if that refresh fails for a 429, a 5xx or the network it returns without removing
-  // the session (and the guard drops the removals it did ask for): the visitor would stay signed
-  // in. So whatever signOut did, the removals are written here, past the guard.
+  // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
+  // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
+  // the network it returns without removing the session (and the guard drops the removals it did
+  // ask for): the visitor would stay signed in. So whatever signOut did, the removals are written
+  // here, past the guard.
   const signOut = client.auth.signOut.bind(client.auth);
   client.auth.signOut = async (...args: Parameters<typeof signOut>) => {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
@@ -143,8 +190,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     } finally {
       const removals: CookieToSet[] = store
         .getAll()
-        .filter(({ name }) => SESSION_COOKIE.test(name))
-        .map(({ name }) => ({ name, value: "", options: { ...cookieOptions(config), maxAge: 0 } }));
+        .filter(({ name }) => isSessionCookie(name) || isVerifierCookie(name))
+        .map(({ name }) => cookieRemoval(name, config));
       if (!keepsThisSession && removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };

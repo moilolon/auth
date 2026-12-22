@@ -37,6 +37,7 @@ It is written for my own sites, and it is public so that they can install it wit
 | `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token |
 | `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page |
 | `getSession`, `requireRole` | Who is visiting, read from a verified token; a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
+| `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
 | `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
 
 ---
@@ -64,6 +65,12 @@ A renewal that fails because Supabase is busy (a 429) or unreachable never close
 the cookie stays as it was and the next request tries again. Only a token that Supabase itself
 calls invalid closes it. Signing out (`client.auth.signOut()`) always clears the cookies, even
 when the token had expired and Supabase is busy or unreachable.
+
+Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
+of the token and the check of a token that cannot be verified with those keys). After that the
+call counts as unreachable: that request has no session (`requireRole` sends the visitor to the
+sign-in, `updateSession` lets the page run) and the cookie stays. A request that needs two of
+those calls can wait for both.
 
 ### 🔐 What is public
 
