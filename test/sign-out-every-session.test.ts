@@ -251,6 +251,40 @@ describe("a sign-out", () => {
     assert.deepEqual([...supabase.revoked].sort(), ["a", "b"]);
   });
 
+  // A chunk may end inside a group of base64, so a mix may have at the cut a character that neither
+  // token had: here `_` and `P` make a backslash, which with the `n` after it is a line break.
+  for (const [who, last] of [["another session", "b"], ["the session the client reads", "a"]] as const) {
+    it(`says nothing failed when a mix of chunks, as ${who}, has a token that cannot be sent`, async (t) => {
+      const payload = (id: string) => Buffer.from(JSON.stringify({ session_id: id })).toString("base64url");
+      const revoked: string[] = [];
+      const chunksOf = (id: string, letter: string) => {
+        const token = `x.${payload(id)}.${"s".repeat(40)}${letter}n${"s".repeat(40)}`;
+        // The JSON is padded so that the letter is the first of a group of three.
+        const json = `{"access_token":"${token}","refresh_token":"${id}","expires_at":${now() + 3600},"user":{"id":"u"}}`;
+        const at = json.indexOf(`${letter}n`);
+        const padded = " ".repeat((3 - (at % 3)) % 3) + json;
+        const value = Buffer.from(padded).toString("base64url");
+        const cut = (padded.indexOf(`${letter}n`) / 3) * 4 + 1;
+        return { token, head: `base64-${value.slice(0, cut)}`, tail: value.slice(cut) };
+      };
+      const [a, b] = [chunksOf("a", "_"), chunksOf("b", "P")];
+      const supabase = fakeSupabase({
+        logout: (token) => {
+          if (token !== a.token && token !== b.token) return json(403, { code: "bad_jwt", message: "invalid JWT" });
+          revoked.push(token === a.token ? "a" : "b");
+          return new Response(null, { status: 204 });
+        },
+      });
+      t.mock.method(globalThis, "fetch", supabase.fetch);
+      const heads = last === "a" ? [b.head, a.head] : [a.head, b.head];
+      const tails = last === "a" ? [a.tail, b.tail] : [b.tail, a.tail];
+      const cookie = [...heads.map((v) => `${COOKIE_NAME}.0=${v}`), ...tails.map((v) => `${COOKIE_NAME}.1=${v}`)].join("; ");
+      const { error } = await createRouteClient(visit(cookie), NextResponse.json(null)).auth.signOut();
+      assert.deepEqual(revoked.sort(), ["a", "b"]);
+      assert.equal(error, null);
+    });
+  }
+
   it("tries a bounded number of chunks, whatever the header", (t) => {
     // Eight values of each of five chunks: 37,448 ways to put them together, and none is a session.
     const cookies = Array.from({ length: 40 }, (_, i) => ({ name: `${COOKIE_NAME}.${i % 5}`, value: `x${i}` }));
@@ -261,7 +295,7 @@ describe("a sign-out", () => {
 
   it("asks Supabase a bounded number of times, whatever the header", async (t) => {
     const supabase = await supabaseWithSessions(t);
-    const value = (i: number) => sessionCookie(`token-${i}`, { refresh_token: `r${i}` }).value;
+    const value = (i: number) => sessionCookie(`not.a.token-${i}`, { refresh_token: `r${i}` }).value;
     const cookie = Array.from({ length: 200 }, (_, i) => `${COOKIE_NAME}=${value(i)}`).join("; ");
     // Not tokens: the fake would not read them.
     t.mock.method(globalThis, "fetch", async () => (supabase.calls.push({ method: "POST", url: "" }), json(403, {})));

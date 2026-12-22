@@ -24,6 +24,10 @@ export interface StoredSession {
 // Bounds for a header made to be expensive. Two whole sessions of four chunks take 30 attempts.
 const MAX_ATTEMPTS = 128;
 
+// The characters of a token. A mix of chunks may have others where they join, which cannot even be
+// sent in a header: nothing that has them is a session.
+const TOKEN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
+
 function sessionId(accessToken: string): string | undefined {
   try {
     const { session_id: id } = JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? ""));
@@ -38,6 +42,7 @@ function decode(value: string): StoredSession | undefined {
     const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
     const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = session;
     if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
+    if (!TOKEN.test(accessToken)) return undefined;
     const id = sessionId(accessToken);
     return { value, accessToken, refreshToken, ...(typeof expiresAt === "number" ? { expiresAt } : {}), ...(id ? { id } : {}) };
   } catch {

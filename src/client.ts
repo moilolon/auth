@@ -275,13 +275,15 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // `others` signs out the other sessions and keeps this one: its cookie stays.
     if (args[0]?.scope === "others") return signOut(...args);
     const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
+    const readable = readStoredSession(store.getAll(), config.supabaseUrl) !== undefined;
     const others = Promise.all(otherSessions(await seen()).map((session) => revoke(session, args)));
     try {
       const own = await signOut(...args);
       const results = await others;
       const failed = results.find(({ error }) => error && !isRefusal(error));
-      // Its own session was already dead and another one was the live one: that is a sign-out.
-      const replaced = own.error && isRefusal(own.error) && results.some(({ error }) => !error);
+      // Its own session was already dead, or was no session but a mix of chunks of others, and
+      // another one was the live one: that is a sign-out.
+      const replaced = own.error && (!readable || isRefusal(own.error)) && results.some(({ error }) => !error);
       return own.error && !replaced ? own : (failed ?? { error: null });
     } finally {
       await others;
