@@ -34,7 +34,7 @@ It is written for my own sites, and it is public so that they can install it wit
 
 | Piece | What it does |
 | --- | --- |
-| `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token. Under `x-moilolon-auth-skip-renewal` they use the token as it is, without renewing it |
+| `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token. Under `x-moilolon-auth-skip-renewal` they use the token as it is, without renewing it; under `x-moilolon-auth-unreachable` too, unless it has expired: then they renew it, which is what a sign-out needs to revoke the session |
 | `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it in time and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`; when only the renewal hung and the token is still valid, with `x-moilolon-auth-skip-renewal`. It removes both from whatever the browser sent |
 | `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
 | `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
@@ -93,8 +93,9 @@ waits for its own calls: 5 seconds for each client it creates.
 | The renewal of a token still valid | About 5 s, with the session | About 5 s per client, with the session |
 | That renewal and the signing keys | About 5 s, no session | About 10 s per client, no session |
 
-Under either header a sign-out does not try to renew the token first: it uses the one it has, and
-with an expired one it only removes the cookies.
+Under either header a sign-out uses the token it has, without renewing it first. Only when the
+token has expired and Supabase did not answer `proxy.ts` does it try the renewal once more, so
+that the session is revoked if Supabase answers again; if not, it only removes the cookies.
 
 Neither header carries a session, user or role. Whoever forges `x-moilolon-auth-unreachable` can
 only get «no session» for that request; whoever forges `x-moilolon-auth-skip-renewal`, a valid

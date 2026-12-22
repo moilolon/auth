@@ -130,8 +130,6 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
     ["only the renewal hangs", 60, (key) => ({ keys: [key], token: hang }), ["/auth/v1/logout"]],
     ["everything hangs and the token is about to expire", 60, () => ({ jwks: hang, token: hang }), ["/auth/v1/logout"]],
     ["everything hangs and the token is valid", 3600, () => ({ jwks: hang }), ["/auth/v1/logout"]],
-    // No token to sign out with: only this browser's cookies are left to remove.
-    ["everything hangs and the token has expired", -60, () => ({ jwks: hang, token: hang }), []],
   ];
   for (const [name, lifetime, options, expected] of signOuts) {
     it(`a sign-out tries no renewal when ${name}`, { timeout: 5000 }, async (t) => {
@@ -148,6 +146,38 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
       assert.ok(answer.headers.getSetCookie().some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
     });
   }
+
+  it("a sign-out reads the expiry of a cookie in chunks too", { timeout: 5000 }, async (t) => {
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const { name, value } = sessionCookie(await signToken(await makeKey(), { exp }), { expires_at: exp });
+    const cookie = `${name}.0=${value.slice(0, 300)}; ${name}.1=${value.slice(300)}`;
+    const supabase = fakeSupabase({ token: hang, logout: () => new Response(null, { status: 204 }) });
+    t.mock.method(globalThis, "fetch", supabase.fetch);
+    const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie, [UNREACHABLE_HEADER]: "1" } });
+    await createRouteClient(request, NextResponse.json(null)).auth.signOut();
+    assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/logout"]);
+  });
+
+  it("a sign-out with an expired token revokes it when Supabase answers again after the proxy", { timeout: 5000 }, async (t) => {
+    const { key, told, skip, cookie = "" } = await proxy(-60, () => ({ jwks: hang, token: hang }));
+    assert.equal(told, "1");
+    assert.equal(skip, null);
+    const fresh = await signToken(key, { user_role: "owner" });
+    const supabase = fakeSupabase({ token: renewed(fresh), logout: () => new Response(null, { status: 204 }) });
+    let revoked: string | null = null;
+    t.mock.method(globalThis, "fetch", (async (input, init) => {
+      if (String(input).includes("/logout")) revoked = new Headers(init?.headers).get("authorization");
+      return supabase.fetch(input, init);
+    }) as typeof fetch);
+    const answer = NextResponse.json(null);
+    const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie, [UNREACHABLE_HEADER]: "1" } });
+    assert.equal((await createRouteClient(request, answer).auth.signOut()).error, null);
+    assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token", "/auth/v1/logout"]);
+    assert.equal(revoked, `Bearer ${fresh}`);
+    const session = answer.headers.getSetCookie().filter((line) => line.startsWith(`${COOKIE_NAME}=`));
+    assert.equal(session.length, 1);
+    assert.ok(session[0]?.startsWith(`${COOKIE_NAME}=;`));
+  });
 
   it("the client of a route renews when no header says otherwise", async (t) => {
     const key = await makeKey();

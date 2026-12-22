@@ -138,29 +138,43 @@ async function unreachable(t: TestContext) {
   const both = {
     cookie: `sb-127-auth-token=${sessionCookie(expiring, { expires_at: Math.floor(Date.now() / 1000) + 60 }).value}`,
   };
+  const past = Math.floor(Date.now() / 1000) - 60;
+  const expired = {
+    cookie: `sb-127-auth-token=${sessionCookie(await signToken(key, { exp: past }), { expires_at: past }).value}`,
+  };
   // At once, so the calls counted are those of the two.
   const signOut = `/api/session?next=${encodeURIComponent(`http://localhost:${port}/`)}`;
-  const visits: [string, number, string?][] = [["/api/who", 1], ["/api/direct", 2], [signOut, 2, "POST"]];
-  await Promise.all(visits.map(async ([path, limits, method]) => {
-    const result = await get(path, both, method);
-    t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}: ${result.ms} ms`);
+  const visits: [string, number, typeof both, string?][] = [
+    ["/api/who", 1, both],
+    ["/api/who", 1, expired],
+    ["/api/direct", 2, both],
+    [signOut, 2, both, "POST"],
+    [signOut, 2, expired, "POST"],
+  ];
+  await Promise.all(visits.map(async ([path, limits, visitor, method]) => {
+    const result = await get(path, visitor, method);
+    const token = visitor === expired ? "expired" : "near expiry";
+    t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}, ${token}: ${result.ms} ms`);
     assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
     assert.equal(result.body, null);
     const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
     assert.equal(removed, method === "POST");
   }));
-  // Three renewals and three times the keys, and one sign-out.
-  assert.equal(asked.length, 7, asked.join(" "));
+  // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
+  // expired token tries again.
+  assert.equal(asked.length, 12, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
   t.diagnostic(`keys hung, /api/direct: ${direct.ms} ms, ${direct.calls} call(s)`);
   assert.equal(direct.calls, 1, log);
   assert.equal(direct.body, null);
-  // A forged header there only denies, and costs Supabase nothing.
-  const denied = await get("/api/direct", forged);
-  assert.equal(denied.calls, 0, log);
-  assert.equal(denied.body, null);
+  // A forged header there only denies, and costs Supabase nothing, whatever the token.
+  for (const visitor of [{}, both, expired]) {
+    const denied = await get("/api/direct", { ...visitor, ...forged });
+    assert.equal(denied.calls, 0, log);
+    assert.equal(denied.body, null);
+  }
 
   // Supabase answers: `proxy.ts` removes a forged header, and the page verifies the token itself.
   answers = true;

@@ -55,7 +55,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh, `GET
   /auth/v1/user` and the sign-out fail after it, body included (a sign-out that fails still clears
   the cookies: see above; but without an answer the refresh token may stay valid at Supabase until
-  it expires). A refresh that times out is a network error to the guard, so the cookie stays. The rest (code exchange, data queries) has no limit.
+  it expires). A refresh that times out is a network error to the guard, so the cookie stays. The
+  rest (code exchange, data queries) has no limit.
   `ClientDeps.timeoutMs` overrides it, for the tests. When a call of the proxy
   runs out of time (not on an instant network error, a 429 or a 5xx: the page tries again) and it
   verifies nobody, it forwards `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and
@@ -69,9 +70,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   pass `ClientDeps.skipRenewal`, with which `guardFetch` answers the refresh itself, as one that
   failed, without sending it. supabase-js then keeps the stored session while it has not expired
   (it does so after any failed refresh inside its 90 s margin; nothing of its internals is
-  touched) and the guard keeps the cookie. They skip it under `UNREACHABLE_HEADER` too, for the
-  sign-out: 5 s in the proxy and 5 s in the sign-out call at most, and with an expired token no
-  call, only the cookies are removed. So the request waits one time limit however many
+  touched) and the guard keeps the cookie. Under
+  `UNREACHABLE_HEADER` they skip it only while the token has not expired (`"unexpired"`, by the
+  `expires_at` of the cookie), for the sign-out: with an expired token it renews first, or nothing
+  would be revoked when Supabase answers again. With everything hung that is 5 s in the proxy and
+  5 s in the sign-out, whatever the token. So the request waits one time limit however many
   clients the page creates. The header only skips a renewal, never a verification: `getClaims`
   still checks the signature and the expiry, and an expired token is no session, at once.
   `updateSession` deletes both headers on every request before setting one. A route without

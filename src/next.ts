@@ -33,10 +33,13 @@ export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
 export const SKIP_RENEWAL_HEADER = "x-moilolon-auth-skip-renewal";
 
 // Under either header, a token that still wants a renewal is one whose renewal already failed in
-// `proxy.ts`: a client that tried it again would wait for nothing. A page has no session under
-// `UNREACHABLE_HEADER`, but a sign-out still runs.
-const skipsRenewal = (incoming: Pick<Headers, "has">) =>
-  incoming.has(SKIP_RENEWAL_HEADER) || incoming.has(UNREACHABLE_HEADER);
+// `proxy.ts`, and a client uses it as it is. `getSession` and `requireRole` never get here under
+// `UNREACHABLE_HEADER`, but a sign-out does: with an expired token it has to renew it first, or
+// nothing would be revoked at Supabase, which may be answering again by now.
+function skipsRenewal(incoming: Pick<Headers, "has">): ClientDeps["skipRenewal"] {
+  if (incoming.has(SKIP_RENEWAL_HEADER)) return true;
+  return incoming.has(UNREACHABLE_HEADER) ? "unexpired" : false;
+}
 
 /**
  * The Supabase client for server components, server actions and route handlers that only read

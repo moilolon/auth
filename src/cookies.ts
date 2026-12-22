@@ -18,15 +18,18 @@ const SESSION_COOKIE = /^sb-.+-auth-token(\.\d+)?$/;
 // flow and the index of those, each whole or in chunks.
 const VERIFIER_SUFFIX = /^-(?:flows?-(?:[A-Za-z0-9_-]+-)?)?code-verifier(?:\.\d+)?$/;
 
+/** The session cookie of a project, as supabase-js names it: its ref is the first label of the URL's host. */
+export const sessionCookieName = (supabaseUrl: string): string =>
+  `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+
 export const isSessionCookie = (name: string): boolean => SESSION_COOKIE.test(name);
 
 /**
- * Whether it is a verifier of this project: its ref is the first label of the Supabase URL's host,
- * as supabase-js names the cookie. Another project's, on a host that shares cookies (`localhost`
+ * Whether it is a verifier of this project. Another project's, on a host that shares cookies (`localhost`
  * across ports), is not.
  */
 export function isVerifierCookie(name: string, supabaseUrl: string): boolean {
-  const session = `sb-${new URL(supabaseUrl).hostname.split(".")[0]}-auth-token`;
+  const session = sessionCookieName(supabaseUrl);
   return name.startsWith(session) && VERIFIER_SUFFIX.test(name.slice(session.length));
 }
 

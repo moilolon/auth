@@ -1,7 +1,7 @@
-import { createServerClient } from "@supabase/ssr";
+import { combineChunks, createServerClient, stringFromBase64URL } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie } from "./cookies.ts";
+import { cookieOptions, cookieRemoval, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
 
 type Fetch = typeof fetch;
 
@@ -31,9 +31,10 @@ export interface ClientDeps {
   /**
    * Do not ask Supabase to renew the token: a renewal this client wants fails at once, as one that
    * got no answer. supabase-js then goes on with the token while it has not expired, and without
-   * a session once it has; the cookie stays either way.
+   * a session once it has; the cookie stays either way. With `"unexpired"`, only while the token
+   * has not expired: an expired one is renewed, as there is nothing else to go on with.
    */
-  skipRenewal?: boolean;
+  skipRenewal?: boolean | "unexpired";
   /**
    * Ask for the signing keys together with a renewal, not after it, so that both share one time
    * limit. For `updateSession`, which always needs them next.
@@ -134,26 +135,26 @@ async function withoutProviderTokens(response: Response): Promise<Response> {
  * Wraps `fetch` so that (1) a call that verifies the visitor, or the sign-out, fails after
  * `timeoutMs`, (2) a refresh that fails with a 429, a 5xx, a network error or that time limit is
  * recorded in `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub
- * provider token is cut from what the token endpoint returns. With `skipRenewal`, a refresh is not
- * sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the signing
+ * provider token is cut from what the token endpoint returns. When `skipRenewal` says so, a refresh
+ * is not sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the signing
  * keys, and the next call for them gets that answer.
  */
 export function guardFetch(
   base: Fetch,
   state: RefreshState,
   timeoutMs: number = AUTH_TIMEOUT_MS,
-  { skipRenewal = false, keysWithRenewal = false }: Pick<ClientDeps, "skipRenewal" | "keysWithRenewal"> = {},
+  options: { skipRenewal?: () => Promise<boolean>; keysWithRenewal?: boolean } = {},
 ): Fetch {
   let keys: { url: string; answer: Promise<Response> } | undefined;
   return async (input, init) => {
     const url = requestUrl(input);
     const refresh = isRefreshUrl(url);
-    if (refresh && skipRenewal) {
+    if (refresh && (await options.skipRenewal?.())) {
       state.transientFailure = true;
       return transientRefreshFailure();
     }
     const limited = hasTimeLimit(url, init?.method ?? "GET");
-    if (refresh && keysWithRenewal) {
+    if (refresh && options.keysWithRenewal) {
       const keysUrl = new URL(".well-known/jwks.json", url).href;
       const apikey = new Headers(init?.headers).get("apikey");
       const answer = fetchWithin(base, timeoutMs, keysUrl, apikey ? { headers: { apikey } } : undefined);
@@ -186,6 +187,20 @@ export function guardFetch(
   };
 }
 
+// Whether the token of the session cookie is still good, by the `expires_at` supabase-js goes by.
+// It only decides whether to renew: who is visiting is always read from the verified token.
+async function hasUnexpiredToken(config: AuthConfig, store: CookieStore): Promise<boolean> {
+  const cookies = new Map(store.getAll().map(({ name, value }) => [name, value]));
+  try {
+    const value = await combineChunks(sessionCookieName(config.supabaseUrl), (name) => cookies.get(name));
+    if (!value) return false;
+    const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
+    return typeof session?.expires_at === "number" && session.expires_at * 1000 > Date.now();
+  } catch {
+    return false;
+  }
+}
+
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
 export interface SessionClient {
@@ -203,6 +218,7 @@ export interface SessionClient {
  */
 export function createSessionClient(config: AuthConfig, store: CookieStore, deps: ClientDeps = {}): SessionClient {
   const state: RefreshState = { transientFailure: false };
+  const { skipRenewal = false, keysWithRenewal } = deps;
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
@@ -213,7 +229,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         return store.setAll(toWrite as CookieToSet[], headers);
       },
     },
-    global: { fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs, deps) },
+    global: {
+      fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs, {
+        skipRenewal: async () => (skipRenewal === "unexpired" ? hasUnexpiredToken(config, store) : skipRenewal),
+        keysWithRenewal,
+      }),
+    },
   });
   // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
   // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
