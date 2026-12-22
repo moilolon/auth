@@ -47,19 +47,30 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   and its chunks) are removed afterwards, written past the guard. Sites keep calling
   `client.auth.signOut()`; there is no separate helper. It removes the PKCE verifier cookies too
   (not with scope `others`); a sign-in callback removes them with `clearVerifiers`. Both remove
-  only the verifiers of the project of `SUPABASE_URL`. The same wrapper cuts `provider_token` and `provider_refresh_token`
+  only the verifiers of the project of `SUPABASE_URL`. When Supabase rejects a session, supabase-js
+  removes them in several writes (each `-flow-<id>-code-verifier`, their index
+  `-flows-code-verifier`, then the rest with the session): `updateSession` builds the response
+  again on each one, so it carries over what the earlier ones wrote. The same wrapper cuts `provider_token` and `provider_refresh_token`
   from the token endpoint's answers, so the GitHub token never reaches the cookie.
-- **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh and `GET
-  /auth/v1/user` fail after it, body included. A refresh that times out is a network error to the
-  guard, so the cookie stays. The rest (code exchange, sign-out, data queries) has no limit.
+- **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh, `GET
+  /auth/v1/user` and the sign-out fail after it, body included (a sign-out that fails still clears
+  the cookies: see above). A refresh that times out is a network error to the
+  guard, so the cookie stays. The rest (code exchange, data queries) has no limit.
   `ClientDeps.timeoutMs` overrides it, for the tests. When a call of the proxy
   runs out of time (not on an instant network error, a 429 or a 5xx: the page tries again) and it
   verifies nobody, it forwards `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and
   `getSession` and `requireRole` answer no session without calling Supabase: a hung endpoint costs
-  about 5 s, 10 s at worst. The header only denies; never put a session, user or role in one. A
-  refresh alone that hangs on a still-valid token sets nothing, and the proxy and every client the
-  page creates wait for it in turn: about 10 s with one client, 15 s with two (dashboard's
-  `/messages/`).
+  about 5 s, 10 s at worst. The header only denies; never put a session, user or role in one.
+- **A renewal that hangs on a still-valid token** forwards `SKIP_RENEWAL_HEADER` instead
+  (`next.ts`, `x-moilolon-auth-skip-renewal`). `createClient` and `createRouteClient` read it and
+  pass `ClientDeps.skipRenewal`, with which `guardFetch` answers the refresh itself, as one that
+  failed, without sending it. supabase-js then keeps the stored session while it has not expired
+  (it does so after any failed refresh inside its 90 s margin; nothing of its internals is
+  touched) and the guard keeps the cookie. So the request waits one time limit however many
+  clients the page creates. The header only skips a renewal, never a verification: `getClaims`
+  still checks the signature and the expiry, and an expired token is no session, at once.
+  `updateSession` deletes both headers on every request before setting one. A route without
+  `proxy.ts` has no header: each of its clients waits for its own renewal.
 - **The cookie.** `httpOnly`, `sameSite=lax`, `path=/`, set explicitly; `domain` is
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is

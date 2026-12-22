@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { createSessionClient } from "../src/client.ts";
-import { clearVerifiers } from "../src/next.ts";
-import { COOKIE_NAME, fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig } from "./helpers.ts";
+import { clearVerifiers, updateSession } from "../src/next.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig } from "./helpers.ts";
 
 const VERIFIERS = [
   `${COOKIE_NAME}-code-verifier`,
@@ -48,6 +48,62 @@ for (const domain of [".moilolon.com", undefined]) {
         else assert.doesNotMatch(line, /Domain=/i);
       }
     });
+
+    it("updateSession removes them all when Supabase rejects an expired session", async () => {
+      if (domain) process.env.AUTH_COOKIE_DOMAIN = domain;
+      const encoded = (value: unknown) => `base64-${Buffer.from(JSON.stringify(value)).toString("base64url")}`;
+      const flows = ["0123456789abcdef", "fedcba9876543210"];
+      const index = `${COOKIE_NAME}-flows-code-verifier`;
+      const verifiers = [index, `${COOKIE_NAME}-code-verifier`, ...flows.map((id) => `${COOKIE_NAME}-flow-${id}-code-verifier`)];
+      const exp = Math.floor(Date.now() / 1000) - 60;
+      const session = sessionCookie(await signToken(await makeKey(), { exp }), { expires_at: exp });
+      const cookie = [
+        `${COOKIE_NAME}=${session.value}`,
+        ...verifiers.map((name) => `${name}=${encoded(name === index ? flows : "verifier")}`),
+        ...OTHER.map((name) => `${name}=x`),
+        "moilolon-next=x",
+      ].join("; ");
+      const rejected = fakeSupabase({ token: () => json(400, { code: "refresh_token_not_found" }) });
+      const visit = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
+      const response = await updateSession(visit, { fetch: rejected.fetch });
+      const lines = response.headers.getSetCookie();
+      assert.deepEqual(lines.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
+      for (const line of lines) {
+        assert.match(line, /^[^=]+=;.*Max-Age=0/i);
+        assert.match(line, /HttpOnly/i);
+        assert.match(line, /Secure/i);
+        if (domain) assert.match(line, /Domain=\.moilolon\.com/i);
+        else assert.doesNotMatch(line, /Domain=/i);
+      }
+      assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+
+      // A renewal that got no verdict (a 429, no answer) leaves the session cookie alone.
+      for (const token of [() => json(429, {}), hang]) {
+        const again = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
+        const kept = await updateSession(again, { fetch: fakeSupabase({ token }).fetch, timeoutMs: 20 });
+        assert.deepEqual(kept.headers.getSetCookie(), []);
+      }
+    });
+
+    for (const scope of ["global", "local"] as const) {
+      it(`a sign-out Supabase never answers (${scope}) ends, and removes the session and the verifiers`, { timeout: 5000 }, async () => {
+        const key = await makeKey();
+        const session = sessionCookie(await signToken(key));
+        const recorded = memoryStore([session, ...[...VERIFIERS, ...OTHER].map((name) => ({ name, value: "x" }))]);
+        const supabase = fakeSupabase({ keys: [key], logout: hang });
+        const config = testConfig(domain ? { AUTH_COOKIE_DOMAIN: domain } : {});
+        const { client } = createSessionClient(config, recorded.store, { fetch: supabase.fetch, timeoutMs: 20 });
+        assert.ok((await client.auth.signOut({ scope })).error);
+        assert.equal(supabase.calls.filter(({ url }) => url.includes("/logout")).length, 1);
+        for (const name of [COOKIE_NAME, ...VERIFIERS]) {
+          const last = recorded.writes.filter((write) => write.name === name).at(-1);
+          assert.equal(last?.value, "", name);
+          assert.equal(last?.options.maxAge, 0, name);
+          assert.equal(last?.options.domain, domain, name);
+        }
+        for (const name of OTHER) assert.ok(!recorded.writes.some((write) => write.name === name), name);
+      });
+    }
 
     it("a sign-out removes them too, and with scope others it does not", async () => {
       for (const scope of ["global", "others"] as const) {

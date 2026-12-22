@@ -84,7 +84,6 @@ describe("a call Supabase never answers", () => {
 
   const unlimited: [string, string, string][] = [
     ["the code exchange", "POST", "/auth/v1/token?grant_type=pkce"],
-    ["the sign-out", "POST", "/auth/v1/logout"],
     ["a change of the user", "PUT", "/auth/v1/user"],
     ["a data query", "GET", "/rest/v1/messages"],
   ];
