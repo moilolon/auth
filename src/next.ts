@@ -14,7 +14,7 @@ import { readConfig } from "./config.ts";
 import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie } from "./cookies.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
-import type { Cookie } from "./stored-session.ts";
+import { repeatedNames, type Cookie } from "./stored-session.ts";
 
 /**
  * The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as
@@ -167,16 +167,17 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   const written = new Map<string, CookieToSet>();
   const writtenHeaders: Record<string, string> = {};
   // `request.cookies` keeps the last cookie of each name and writes the header again with those,
-  // and a sign-out in the page has to know of every session the browser sent. So the ones it drops
-  // go on, before the rest: `cookies()` and the clients read the last of a name, which is the
-  // renewed one or, for one removed here, an empty one.
+  // and a sign-out in the page has to know of every session the browser sent. So when a name was
+  // repeated, the ones it drops or replaces go on, before the rest: `cookies()` and the clients read
+  // the last of a name, which is the renewed one or, for one removed here, an empty one. All of
+  // them, not only the first of each name: the last ones may be chunks of two sessions.
   const sent = parseCookieHeader(request.headers.get("cookie")).filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
-  const repeated = sent.filter(({ name }, at) => sent.findLastIndex((one) => one.name === name) !== at);
+  const repeated = repeatedNames([sent]).size > 0;
   const forwardedCookies = () => {
     const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
     const pair = ({ name, value }: Cookie) => `${name}=${encodeURIComponent(value)}`;
     return [
-      ...repeated.map(pair),
+      ...(repeated ? sent.filter(({ name, value }) => request.cookies.get(name)?.value !== value) : []).map(pair),
       ...request.cookies.getAll().map(pair),
       ...removed.map((name) => pair({ name, value: "" })),
     ].join("; ");

@@ -2,7 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
 import { cookieOptions, cookieRemoval, hostOnlyName, hostOnlyRemovals, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
-import { covers, readStoredSession, storedSessions, type Cookie, type StoredSession } from "./stored-session.ts";
+import { covers, readStoredSession, repeatedNames, storedSessions, type Cookie, type StoredSession } from "./stored-session.ts";
 
 type Fetch = typeof fetch;
 
@@ -294,9 +294,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }
   };
   function otherSessions(seen: Cookie[][]): StoredSession[] {
-    const own = readStoredSession(store.getAll(), config.supabaseUrl);
+    const repeated = repeatedNames(seen);
+    const own = readStoredSession(store.getAll(), config.supabaseUrl, repeated);
     let found: StoredSession[] = [];
-    for (const session of seen.flatMap((cookies) => storedSessions(cookies, config.supabaseUrl))) {
+    for (const session of seen.flatMap((cookies) => storedSessions(cookies, config.supabaseUrl, repeated))) {
       if ((own && covers(own, session)) || found.some((one) => covers(one, session))) continue;
       found = [...found.filter((one) => !covers(session, one)), session];
     }

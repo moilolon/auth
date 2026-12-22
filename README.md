@@ -77,7 +77,11 @@ own host, from before the domain was set. Each name then gets two `Set-Cookie` l
 the host alone has a space after the name (`sb-<ref>-auth-token =`). Next.js keeps one line per name
 when it merges the cookies of a route, so without the space one of the two would be lost. For the
 browser it is the same name: RFC 6265, section 5.2, tells it to remove the whitespace around it.
-Chrome, Edge and Brave were tried and remove both cookies; Firefox and Safari are not verified.
+Chrome, Edge and Brave were tried and remove both cookies. For the others there is the web platform
+test [`cookies/name/name.html`](https://wpt.fyi/results/cookies/name/name.html), which sets `test =3`
+and expects `test=3` (results of December 2026): Firefox 162 passes it. Safari 27.3 fails every case
+of that file, because cookies of other tests are still there, but the cookie it reports for this one
+is `test=3`, without the space. It is not verified on a device with Safari.
 
 A sign-out revokes at Supabase every session it finds in those same places, not only the one the
 client reads: the two of a browser that holds a cookie of the host alone and another of the domain,

@@ -103,9 +103,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `stored-session.ts` finds them: a name may come twice, whole or in chunks, and the header does not
   say which chunks go together, so it tries them. Each of the others is signed out by a client of its
   own, at the same time; one with the `session_id` of a newer one is left out, as it is the same
-  session. All clients read the last cookie of a repeated name. `updateSession` forwards the repeated
-  session cookies that `request.cookies` drops when it writes, before the rest, and an empty one for
-  each it removes, so that a sign-out behind `proxy.ts` finds them and the page still reads the last.
+  session, unless the newer one may be a mix of chunks of two sessions (`mayBeMix`, `covers`): a mix
+  can have the id of one and the expiry of the other, and Supabase refuses it. All clients read the last cookie of a repeated name. When a name is
+  repeated, `updateSession` forwards the session cookies that `request.cookies` drops or replaces when
+  it writes, before the rest, and an empty one for each it removes, so that a sign-out behind `proxy.ts` finds them and the page still reads the last.
   `test/sign-out-every-session.test.ts` and `test/sign-out.test.ts` have the cases, and
   `test/next-build.test.ts` what a real Next.js sends.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
