@@ -93,8 +93,10 @@ async function unreachable(t: TestContext) {
   const key = await makeKey();
   const asked: string[] = [];
   let answers = false;
+  let resets = 0;
   const supabase = createHttpServer((request, response) => {
     asked.push(request.url ?? "");
+    if (resets > 0 && resets--) return void request.socket.destroy();
     if (answers) response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: [key.jwk] }));
   }).listen(0, "127.0.0.1");
   await once(supabase, "listening");
@@ -137,6 +139,11 @@ async function unreachable(t: TestContext) {
 
   // Supabase answers: `proxy.ts` removes a forged header, and the page verifies the token itself.
   answers = true;
+  // An instant network error in `proxy.ts` sets no header: the page asks again and gets the keys.
+  resets = 1;
+  const blip = await get("/api/who");
+  assert.equal((blip.body as { role?: string } | null)?.role, "owner", log);
+  assert.equal(blip.calls, 2, log);
   const allowed = await get("/api/who", forged);
   assert.equal((allowed.body as { role?: string } | null)?.role, "owner", log);
   assert.ok(allowed.calls > 0);

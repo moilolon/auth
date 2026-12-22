@@ -19,8 +19,8 @@ import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, typ
 export const NEXT_HEADER = "x-moilolon-next";
 
 /**
- * The request header `updateSession` sets when Supabase did not answer and it could not verify the
- * visitor, so that the page does not wait for it again. It can only deny: it carries no session, and
+ * The request header `updateSession` sets when Supabase did not answer in time and it could not
+ * verify the visitor, so that the page does not wait for it again. It can only deny: it carries no session, and
  * `getSession` and `requireRole` answer «no session» when they see it.
  */
 export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
@@ -133,9 +133,9 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   } catch {
     // no session
   }
-  // With a verified token (a renewal that got no answer while the old one is still valid) nothing
+  // With a verified token (a renewal that timed out while the old one is still valid) nothing
   // is said: the page verifies for itself.
-  if (!verified && state.unreachable) {
+  if (!verified && state.timedOut) {
     requestHeaders.set(UNREACHABLE_HEADER, "1");
     // The request headers Next.js forwards are written on the response; the cookies already there stay.
     const forwarded = NextResponse.next({ request: { headers: requestHeaders } });

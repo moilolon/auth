@@ -52,12 +52,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh and `GET
   /auth/v1/user` fail after it, body included. A refresh that times out is a network error to the
   guard, so the cookie stays. The rest (code exchange, sign-out, data queries) has no limit.
-  `ClientDeps.timeoutMs` overrides it, for the tests. When the proxy gets
-  no answer (time limit or network, not a 429 or 5xx) and verifies nobody, it forwards
-  `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and `getSession` and
-  `requireRole` answer no session without calling Supabase: a hung endpoint costs about 5 s, 10 s
-  at worst. The header only denies; never put a session, user or role in one. A refresh alone that
-  hangs on a still-valid token sets nothing, so the page verifies again: about 10 s.
+  `ClientDeps.timeoutMs` overrides it, for the tests. When a call of the proxy
+  runs out of time (not on an instant network error, a 429 or a 5xx: the page tries again) and it
+  verifies nobody, it forwards `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and
+  `getSession` and `requireRole` answer no session without calling Supabase: a hung endpoint costs
+  about 5 s, 10 s at worst. The header only denies; never put a session, user or role in one. A
+  refresh alone that hangs on a still-valid token sets nothing, and the proxy and every client the
+  page creates wait for it in turn: about 10 s with one client, 15 s with two (dashboard's
+  `/messages/`).
 - **The cookie.** `httpOnly`, `sameSite=lax`, `path=/`, set explicitly; `domain` is
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is

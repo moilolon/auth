@@ -1,10 +1,13 @@
-// What `updateSession` tells the page when Supabase does not answer. That the page then makes no
+// What `updateSession` tells the page when Supabase does not answer in time. That the page then makes no
 // call needs Next.js's request, so `next-build.test.ts` proves it.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server.js";
+import { createSessionClient } from "../src/client.ts";
+import { readConfig } from "../src/config.ts";
 import { UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, sessionCookie, signToken, SUPABASE_URL, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { readSession } from "../src/session.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -32,7 +35,7 @@ async function proxy(lifetime: number | null, options: (key: TestKey) => FakeSup
   // Next.js drops from the request every header that is not listed here.
   assert.equal(overridden.includes(UNREACHABLE_HEADER), told !== null);
   assert.ok(overridden.includes("x-moilolon-next"));
-  return { key, response, told, calls: supabase.calls.length };
+  return { key, response, told, calls: supabase.calls.length, supabase, cookie: headers.cookie };
 }
 
 const renewed = (key: TestKey) => async () =>
@@ -45,14 +48,9 @@ const renewed = (key: TestKey) => async () =>
     user: { id: "11111111-1111-4111-8111-111111111111" },
   });
 
-const down = () => {
-  throw new TypeError("fetch failed");
-};
-
-describe("updateSession tells the page that Supabase did not answer", () => {
+describe("updateSession tells the page that Supabase did not answer in time", () => {
   const told: [string, number, number, (key: TestKey) => FakeSupabaseOptions][] = [
     ["the keys hang", 3600, 1, () => ({ jwks: hang })],
-    ["the keys cannot be reached", 3600, 1, () => ({ jwks: down })],
     ["the refresh of an expired token hangs", -60, 1, (key) => ({ keys: [key], token: hang })],
     ["the refresh and the keys both hang", 60, 2, () => ({ jwks: hang, token: hang })],
   ];
@@ -86,6 +84,32 @@ describe("updateSession tells the page that Supabase did not answer", () => {
     it(`says nothing, and removes a forged header, when ${name}`, { timeout: 5000 }, async () => {
       const { told } = await proxy(lifetime, options, path);
       assert.equal(told, null);
+    });
+  }
+
+  // Fails the first call at once, then answers.
+  const once = (answer: () => Response | Promise<Response>) => {
+    let failed = false;
+    return () => {
+      if (failed) return answer();
+      failed = true;
+      throw new TypeError("fetch failed");
+    };
+  };
+  const blips: [string, number, (key: TestKey) => FakeSupabaseOptions][] = [
+    ["the keys", 3600, (key) => ({ jwks: once(() => json(200, { keys: [key.jwk] })) })],
+    ["the refresh of an expired token", -60, (key) => ({ keys: [key], token: once(renewed(key)) })],
+  ];
+  for (const [name, lifetime, options] of blips) {
+    it(`says nothing on an instant network error of ${name}: the page tries again and succeeds`, async () => {
+      const { told, response, supabase, cookie } = await proxy(lifetime, options);
+      assert.equal(told, null);
+      assert.deepEqual(response.headers.getSetCookie(), []);
+      const [cookieName = "", value = ""] = (cookie ?? "").split("=");
+      const page = createSessionClient(readConfig(), memoryStore([{ name: cookieName, value }]).store, {
+        fetch: supabase.fetch,
+      });
+      assert.equal((await readSession(page.client))?.role, "owner");
     });
   }
 });
