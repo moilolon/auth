@@ -86,9 +86,24 @@ is `test=3`, without the space. It is not verified on a device with Safari.
 A sign-out revokes at Supabase every session it finds in those same places, not only the one the
 client reads: the two of a browser that holds a cookie of the host alone and another of the domain,
 and one renewed earlier in the same route (`getSession`, `requireRole`, `createClient`). It revokes
-them all at once, so they share the time limit below, up to eight besides its own. `signOut()`
-returns an error when a call failed and its session may still be valid at Supabase; a session that
-Supabase says is already over is no error.
+them all at once, so they share the time limit below. What a cookie says of itself is never a reason
+to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive.
+
+`signOut()` returns an error when a call failed and its session may still be valid at Supabase. It
+returns none when Supabase says, by the code of its answer, that the session was already over, or
+when another of the calls ended it (one is enough for all the sessions of a person, unless the scope
+is `local`). In three cases the answer is not the whole truth:
+
+- **Supabase refuses the sign-out itself** (a 401, 403 or 404, for example because the publishable
+  key is wrong). `supabase-js` takes that for done: there is no error, and nothing was revoked.
+- **The browser sends more than nine sessions.** Only the one the client reads and eight more are
+  revoked, and there is no error for the rest. A browser has two or three; ten real ones take more
+  than 26 KB of cookies, so it takes somebody planting cookies on the domain, whose forged ones can
+  be shorter. The mixes of the next point count among the eight.
+- **Two sessions in chunks, one with an access token of more than some 2,362 characters**, much
+  longer than usual. Nothing says which chunks go together, so a mix of the two may be asked for as
+  well. If Supabase is busy or unreachable just for that call, there may be an error although both
+  sessions were revoked.
 
 When the browser sends two session cookies of one name, every client, `proxy.ts` and the pages read
 the last one.

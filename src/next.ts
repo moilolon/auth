@@ -99,11 +99,10 @@ export function createRouteClient(request: NextRequest | Request, response: Next
     // `cookies()` has what `getSession`, `requireRole` or `createClient` renewed before in this
     // route: Next.js adds it to the response at the end, except for the names it already has.
     seen: async () => {
-      const lists = [response.cookies.getAll(), sent];
       try {
-        return [(await cookies()).getAll(), ...lists];
+        return [(await cookies()).getAll(), sent];
       } catch {
-        return lists; // Not inside a request of Next.js.
+        return [sent]; // Not inside a request of Next.js.
       }
     },
   };
@@ -169,9 +168,9 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // `request.cookies` keeps the last cookie of each name, and renewing or removing the session it
   // reads also removes the cookies of another one stored in another way (one whole, one in chunks).
   // A sign-out in the page has to know of every session the browser sent, so when there was one
-  // that is not the one read here, the cookies that are dropped or replaced go on, before the rest:
-  // `cookies()` and the clients read the last of a name, which is the renewed one or, for one
-  // removed here, an empty one.
+  // that is not the one read here, the session cookies it sent go on, before the rest: `cookies()`
+  // and the clients read the last of a name, which is the renewed one or, for one removed here, an
+  // empty one.
   const sent = parseCookieHeader(request.headers.get("cookie")).filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
   const forwardedCookies = () => {
     const read = readStoredSession([...sent].reverse(), config.supabaseUrl);
@@ -179,7 +178,7 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
     const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
     const pair = ({ name, value }: Cookie) => `${name}=${encodeURIComponent(value)}`;
     return [
-      ...(others ? sent.filter(({ name, value }) => request.cookies.get(name)?.value !== value) : []).map(pair),
+      ...(others ? sent : []).map(pair),
       ...request.cookies.getAll().map(pair),
       ...removed.map((name) => pair({ name, value: "" })),
     ].join("; ");

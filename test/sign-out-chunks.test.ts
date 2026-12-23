@@ -1,48 +1,56 @@
 // A sign-out from two sessions in chunks: the header does not say which chunks go together.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { DOMAIN, linesOf, routes, signOut, supabase } from "./sign-out-harness.ts";
-
-// Every order that keeps the chunks of each one in theirs.
-function orders<T>(a: T[], b: T[]): T[][] {
-  const [first, ...restA] = a;
-  const [other, ...restB] = b;
-  if (first === undefined || other === undefined) return [[...a, ...b]];
-  return [...orders(restA, b).map((rest) => [first, ...rest]), ...orders(a, restB).map((rest) => [other, ...rest])];
-}
+import { check, DOMAIN, linesOf, orders, routes, signOut, supabase } from "./sign-out-harness.ts";
 
 describe("a sign-out from two chunked sessions, in every order of their chunks", () => {
   // Where the first chunk ends decides what a mix of the two holds: all that is before the cut is
   // of one, and the rest of the other. One is some characters longer, so that the cut is not in the
   // same place of both and an `expires_at` may come out with more digits or without its name.
   const cuts = [
-    ["in the value of `expires_at`", 1390, 1],
-    ["in the name of `expires_at`", 1398, 2],
-    ["in the refresh token", 1440, 1],
-    ["in the access token", 1700, 0],
-    ["in the access token of both, unlike", 1701, 2],
-    ["in the access token, twice", 3300, 0],
+    ["in the refresh token", 1355, 0],
+    ["in expires_at, which gains or loses a digit", 1374, 1],
+    ["in expires_at", 1384, 0],
+    ["in the name of expires_at", 1381, 1],
+    ["in the signature", 1434, 1],
+    ["in the claims, before session_id", 1485, 1],
+    ["in the claims, in session_id or before", 1540, 3],
+    ["twice, both in the access token", 3300, 0],
   ] as const;
   for (const [where, pad, more] of cuts) {
-    it(`cut ${where}`, async (t) => {
-      const wrong: string[] = [];
-      let count = 0;
-      for (const kind of ["live", "expired"] as const) {
-        for (const life of [1800, 7200]) {
-          const a = await supabase.issue("a", kind, { size: 400, pad });
-          const b = await supabase.issue("b", kind, { size: 400, pad: pad + more, life });
-          assert.equal(a.cookies.length, pad > 3000 ? 3 : 2);
-          for (const [i, lines] of orders(linesOf(a, ""), linesOf(b, DOMAIN)).entries()) {
-            for (const route of routes.filter(({ first, last }) => !first && last === "route")) {
-              count++;
-              const result = await signOut([a, b], lines, route);
-              if (result.wrong) wrong.push(`${kind}, life ${life}, order ${i}, ${route.name}: ${result.wrong}`);
-            }
+    it(`cut ${where}`, (t) => check(t, "sign-outs", async (add) => {
+      for (const [kind, life, hook] of [
+        ["live", 1800, false], ["live", 7200, true], ["expired", 1800, true], ["expired", 7200, false],
+      ] as const) {
+        const a = await supabase.issue("a", kind, { size: 400, pad, hook });
+        const b = await supabase.issue("b", kind, { size: 400, pad: pad + more, life, hook });
+        assert.equal(a.cookies.length, pad > 2700 ? 3 : 2);
+        for (const [i, lines] of orders(linesOf(a.cookies, ""), linesOf(b.cookies, DOMAIN)).entries()) {
+          for (const route of routes.filter(({ first, last }) => !first && last === "route")) {
+            add(`${kind}, life ${life}, order ${i}, ${route.name}`, await signOut([a, b], lines, route));
           }
         }
       }
-      t.diagnostic(`${count} sign-outs, ${wrong.length} wrong`);
-      assert.deepEqual(wrong, []);
-    });
+    }));
   }
+
+  // A mix may have the access token of one and the refresh token of the other. Renewed, it is a
+  // session of the second: if it is then not signed out, the error is of that one.
+  it("cut between the two tokens, when a call fails", (t) => check(t, "calls failed", async (add) => {
+    const [a, b] = [
+      await supabase.issue("a", "expired", { size: 400, pad: 1384, after: {} }),
+      await supabase.issue("b", "expired", { size: 400, pad: 1384, after: {} }),
+    ];
+    for (const [i, lines] of orders(linesOf(a.cookies, ""), linesOf(b.cookies, DOMAIN)).entries()) {
+      for (const route of routes.filter(({ first }) => !first)) {
+        for (const again of [false, true]) {
+          for (let failing = 0; ; failing++) {
+            const result = await signOut([a, b], lines, route, { failing, again });
+            if (!result.failed) break;
+            add(`order ${i}, ${route.name}, call ${failing}, again ${again}`, result);
+          }
+        }
+      }
+    }
+  }));
 });

@@ -152,7 +152,23 @@ async function unreachable(t: TestContext) {
     [signOut, 2, both, "POST"],
     [signOut, 2, expired, "POST"],
   ];
-  await Promise.all(visits.map(async ([path, limits, visitor, method]) => {
+  // A sign-out from three sessions, one of them forged as the renewal of another: every call waits
+  // at the same time, so it takes what it takes from one.
+  const [, payload] = (await signToken(key, { session_id: "a" })).split(".");
+  const three = [
+    sessionCookie(`forged.${payload}.signature`, { refresh_token: "forged" }),
+    sessionCookie(await signToken(key, { exp: past, session_id: "a" }), { expires_at: past }),
+    sessionCookie(await signToken(key, { session_id: "b" }), { refresh_token: "refresh-b" }),
+  ].map(({ value }) => `sb-127-auth-token=${value}`).join("; ");
+  const fromThree = ([["/api/sign-out", 1], [signOut, 2]] as const).map(async ([path, limits]) => {
+    const started = Date.now();
+    const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: three }, redirect: "manual" });
+    const ms = Date.now() - started;
+    t.diagnostic(`everything hung, sign-out from three sessions, ${path.split("?")[0]}: ${ms} ms`);
+    assert.ok(ms >= limits * 5_000 - 100 && ms < (limits + 1) * 5_000, `${path}: ${ms} ms`);
+    assert.ok(response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;")));
+  });
+  await Promise.all([...fromThree, ...visits.map(async ([path, limits, visitor, method]) => {
     const result = await get(path, visitor, method);
     const token = visitor === expired ? "expired" : "near expiry";
     t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}, ${token}: ${result.ms} ms`);
@@ -160,11 +176,12 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
     assert.equal(removed, method === "POST");
-  }));
+  })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
-  // expired token tries again.
-  assert.equal(asked.length, 12, asked.join(" "));
-  assert.equal(asked.filter((url) => url.includes("/logout")).length, 1);
+  // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
+  // and the keys in the one with `proxy.ts`.
+  assert.equal(asked.length, 12 + 7, asked.join(" "));
+  assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
   t.diagnostic(`keys hung, /api/direct: ${direct.ms} ms, ${direct.calls} call(s)`);
@@ -431,7 +448,7 @@ async function signsOut(t: TestContext) {
         const b = await session(3600, true, domain, user);
         assert.equal(b.chunks.length, 2);
         await visit(t, path, [a.line, ...b.chunks]);
-        // Sessions, not calls: one whose chunks may be a mix is signed out twice.
+        // Sessions, not calls: this Supabase answers the same to one that is over.
         assert.deepEqual([...new Set(revoked)].sort(), [...(first ? [`${a.id} renewed`] : []), b.id].sort());
         assert.deepEqual(left, []);
       });

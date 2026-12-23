@@ -9,6 +9,7 @@ import { storedSessions } from "../src/stored-session.ts";
 import {
   browserJar,
   COOKIE_NAME,
+  cookiesOf,
   fakeSupabase,
   forwarded,
   json,
@@ -97,7 +98,7 @@ for (const [route, proxy] of [["a route alone", false], ["a route after proxy.ts
           const supabase = await supabaseWithSessions(t);
           const jar = browserJar(HOST);
           jar.receive(await start(supabase));
-          const live = [...supabase.valid].sort();
+          const live = [...supabase.valid.keys()].sort();
           let request = new NextRequest(url, { headers: { cookie: jar.header() } });
           if (proxy) {
             const answer = await updateSession(request);
@@ -136,12 +137,23 @@ describe("a sign-out", () => {
     assert.deepEqual(supabase.revoked, ["a"]);
   });
 
-  it("calls Supabase once when the two cookies hold one session, as it was and renewed", async (t) => {
+  it("asks once for what two cookies hold twice, and for each when one is the other renewed", async (t) => {
     const supabase = await supabaseWithSessions(t);
     const [before, after] = [await supabase.session("a", "expired"), await supabase.session("a", "live")];
-    const cookies = [...before.cookies, ...after.cookies].map(({ name, value }) => `${name}=${value}`);
-    await createRouteClient(visit(cookies.join("; ")), NextResponse.json(null)).auth.signOut();
-    assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/logout"]);
+    // The renewal of what it was gets its answer once the session is over, if it ever is.
+    t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+      for (let i = 0; i < 1000 && String(args[0]).includes("/token") && supabase.valid.size > 0; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      return supabase.fetch(...args);
+    });
+    for (const [first, renewals] of [[after, 0], [before, 1]] as const) {
+      supabase.start([after]);
+      const cookies = [...first.cookies, ...after.cookies].map(({ name, value }) => `${name}=${value}`);
+      const { error } = await createRouteClient(visit(cookies.join("; ")), NextResponse.json(null)).auth.signOut();
+      const count = (path: string) => supabase.calls.filter(({ url }) => url.includes(path)).length;
+      assert.deepEqual([count("/token"), count("/logout"), error, supabase.revoked], [renewals, 1, null, ["a"]]);
+    }
   });
 
   for (const [what, others] of [["one session", 0], ["two", 1]] as const) {
@@ -152,14 +164,22 @@ describe("a sign-out", () => {
       const request = visit(sessions.flatMap(({ cookies }) => cookies).map(({ name, value }) => `${name}=${value}`).join("; "));
       const response = NextResponse.json(null);
       await createRouteClient(request, response).auth.getSession();
-      let renewals = 0;
       t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) =>
-        String(args[0]).includes("/token") ? (renewals++, json(429, {})) : supabase.fetch(...args));
+        String(args[0]).includes("/token") ? json(429, {}) : supabase.fetch(...args));
       const { error } = await createRouteClient(request, response).auth.signOut();
       assert.deepEqual([...supabase.valid], []);
       assert.equal(error, null);
-      // The renewed session takes the place of what it was before, which is not asked for.
-      assert.equal(renewals, 0);
+    });
+  }
+
+  for (const [what, expiresAt] of [["later", now() + 3600], ["missing", undefined]] as const) {
+    it(`revokes a session to be renewed when the expires_at of its cookie is ${what}`, async (t) => {
+      const supabase = await supabaseWithSessions(t);
+      const { cookies, token } = await supabase.session("a", "expired");
+      const { refresh_token } = JSON.parse(Buffer.from(cookies[0]?.value.slice(7) ?? "", "base64url").toString());
+      const { name, value } = sessionCookie(token, { refresh_token, expires_at: expiresAt });
+      const { error } = await createRouteClient(visit(`${name}=${value}`), NextResponse.json(null)).auth.signOut();
+      assert.deepEqual([error, supabase.revoked], [null, ["a"]]);
     });
   }
 
@@ -191,7 +211,7 @@ describe("a sign-out", () => {
 
   it("says so when Supabase did not revoke one of them, and removes the cookies", async (t) => {
     const key = await makeKey();
-    const [a, b] = [await signToken(key, { session_id: "a" }), await signToken(key, { session_id: "b" })];
+    const [a, b] = [await signToken(key, { session_id: "a", sub: "a" }), await signToken(key, { session_id: "b", sub: "b" })];
     const supabase = fakeSupabase({ logout: (token) => (token === a ? json(500, {}) : new Response(null, { status: 204 })) });
     t.mock.method(globalThis, "fetch", supabase.fetch);
     const jar = browserJar(HOST);
@@ -208,20 +228,46 @@ describe("a sign-out", () => {
     const both = [...(await supabase.session("a", "expired")).cookies, ...(await supabase.session("b", "live")).cookies];
     const cookie = both.map(({ name, value }) => `${name}=${value}`).join("; ");
     const request = new NextRequest(url, { headers: { cookie, [SKIP_RENEWAL_HEADER]: "1" } });
-    await createRouteClient(request, NextResponse.json(null)).auth.signOut();
+    await createRouteClient(request, NextResponse.json(null)).auth.signOut({ scope: "local" });
     assert.deepEqual([...supabase.revoked].sort(), ["a", "b"]);
+  });
+
+  it("asks for no renewal of the others either, while their token is good, when one hung in proxy.ts", async (t) => {
+    const supabase = await supabaseWithSessions(t);
+    // With less than 90 seconds left, supabase-js wants to renew them.
+    const sessions = await Promise.all(["a", "b"].map((id) => supabase.issue(id, "live", { life: 60 })));
+    supabase.start(sessions);
+    const cookie = sessions.flatMap(({ cookies }) => cookies).map(({ name, value }) => `${name}=${value}`).join("; ");
+    const request = new NextRequest(url, { headers: { cookie, [SKIP_RENEWAL_HEADER]: "1" } });
+    const { error } = await createRouteClient(request, NextResponse.json(null)).auth.signOut({ scope: "local" });
+    assert.equal(error, null);
+    assert.deepEqual([...supabase.revoked].sort(), ["a", "b"]);
+    assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/logout", "/auth/v1/logout"]);
+  });
+
+  it("removes the cookies even when supabase-js throws, for each of the sessions", async (t) => {
+    const supabase = await supabaseWithSessions(t);
+    const jar = browserJar(HOST);
+    jar.receive([...lines(await supabase.session("a", "live")), ...lines(await supabase.session("b", "live"), DOMAIN)]);
+    const response = NextResponse.json(null);
+    // supabase-js throws for a scope it does not know, which TypeScript does not let through.
+    const signOut = createRouteClient(visit(jar.header()), response).auth.signOut({ scope: "everywhere" as "local" });
+    await assert.rejects(signOut, /scope/);
+    jar.receive(response.headers.getSetCookie());
+    assert.deepEqual(jar.names(), []);
   });
 
   // A chunk may end inside a group of base64, so a mix may have at the cut a character that neither
   // token had: here `_` and `P` make a backslash, which with the `n` after it is a line break.
   for (const [who, last] of [["another session", "b"], ["the session the client reads", "a"]] as const) {
     it(`says nothing failed when a mix of chunks, as ${who}, has a token that cannot be sent`, async (t) => {
-      const payload = (id: string) => Buffer.from(JSON.stringify({ session_id: id })).toString("base64url");
+      const exp = now() + 3600;
+      const payload = (id: string) => Buffer.from(JSON.stringify({ exp, session_id: id })).toString("base64url");
       const revoked: string[] = [];
       const chunksOf = (id: string, letter: string) => {
         const token = `x.${payload(id)}.${"s".repeat(40)}${letter}n${"s".repeat(40)}`;
         // The JSON is padded so that the letter is the first of a group of three.
-        const json = `{"access_token":"${token}","refresh_token":"${id}","expires_at":${now() + 3600},"user":{"id":"u"}}`;
+        const json = `{"access_token":"${token}","refresh_token":"${id}","expires_at":${exp},"user":{"id":"u"}}`;
         const at = json.indexOf(`${letter}n`);
         const padded = " ".repeat((3 - (at % 3)) % 3) + json;
         const value = Buffer.from(padded).toString("base64url");
@@ -246,6 +292,22 @@ describe("a sign-out", () => {
     });
   }
 
+  it("writes nothing when there is no session cookie", async (t) => {
+    await supabaseWithSessions(t);
+    const response = NextResponse.json(null);
+    assert.equal((await createRouteClient(visit("theme=dark"), response).auth.signOut()).error, null);
+    assert.deepEqual(response.headers.getSetCookie(), []);
+    assert.equal(response.headers.get("cache-control"), null);
+  });
+
+  it("takes for a session only what has the two tokens, as text", () => {
+    const read = (session: unknown) => storedSessions([[{ name: COOKIE_NAME, value: JSON.stringify(session) }]], SUPABASE_URL).length;
+    assert.equal(read({ access_token: "a.b.c", refresh_token: "r" }), 1);
+    for (const wrong of [null, {}, { access_token: "a.b.c" }, { access_token: ["a.b.c"], refresh_token: "r" }, { access_token: "a.b.c", refresh_token: 1 }]) {
+      assert.equal(read(wrong), 0);
+    }
+  });
+
   it("tries a bounded number of chunks, whatever the header", (t) => {
     // Eight values of each of five chunks: 37,448 ways to put them together, and none is a session.
     const cookies = Array.from({ length: 40 }, (_, i) => ({ name: `${COOKIE_NAME}.${i % 5}`, value: `x${i}` }));
@@ -254,11 +316,52 @@ describe("a sign-out", () => {
     assert.equal(parse.mock.callCount(), 128);
   });
 
+  // A forged token may have anything as its claims: what does not read back as it was written may
+  // not make a sign-out ask again and again.
+  for (const exp of ["[]", "{}", "1e999", '"soon"', "null", "true", "-1"]) {
+    it(`ends, and revokes the real session, when a forged token has ${exp} as its expiry`, async (t) => {
+      const supabase = await supabaseWithSessions(t);
+      const real = await supabase.session("a", "live");
+      let calls = 0;
+      t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+        // Never answered: the test fails by its error, not by running for ever.
+        if (++calls > 10) return new Promise<Response>(() => {});
+        return supabase.fetch(...args);
+      });
+      const payload = Buffer.from(`{"exp":${exp},"session_id":["a"],"sub":{}}`).toString("base64url");
+      for (const expires_at of [now() + 3600, JSON.parse(exp)]) {
+        supabase.start([real]);
+        calls = 0;
+        const forged = sessionCookie(`forged.${payload}.x`, { expires_at });
+        const cookie = [...real.cookies, forged].map(({ name, value }) => `${name}=${value}`).join("; ");
+        const { error } = await createRouteClient(visit(cookie), NextResponse.json(null)).auth.signOut();
+        assert.equal(error, null);
+        assert.deepEqual(supabase.revoked, ["a"]);
+        assert.ok(calls <= 3, `${calls} calls`);
+      }
+    });
+  }
+
+  it("does not count the empty cookies proxy.ts forwards for those it removed", async () => {
+    const key = await makeKey();
+    const all = await Promise.all(["a", "b"].map(async (id) =>
+      cookiesOf(await signToken(key, { session_id: id }), { refresh_token: id, user: { text: id.repeat(11_000) } })));
+    assert.deepEqual(all.map((chunks) => chunks.length), [5, 5]);
+    const empty = all[0]?.map(({ name }) => ({ name, value: "" })) ?? [];
+    assert.deepEqual(storedSessions([[...all.flat(), ...empty]], SUPABASE_URL).map(({ id }) => id), ["a", "b"]);
+  });
+
+  it("counts a chunk that comes many times once", async () => {
+    const { value } = sessionCookie(await signToken(await makeKey()));
+    const [start, end] = [{ name: `${COOKIE_NAME}.0`, value: value.slice(0, 400) }, { name: `${COOKIE_NAME}.1`, value: value.slice(400) }];
+    assert.equal(storedSessions([[...Array.from({ length: 200 }, () => start), end]], SUPABASE_URL).length, 1);
+  });
+
   it("asks Supabase a bounded number of times, whatever the header", async (t) => {
     const supabase = await supabaseWithSessions(t);
-    const value = (i: number) => sessionCookie(`not.a.token-${i}`, { refresh_token: `r${i}` }).value;
+    const payload = Buffer.from(JSON.stringify({ exp: now() + 3600 })).toString("base64url");
+    const value = (i: number) => sessionCookie(`forged.${payload}.${i}`, { refresh_token: `r${i}` }).value;
     const cookie = Array.from({ length: 200 }, (_, i) => `${COOKIE_NAME}=${value(i)}`).join("; ");
-    // Not tokens: the fake would not read them.
     t.mock.method(globalThis, "fetch", async () => (supabase.calls.push({ method: "POST", url: "" }), json(403, {})));
     await createRouteClient(visit(cookie), NextResponse.json(null)).auth.signOut();
     assert.equal(supabase.calls.length, 9);

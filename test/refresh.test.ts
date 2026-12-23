@@ -92,6 +92,7 @@ describe("a refresh that fails but says nothing about the token leaves the sessi
     const written = second.writes.find((write) => write.name === COOKIE_NAME);
     assert.ok(written);
     assert.equal(decodeCookie(written.value).refresh_token, "refresh-token-2");
+    assert.equal(written.options.expires, undefined); // Only a removal has one.
   });
 });
 

@@ -4,6 +4,7 @@ import { stringToBase64URL } from "@supabase/ssr";
 import { NextRequest, type NextResponse } from "next/server.js";
 import { readConfig, type AuthConfig } from "../src/config.ts";
 import type { CookieStore, CookieToSet } from "../src/client.ts";
+import { claimsOf } from "../src/stored-session.ts";
 
 export const SUPABASE_URL = "https://abcdefgh.supabase.co";
 export const COOKIE_NAME = "sb-abcdefgh-auth-token";
@@ -34,25 +35,28 @@ export async function makeKey(): Promise<TestKey> {
   return { kid, privateKey: pair.privateKey, jwk: jwk as TestKey["jwk"] };
 }
 
-/** A token signed with `key` and announcing `kid`, which may be another key's (a bad signature). */
+/**
+ * A token signed with `key` and announcing `kid`, which may be another key's (a bad signature).
+ * `sorted` puts its claims in the order of their names.
+ */
 export async function signToken(
   key: TestKey,
   claims: Record<string, unknown> = {},
   kid: string = key.kid,
+  sorted = false,
 ): Promise<string> {
   const header = b64(JSON.stringify({ alg: "ES256", typ: "JWT", kid }));
   const now = Math.floor(Date.now() / 1000);
-  const payload = b64(
-    JSON.stringify({
-      sub: "11111111-1111-4111-8111-111111111111",
-      aud: "authenticated",
-      role: "authenticated",
-      email: "someone@example.com",
-      iat: now,
-      exp: now + 3600,
-      ...claims,
-    }),
-  );
+  const all = {
+    sub: "11111111-1111-4111-8111-111111111111",
+    aud: "authenticated",
+    role: "authenticated",
+    email: "someone@example.com",
+    iat: now,
+    exp: now + 3600,
+    ...claims,
+  };
+  const payload = b64(JSON.stringify(sorted ? Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? -1 : 1))) : all));
   const signature = await crypto.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" },
     key.privateKey,
@@ -63,13 +67,14 @@ export async function signToken(
 
 /** The cookie value @supabase/ssr reads: `base64-` and the session as JSON. */
 export function sessionCookie(accessToken: string, extra: Record<string, unknown> = {}): { name: string; value: string } {
-  const expiresAt = extra.expires_at ?? Math.floor(Date.now() / 1000) + 3600;
+  // In the order Supabase answers with, which decides what a chunk is cut in, and with the `exp` of
+  // the token as `expires_at`.
   const session = {
     access_token: accessToken,
-    refresh_token: "refresh-token-1",
     token_type: "bearer",
     expires_in: 3600,
-    expires_at: expiresAt,
+    expires_at: claimsOf(accessToken).exp ?? Math.floor(Date.now() / 1000) + 3600,
+    refresh_token: "refresh-token-1",
     user: { id: "11111111-1111-4111-8111-111111111111", aud: "authenticated", email: "someone@example.com" },
     ...extra,
   };
@@ -113,7 +118,7 @@ export interface FakeSupabaseOptions {
    */
   user?: () => Response | Promise<Response>;
   /** What `/auth/v1/logout` answers. Default: no route. */
-  logout?: (token: string) => Response | Promise<Response>;
+  logout?: (token: string, scope: string | null) => Response | Promise<Response>;
   /** What `/auth/v1/token` answers; a function, or a ready `Response` factory. */
   token?: (request: { url: URL; grant: string | null; body: unknown }) => Response | Promise<Response>;
 }
@@ -126,8 +131,12 @@ export interface FakeSupabase {
 /** A Supabase call that never answers, and ignores the abort signal. */
 export const hang = () => new Promise<Response>(() => {});
 
+// With the version of its API, without which supabase-js does not read the `code` of an error.
 export const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "x-supabase-api-version": "2024-01-01" },
+  });
 
 /** A Supabase that serves its signing keys and answers the token endpoint as the test says. */
 export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
@@ -143,7 +152,7 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
       return options.user ? options.user() : json(401, { code: "bad_jwt", message: "invalid JWT" });
     }
     if (url.pathname.endsWith("/auth/v1/logout") && options.logout) {
-      return options.logout((new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", ""));
+      return options.logout((new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", ""), url.searchParams.get("scope"));
     }
     if (url.pathname.endsWith("/auth/v1/token") && options.token) {
       const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
@@ -154,12 +163,18 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
   return { fetch: fake, calls };
 }
 
-export type Kind = "live" | "expired" | "dead";
+/**
+ * `live` and `expired` sessions are valid at Supabase (the second needs a renewal). The ones that
+ * are over have an expired token (`dead`) or one that still looks good (`closed`).
+ */
+export type Kind = "live" | "expired" | "dead" | "closed";
 
 /** A session as a browser holds it. */
 export interface HeldSession {
   id: string;
   kind: Kind;
+  /** Whose it is. */
+  user: string;
   token: string;
   /** The cookies that hold it: one, or chunks. */
   cookies: { name: string; value: string }[];
@@ -171,75 +186,101 @@ export interface SessionSize {
   pad?: number;
 }
 
+export interface SessionOptions extends SessionSize {
+  user?: string;
+  /** How long a live token has left. */
+  life?: number;
+  /** The size of the session once renewed. By default, the same. */
+  after?: SessionSize;
+  /** The claims in the order a `custom_access_token_hook` leaves them: by name. */
+  hook?: boolean;
+}
+
 const CHUNK = 3180; // @supabase/ssr's
+export const SOMEONE = "11111111-1111-4111-8111-111111111111";
+
+/** The cookies @supabase/ssr stores a session in. */
+export function cookiesOf(accessToken: string, extra: Record<string, unknown>): { name: string; value: string }[] {
+  const { value } = sessionCookie(accessToken, extra);
+  const chunks = value.match(new RegExp(`.{1,${CHUNK}}`, "g")) ?? [];
+  if (chunks.length === 1) return [{ name: COOKIE_NAME, value }];
+  return chunks.map((chunk, i) => ({ name: `${COOKIE_NAME}.${i}`, value: chunk }));
+}
 
 /**
- * A Supabase that knows its sessions: `live` and `expired` ones are valid there (the second needs a
- * renewal), a `dead` one is not. Each refresh token is good once, and it refuses an expired access
- * token or one it did not issue, as if its signature were wrong. `start` puts it back to the
- * sessions given, so that they can be used again: making one is what takes time.
+ * A Supabase that knows its sessions. As the real one, it refuses an access token that expired or
+ * that it did not issue (a wrong signature), and signs out one session (`local`), all those of the
+ * user (`global`) or all but that one (`others`). `start` puts it back to the sessions given, so
+ * that they can be used again: making one is what takes time.
  */
 export async function sessionsAtSupabase() {
   const key = await makeKey();
-  // The session of each token it ever issued, and the refresh tokens already used.
-  const issued = new Map<string, { id: string; exp: number }>();
-  const refreshes = new Map<string, { id: string; after: SessionSize }>();
+  // What it ever issued: whose each access token is, and each refresh token.
+  const issued = new Map<string, { id: string; user: string; exp: number }>();
+  const refreshes = new Map<string, { id: string; user: string; options: SessionOptions }>();
   const spent = new Set<string>();
-  const valid = new Set<string>();
+  const valid = new Map<string, string>(); // The user of each session.
   const revoked: string[] = [];
+  let reuse = false;
   let count = 0;
   const now = () => Math.floor(Date.now() / 1000);
 
-  async function tokens(id: string, exp: number, { size = 0, pad = 0 }: SessionSize, after: SessionSize) {
-    const refresh_token = `refresh-${++count}`;
-    refreshes.set(refresh_token, { id, after });
-    const user = { id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: id.padEnd(size, id) } };
-    // `session_id` comes last, as in a real token, so a cut may leave it apart from `exp`.
-    const access_token = await signToken(key, { exp, count, pad: id.repeat(pad), session_id: id });
-    issued.set(access_token, { id, exp });
-    return { access_token, refresh_token, token_type: "bearer", expires_in: 3600, expires_at: exp, user };
+  async function tokens(id: string, exp: number, size: SessionSize, options: SessionOptions) {
+    const { user = SOMEONE, hook } = options;
+    const refresh_token = `refresh${String(++count).padStart(5, "0")}`; // 12 characters, as a real one.
+    refreshes.set(refresh_token, { id, user, options });
+    // What matters of the order is that `session_id` comes after `exp`, and what may make a token
+    // long (`user_metadata`), between the two or, with a hook, after them.
+    const claims = { sub: user, exp, jti: count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
+    const access_token = await signToken(key, claims, key.kid, hook);
+    issued.set(access_token, { id, user, exp });
+    const held = { id: user, user_metadata: { text: id.padEnd(size.size ?? 0, id) } };
+    return { access_token, token_type: "bearer", expires_in: 3600, expires_at: exp, refresh_token, user: held };
   }
 
-  /** `life` is how long a live token has left, and `after` the size of the session once renewed. */
-  async function issue(
-    id: string,
-    kind: Kind,
-    { life = 3600, after, ...size }: SessionSize & { life?: number; after?: SessionSize } = {},
-  ): Promise<HeldSession> {
-    const { access_token, ...rest } = await tokens(id, kind === "live" ? now() + life : now() - 60, size, after ?? size);
-    const { value } = sessionCookie(access_token, rest);
-    const chunks = value.match(new RegExp(`.{1,${CHUNK}}`, "g")) ?? [];
-    const cookies = chunks.length === 1
-      ? [{ name: COOKIE_NAME, value }]
-      : chunks.map((chunk, i) => ({ name: `${COOKIE_NAME}.${i}`, value: chunk }));
-    return { id, kind, token: access_token, cookies };
+  async function issue(id: string, kind: Kind, options: SessionOptions = {}): Promise<HeldSession> {
+    const { life = 3600, user = SOMEONE } = options;
+    const exp = kind === "live" || kind === "closed" ? now() + life : now() - 60;
+    const { access_token, ...rest } = await tokens(id, exp, options, options);
+    return { id, kind, user, token: access_token, cookies: cookiesOf(access_token, rest) };
   }
 
   const { fetch, calls } = fakeSupabase({
     keys: [key],
     token: async ({ body }) => {
       const { refresh_token } = body as { refresh_token: string };
-      const { id = "", after = {} } = refreshes.get(refresh_token) ?? {};
-      if (!valid.has(id) || spent.has(refresh_token)) return json(400, { code: "refresh_token_not_found", message: "Not found" });
+      const { id = "", options = {} } = refreshes.get(refresh_token) ?? {};
+      if (!valid.has(id)) return json(400, { code: "refresh_token_not_found", message: "Not found" });
+      if (spent.has(refresh_token) && !reuse) return json(400, { code: "refresh_token_already_used", message: "Used" });
       spent.add(refresh_token);
-      return json(200, await tokens(id, now() + 3600, after, after));
+      return json(200, await tokens(id, now() + 3600, options.after ?? options, options));
     },
-    logout: (token) => {
-      const { id = "", exp = 0 } = issued.get(token) ?? {};
+    logout: (token, scope) => {
+      const { id = "", user = "", exp = 0 } = issued.get(token) ?? {};
       if (exp <= now()) return json(403, { code: "bad_jwt", message: "invalid JWT" });
-      if (!valid.delete(id)) return json(403, { code: "session_not_found", message: "Not found" });
-      revoked.push(id);
+      if (!valid.has(id)) return json(403, { code: "session_not_found", message: "Not found" });
+      for (const [other, owner] of [...valid]) {
+        const ends = scope === "local" ? other === id : owner === user && (scope === "global" || other !== id);
+        if (!ends) continue;
+        valid.delete(other);
+        revoked.push(other);
+      }
       return new Response(null, { status: 204 });
     },
   });
   return {
     issue,
-    start(sessions: HeldSession[]) {
+    /**
+     * With `again`, a refresh token already used is good again, as in the interval Supabase allows
+     * for it; without it, good once.
+     */
+    start(sessions: HeldSession[], again = false) {
       valid.clear();
       spent.clear();
       revoked.length = 0;
       calls.length = 0;
-      for (const { id, kind } of sessions) if (kind !== "dead") valid.add(id);
+      reuse = again;
+      for (const { id, kind, user } of sessions) if (kind === "live" || kind === "expired") valid.set(id, user);
     },
     /** The session a call to renew or to sign out is about, if its token is one it issued. */
     sessionOf(init?: RequestInit): string | undefined {
@@ -251,6 +292,18 @@ export async function sessionsAtSupabase() {
     calls,
     fetch,
   };
+}
+
+/**
+ * The cookies of a session nobody issued, which says it is `session` and expires in `life` seconds:
+ * the token is that one's with another `exp`, so its signature is wrong.
+ */
+export function forge(session: HeldSession, life: number, { size = 0, n = 0 } = {}): { name: string; value: string }[] {
+  const [header, payload = "", signature] = session.token.split(".");
+  const exp = Math.floor(Date.now() / 1000) + life + n;
+  const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString()), exp };
+  const token = [header, stringToBase64URL(JSON.stringify(claims)), signature].join(".");
+  return cookiesOf(token, { expires_at: exp, refresh_token: `forged${n}`, user: { id: session.user, text: "f".repeat(size) } });
 }
 
 /** The request a route gets once `proxy.ts` has run, as Next.js builds it. */

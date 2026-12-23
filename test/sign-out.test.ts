@@ -96,7 +96,7 @@ function browser(host: string, lines: string[]) {
 }
 
 describe("two clients on one response", () => {
-  // As in a real token: it says the renewed session is the one the request brought.
+  // As in a real token: the renewed session has the id of the one the request brought.
   const session_id = "22222222-2222-4222-8222-222222222222";
   const renewed = async (size: number) => {
     const session = {
@@ -128,9 +128,10 @@ describe("two clients on one response", () => {
         assert.ok(response.cookies.get(`${COOKIE_NAME}.0`)?.value);
         await createRouteClient(request, response).auth.signOut();
         assert.deepEqual(browser("moilolon.com", response.headers.getSetCookie()), []);
-        // The second client goes on with the renewed session: one renewal, not two.
-        const paths = supabase.calls.map(({ url }) => new URL(url).pathname);
-        assert.deepEqual(paths, ["/auth/v1/token", "/auth/v1/logout"]);
+        // The second client goes on with the renewed session. What it was before is asked for too:
+        // that it is the same one is only what its token says.
+        const [renewal, end] = ["/auth/v1/token", "/auth/v1/logout"];
+        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), [renewal, end, renewal, end]);
       });
     }
   }
@@ -199,6 +200,28 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     const supabase = fakeSupabase({ token: () => json(400, { code: "refresh_token_not_found" }) });
     const response = await updateSession(visit(`${COOKIE_NAME}=${value}; ${verifier}=x`), { fetch: supabase.fetch });
     assertBoth(response.headers.getSetCookie(), [COOKIE_NAME, verifier]);
+  });
+
+  it("both removals of a renewal Supabase refuses survive that merge, and a session renewed has no past expiry", async (t) => {
+    const exp = Math.floor(Date.now() / 1000) - 60;
+    const { value } = sessionCookie(await signToken(await makeKey(), { exp }));
+    const renewed = decodeCookie(await valid());
+    for (const [answer, over] of [[json(400, { code: "refresh_token_not_found" }), true], [json(200, renewed), false]] as const) {
+      t.mock.method(globalThis, "fetch", fakeSupabase({ token: () => answer }).fetch);
+      const response = NextResponse.json(null);
+      const request = visit(`${COOKIE_NAME}=${value}`);
+      await createRouteClient(request, response).auth.getSession();
+      const jar = MutableRequestCookiesAdapter.wrap(request.cookies);
+      jar.set("other", "1");
+      const merged = new Headers(response.headers);
+      appendMutableCookies(merged, jar);
+      const lines = merged.getSetCookie().filter((line) => nameOf(line) === COOKIE_NAME);
+      const [removals, written] = [lines.filter((line) => /^[^=]+=;/.test(line)), lines.filter((line) => !/^[^=]+=;/.test(line))];
+      for (const line of removals) assert.match(line, /Expires=Thu, 01 Jan 1970/);
+      for (const line of written) assert.doesNotMatch(line, /1970/);
+      assert.equal(written.length, over ? 0 : 1);
+      if (over) assertBoth(lines, [COOKIE_NAME]);
+    }
   });
 
   it("reads the last when the browser sends the two, as `proxy.ts` and `cookies()` do", async (t) => {
