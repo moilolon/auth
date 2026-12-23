@@ -161,7 +161,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       planted one** only chooses among the sessions the browser has: whoever can plant it can plant one.
     - **When the last one is no session,** or Supabase did not sign its token (`isForged`: a `kid` the
       project no longer publishes proves nothing, so the token is renewed or, if still good, asked
-      about), another one that is good. If its chunks are of two people, the host goes on with its own,
+      about), another one that is good: under a forged one, what the browser would show without it, so
+      that every visit reads the same. If its chunks are of two people, the host goes on with its own,
       which it knows by the other one having the mark, and writes it for itself alone (`isApart`), or
       with the one of the domain.
     - **When a sign-out left its id** (`…-signed-out`, below), Supabase is asked. If it is over, the next
