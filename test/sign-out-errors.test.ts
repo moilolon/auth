@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { createSessionClient } from "../src/client.ts";
-import { createRouteClient } from "../src/next.ts";
+import { createRouteClient, updateSession } from "../src/next.ts";
 import {
   COOKIE_NAME,
   decodeCookie,
   fakeSupabase,
+  forwarded,
   json,
   makeKey,
   memoryStore,
@@ -81,6 +82,23 @@ describe("a sign-out whose renewal is refused", () => {
     assert.equal((await client.auth.signOut()).error, null);
     await client.auth.refreshSession({ refresh_token: "refresh-token-b" });
     assert.equal((await client.auth.signOut()).error?.status, 429);
+  });
+
+  it("says nothing when proxy.ts was refused the renewal: there is no session left to find", async (t) => {
+    // The README says so. supabase-js takes any refusal for the end of the session.
+    const supabase = await sessionsAtSupabase();
+    const session = await supabase.issue("a", "expired");
+    const url = "https://moilolon.com/logout";
+    for (const status of [401, 403, 404]) {
+      supabase.start([session]);
+      t.mock.method(globalThis, "fetch", async () => json(status, { message: "Refused" }));
+      const cookie = session.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+      const request = forwarded(url, await updateSession(new NextRequest(url, { headers: { cookie } })));
+      const fetch = t.mock.method(globalThis, "fetch", supabase.fetch);
+      assert.equal((await createRouteClient(request, NextResponse.json(null)).auth.signOut()).error, null);
+      assert.equal(fetch.mock.callCount(), 0);
+      assert.deepEqual([...supabase.valid.keys()], ["a"]);
+    }
   });
 
   it("says nothing when it is the sign-out that is refused: supabase-js takes it for done", async (t) => {

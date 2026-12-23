@@ -112,6 +112,15 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   not the `exp` of its token, as in a mix of chunks: supabase-js goes by the first. The client that
   revokes another session has `onlyItsSession`: it looks for no others, or a forged claim could make
   it ask for its own again and again.
+- **A planted cookie may hold anything.** supabase-js throws on some JSON that is no session it wrote
+  (a `user` that is not an object, an `expires_at` that is not a number…), also when the client is
+  made, where no `catch` reaches it: `readableCookies` (`stored-session.ts`) gives it only the two
+  tokens and the expiry of the token, or an empty object. Read the cookies through it, never with
+  `store.getAll()`. What a sign-out throws all the same is one more error (`settled`), so it waits
+  for the others. The search for chunks has a bound for each list (`MAX_TRIED`), and only a chunk of
+  `MAX_CHUNK_SIZE` is followed by another, as @supabase/ssr writes them: that is what keeps many
+  short ones from using it up. `createSessionClient` writes each removal once (`removed`,
+  `signingOut`), because Next.js writes every line again for each cookie and hundreds took seconds.
 - **The error of a sign-out.** A failed call is an error unless Supabase says the session is over,
   by `error.code` (`OVER`; never by the status, which a hook, a ban or a gateway share), or another
   call ended it. What a call ended comes from the token Supabase accepted (`RefreshState.ended`):
@@ -131,10 +140,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   in every kind of route, with the scope `local` so that each needs a call of its own;
   `sign-out-scopes` signs out of everywhere (`global`) from sessions of two people;
   `sign-out-failures` fails each call; `sign-out-chunks` cuts the chunks in each place that matters;
-  and `sign-out-forged` adds forged sessions, up to twelve. They share `sign-out-harness.ts`, which
-  runs the route with Next.js's own `cookies()`, and the fake of `helpers.ts`
-  (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims and codes of
-  the real one, in its order. `sign-out-errors` has what `signOut()` returns for each answer,
+  `sign-out-forged` adds forged sessions, up to twelve; and `sign-out-malformed` adds cookies that
+  are no session, and junk chunks. They share `sign-out-harness.ts`, which runs the route with
+  Next.js's own `cookies()`, and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the
+  scope and answers with the fields, claims and codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each answer,
   `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a real
   Next.js sends and how long it takes with Supabase hung.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header

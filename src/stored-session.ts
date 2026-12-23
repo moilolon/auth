@@ -1,6 +1,6 @@
 // The sessions a list of cookies holds. The browser may send two cookies of one name (of the host
 // alone and of the domain), whole or in chunks, and nothing in the header says which is which.
-import { stringFromBase64URL } from "@supabase/ssr";
+import { MAX_CHUNK_SIZE, stringFromBase64URL } from "@supabase/ssr";
 import { sessionCookieName } from "./cookies.ts";
 
 export interface Cookie {
@@ -31,32 +31,39 @@ export interface StoredSession extends TokenClaims {
   expiresAt?: number;
 }
 
-// Bounds for a header made to be expensive. Two whole sessions of four chunks take 30 attempts.
-const MAX_ATTEMPTS = 128;
+// How many characters of one list are tried, for a header made to be expensive: some 50 ms. One of
+// 16 KB, the most Node.js takes, does not reach it.
+const MAX_TRIED = 4_000_000;
 
 // The characters of a token. A mix of chunks may have others where they join, which cannot even be
 // sent in a header: Supabase never gave a token with them.
 const TOKEN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 
+const numberOf = (value: unknown) => (typeof value === "number" ? value : undefined);
+
 export function claimsOf(accessToken: string): TokenClaims {
   try {
     const { exp, session_id: id, sub: user } = JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? ""));
-    return { exp, id, user };
+    return { exp: numberOf(exp), id, user };
+  } catch {
+    return {};
+  }
+}
+
+// What the JSON of a cookie has, of whatever type, or nothing when it is no JSON.
+function parse(value: string): Record<string, unknown> {
+  try {
+    return JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value) ?? {};
   } catch {
     return {};
   }
 }
 
 function decode(value: string): StoredSession | undefined {
-  try {
-    const session = JSON.parse(value.startsWith("base64-") ? stringFromBase64URL(value.slice(7)) : value);
-    const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = session;
-    if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
-    if (!TOKEN.test(accessToken)) return undefined;
-    return { accessToken, refreshToken, expiresAt, ...claimsOf(accessToken) };
-  } catch {
-    return undefined;
-  }
+  const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = parse(value);
+  if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
+  if (!TOKEN.test(accessToken)) return undefined;
+  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken) };
 }
 
 /**
@@ -74,21 +81,43 @@ export const isSame = (a: StoredSession, b: StoredSession): boolean =>
  * The session @supabase/ssr reads from the cookies: the whole cookie if there is one, or the
  * chunks; of a repeated name, the first.
  */
-export function readStoredSession(cookies: Cookie[], supabaseUrl: string): StoredSession | undefined {
-  const name = sessionCookieName(supabaseUrl);
+export const readStoredSession = (cookies: Cookie[], supabaseUrl: string): StoredSession | undefined =>
+  decode(storedValue(cookies, sessionCookieName(supabaseUrl)));
+
+function storedValue(cookies: Cookie[], name: string): string {
   const valueOf = (wanted: string) => cookies.find((cookie) => cookie.name === wanted)?.value;
   const whole = valueOf(name);
-  if (whole) return decode(whole);
+  if (whole) return whole;
   let value = "";
   for (let i = 0, chunk = valueOf(`${name}.0`); chunk; chunk = valueOf(`${name}.${++i}`)) value += chunk;
-  return decode(value);
+  return value;
+}
+
+/**
+ * The cookies as supabase-js can read them. It throws on some that are JSON but no session it wrote
+ * (a `user` that is not an object, an `expires_at` that is not a number, an empty refresh token), in
+ * every call and also where nobody can catch it: @supabase/ssr makes each client read the session as
+ * soon as it exists. Any host of the domain can plant one, or a last chunk that makes one of the
+ * real session. So of such a cookie only the two tokens are passed on, with the expiry the token
+ * says; and without them, an empty object, which supabase-js takes for no session and removes.
+ */
+export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[] {
+  const name = sessionCookieName(supabaseUrl);
+  const value = storedValue(cookies, name);
+  if (value === "") return cookies;
+  const { access_token, refresh_token, expires_at, user } = parse(value);
+  const isText = typeof access_token === "string" && typeof refresh_token === "string" && refresh_token !== "";
+  if (isText && typeof expires_at === "number" && (!user || typeof user === "object")) return cookies;
+  const session = isText ? decode(value) : undefined;
+  return [...cookies.filter((cookie) => cookie.name !== name), { name, value: session ? cookieValueOf(session) : "{}" }];
 }
 
 /**
  * Every session the lists hold, each pair of tokens once: a whole cookie, chunks, and a name that
  * comes more than once in a list read each time. The order of the header does not say which chunks
  * go together (a cookie written again keeps its place), so each chunk of one name is tried with
- * each of the next, and what reads as a session is one. A mix of two sessions may read as one:
+ * each of the next, and what reads as a session is one. Every chunk but the last is as long as
+ * @supabase/ssr makes them, so nothing follows a shorter one: many short ones cannot multiply. A mix of two sessions may read as one:
  * Supabase refuses its token, and the two are in the result as well. Chunks of different lists are
  * never put together: each list is what one place held at one time.
  */
@@ -99,24 +128,28 @@ export function storedSessions(lists: Cookie[][], supabaseUrl: string): StoredSe
     const session = decode(value);
     if (session && !found.some((one) => isSame(one, session))) found.push(session);
   };
-  let attempts = 0;
   for (const cookies of lists) {
+    let tried = 0;
     const values = (wanted: string) =>
       [...new Set(cookies.filter((cookie) => cookie.name === wanted && cookie.value).map(({ value }) => value))];
     for (const value of values(name)) add(value);
     let starts = [""];
     for (let i = 0; starts.length > 0; i++) {
       const chunks = values(`${name}.${i}`);
-      const joined: string[] = [];
-      for (const start of starts) {
-        for (const chunk of chunks) {
-          if (++attempts > MAX_ATTEMPTS) return found;
-          add(start + chunk);
-          joined.push(start + chunk);
-        }
+      const unfinished: string[] = [];
+      for (const [start, chunk] of pairs(starts, chunks)) {
+        const value = start + chunk;
+        tried += value.length;
+        if (tried > MAX_TRIED) break; // Of this list: the session may be in the next one.
+        add(value);
+        if (chunk.length === MAX_CHUNK_SIZE) unfinished.push(value);
       }
-      starts = joined;
+      starts = unfinished;
     }
   }
   return found;
+}
+
+function* pairs(starts: string[], chunks: string[]): Generator<[start: string, chunk: string]> {
+  for (const start of starts) for (const chunk of chunks) yield [start, chunk];
 }

@@ -6,6 +6,7 @@ import {
   claimsOf,
   cookieValueOf,
   isSame,
+  readableCookies,
   readStoredSession,
   storedSessions,
   type Cookie,
@@ -234,8 +235,8 @@ export function guardFetch(
 
 // Whether the token of the session cookie is still good, by the `expires_at` supabase-js goes by.
 // It only decides whether to renew: who is visiting is always read from the verified token.
-function hasUnexpiredToken(config: AuthConfig, store: CookieStore): boolean {
-  const { expiresAt = 0 } = readStoredSession(store.getAll(), config.supabaseUrl) ?? {};
+function hasUnexpiredToken(config: AuthConfig, cookies: Cookie[]): boolean {
+  const { expiresAt = 0 } = readStoredSession(cookies, config.supabaseUrl) ?? {};
   return expiresAt * 1000 > Date.now();
 }
 
@@ -269,13 +270,25 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const { skipRenewal = false, keysWithRenewal, onlyItsSession = false } = deps;
   const ofThisProject = (name: string) =>
     isSessionCookie(name, config.supabaseUrl) || isVerifierCookie(name, config.supabaseUrl);
+  // The names of the cookies this client removed, and has not written again.
+  const removed = new Set<string>();
+  // Its removals are then the ones the sign-out writes at the end.
+  let signingOut = false;
+  const getAll = () => readableCookies(store.getAll(), config.supabaseUrl);
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
-      getAll: () => store.getAll(),
+      getAll,
       setAll: (cookies, headers) => {
-        const toWrite = state.transientFailure ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
+        const allowed = state.transientFailure || signingOut ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
+        // supabase-js removes a session that is over more than once, with every chunk each time, and
+        // Next.js writes all the lines again for each one: with hundreds it takes seconds.
+        const toWrite = allowed.filter((cookie) => !isRemoval(cookie) || !removed.has(cookie.name));
         if (toWrite.length === 0) return;
+        for (const cookie of toWrite) {
+          if (isRemoval(cookie)) removed.add(cookie.name);
+          else removed.delete(cookie.name);
+        }
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
         const list = (toWrite as CookieToSet[]).map((cookie) => {
@@ -289,7 +302,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     },
     global: {
       fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs, {
-        skipRenewal: async () => (skipRenewal === "unexpired" ? hasUnexpiredToken(config, store) : skipRenewal),
+        skipRenewal: async () => (skipRenewal === "unexpired" ? hasUnexpiredToken(config, getAll()) : skipRenewal),
         keysWithRenewal,
       }),
     },
@@ -310,8 +323,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // `others` signs out the other sessions and keeps this one: its cookie stays.
     if (onlyItsSession || args[0]?.scope === "others") return signOut(...args);
     state.asked = state.ended = undefined; // Of an earlier sign-out of this client.
-    const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
-    const read = readStoredSession(store.getAll(), config.supabaseUrl);
+    signingOut = true;
+    const seen = async () => [getAll(), ...((await store.seen?.()) ?? [])];
+    const read = readStoredSession(getAll(), config.supabaseUrl);
     // supabase-js goes by the `expires_at` of the cookie. If it is not the `exp` of the token, it
     // may not renew when it has to, or see no session: then this one is also asked for apart.
     const others = storedSessions(await seen(), config.supabaseUrl)
@@ -319,7 +333,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       .slice(0, MAX_OTHER_SESSIONS);
     const revoking = Promise.all(others.map((session) => revoke(session, args)));
     try {
-      const { error } = await signOut(...args);
+      const { error } = await settled(signOut(...args));
       const results = [{ session: read, error, state }, ...(await revoking)];
       // A call that failed matters while its session may be valid: not when Supabase says it is
       // over, nor when another call ended it, as with what a renewed session was before. A token
@@ -332,6 +346,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         asked && error && !OVER.includes(error.code ?? "") && !over(asked));
       return { error: failed?.error ?? null };
     } finally {
+      signingOut = false;
       const names = [...new Set((await seen()).flat().map(({ name }) => name))].filter(ofThisProject);
       const removals: CookieToSet[] = [
         ...hostOnlyRemovals(names, config),
@@ -340,18 +355,17 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
     }
   };
-  // Never rejects: what it could not do is in the error.
+  // What supabase-js throws is one more error: a sign-out that ended there would not wait for the
+  // others, and a site would lose the removals with the answer.
+  function settled(signingOut: ReturnType<SignOut>): ReturnType<SignOut> {
+    return signingOut.catch((error) => ({ error }));
+  }
   async function revoke(session: StoredSession, args: Parameters<SignOut>) {
     const cookie = { name: sessionCookieName(config.supabaseUrl), value: cookieValueOf(session) };
     // The proxy's renewal that hung was not this session's, so an expired one is renewed.
     const own = { ...deps, skipRenewal: skipRenewal && ("unexpired" as const), onlyItsSession: true };
     const other = createSessionClient(config, { getAll: () => [cookie], setAll: () => {} }, own);
-    let error: Awaited<ReturnType<SignOut>>["error"];
-    try {
-      ({ error } = await other.client.auth.signOut(...args));
-    } catch (thrown) {
-      error = thrown as NonNullable<typeof error>;
-    }
+    const { error } = await settled(other.client.auth.signOut(...args));
     return { session, error, state: other.state };
   }
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the

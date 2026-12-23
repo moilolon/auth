@@ -245,14 +245,34 @@ describe("a sign-out", () => {
     assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/logout", "/auth/v1/logout"]);
   });
 
-  it("removes the cookies even when supabase-js throws, for each of the sessions", async (t) => {
+  it("waits for the other sessions, removes the cookies and says so when supabase-js throws", async (t) => {
+    const supabase = await supabaseWithSessions(t);
+    const jar = browserJar(HOST);
+    jar.receive([...lines(await supabase.session("a", "live")), ...lines(await supabase.session("b", "live"), DOMAIN)]);
+    t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      return supabase.fetch(...args);
+    });
+    const response = NextResponse.json(null);
+    const client = createRouteClient(visit(jar.header()), response);
+    // Only the client of the site throws: those of the other sessions are made in the sign-out.
+    client.auth.admin.signOut = () => {
+      throw new TypeError("thrown by supabase-js");
+    };
+    const { error } = await client.auth.signOut({ scope: "local" });
+    assert.match(error?.message ?? "", /thrown by supabase-js/);
+    assert.deepEqual(supabase.revoked, ["a"]);
+    jar.receive(response.headers.getSetCookie());
+    assert.deepEqual(jar.names(), []);
+  });
+
+  it("returns what supabase-js throws for every session, as for a scope it does not know", async (t) => {
     const supabase = await supabaseWithSessions(t);
     const jar = browserJar(HOST);
     jar.receive([...lines(await supabase.session("a", "live")), ...lines(await supabase.session("b", "live"), DOMAIN)]);
     const response = NextResponse.json(null);
-    // supabase-js throws for a scope it does not know, which TypeScript does not let through.
-    const signOut = createRouteClient(visit(jar.header()), response).auth.signOut({ scope: "everywhere" as "local" });
-    await assert.rejects(signOut, /scope/);
+    const { error } = await createRouteClient(visit(jar.header()), response).auth.signOut({ scope: "everywhere" as "local" });
+    assert.match(error?.message ?? "", /scope/);
     jar.receive(response.headers.getSetCookie());
     assert.deepEqual(jar.names(), []);
   });
@@ -266,12 +286,13 @@ describe("a sign-out", () => {
       const revoked: string[] = [];
       const chunksOf = (id: string, letter: string) => {
         const token = `x.${payload(id)}.${"s".repeat(40)}${letter}n${"s".repeat(40)}`;
-        // The JSON is padded so that the letter is the first of a group of three.
+        // The JSON is padded so that the letter is the first of a group of three, where the first
+        // chunk ends: at its character 3,180, of which seven are `base64-`.
+        const cut = 3180 - 7;
         const json = `{"access_token":"${token}","refresh_token":"${id}","expires_at":${exp},"user":{"id":"u"}}`;
         const at = json.indexOf(`${letter}n`);
-        const padded = " ".repeat((3 - (at % 3)) % 3) + json;
+        const padded = " ".repeat(((cut - 1) / 4) * 3 - at) + json;
         const value = Buffer.from(padded).toString("base64url");
-        const cut = (padded.indexOf(`${letter}n`) / 3) * 4 + 1;
         return { token, head: `base64-${value.slice(0, cut)}`, tail: value.slice(cut) };
       };
       const [a, b] = [chunksOf("a", "_"), chunksOf("b", "P")];
@@ -308,12 +329,16 @@ describe("a sign-out", () => {
     }
   });
 
-  it("tries a bounded number of chunks, whatever the header", (t) => {
-    // Eight values of each of five chunks: 37,448 ways to put them together, and none is a session.
-    const cookies = Array.from({ length: 40 }, (_, i) => ({ name: `${COOKIE_NAME}.${i % 5}`, value: `x${i}` }));
+  it("tries a bounded part of each list, whatever the header, and goes on to the next one", async (t) => {
+    // Eight whole chunks of each of five names: 37,448 ways to put them together, none a session.
+    const junk = Array.from({ length: 40 }, (_, i) => ({ name: `${COOKIE_NAME}.${i % 5}`, value: `${i}`.padStart(3180, "x") }));
+    const real = cookiesOf(await signToken(await makeKey(), { session_id: "a" }), { user: { text: "a".repeat(5000) } });
+    assert.equal(real.length, 3);
     const parse = t.mock.method(JSON, "parse");
-    assert.deepEqual(storedSessions([cookies], SUPABASE_URL), []);
-    assert.equal(parse.mock.callCount(), 128);
+    assert.deepEqual(storedSessions([junk], SUPABASE_URL), []);
+    const calls = parse.mock.callCount();
+    assert.ok(calls > 200 && calls <= 4_000_000 / 3180, `${calls} attempts`);
+    assert.deepEqual(storedSessions([junk, junk, real], SUPABASE_URL).map(({ id }) => id), ["a"]);
   });
 
   // A forged token may have anything as its claims: what does not read back as it was written may
@@ -352,9 +377,10 @@ describe("a sign-out", () => {
   });
 
   it("counts a chunk that comes many times once", async () => {
-    const { value } = sessionCookie(await signToken(await makeKey()));
-    const [start, end] = [{ name: `${COOKIE_NAME}.0`, value: value.slice(0, 400) }, { name: `${COOKIE_NAME}.1`, value: value.slice(400) }];
-    assert.equal(storedSessions([[...Array.from({ length: 200 }, () => start), end]], SUPABASE_URL).length, 1);
+    // All of them: 2,000 of the first are more characters than are tried.
+    const [start, end, ...rest] = cookiesOf(await signToken(await makeKey()), { user: { text: "a".repeat(3000) } });
+    assert.ok(start && end && rest.length === 0);
+    assert.equal(storedSessions([[...Array.from({ length: 2000 }, () => start), end]], SUPABASE_URL).length, 1);
   });
 
   it("asks Supabase a bounded number of times, whatever the header", async (t) => {

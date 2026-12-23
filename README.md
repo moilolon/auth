@@ -92,10 +92,15 @@ to leave a session out: a forged one cannot pass for the renewal of the real one
 `signOut()` returns an error when a call failed and its session may still be valid at Supabase. It
 returns none when Supabase says, by the code of its answer, that the session was already over, or
 when another of the calls ended it (one is enough for all the sessions of a person, unless the scope
-is `local`). In three cases the answer is not the whole truth:
+is `local`). It does not throw for what the cookies hold: what `supabase-js` throws is returned as
+the error, once every other session has its answer. In four cases the answer is not the whole truth:
 
 - **Supabase refuses the sign-out itself** (a 401, 403 or 404, for example because the publishable
   key is wrong). `supabase-js` takes that for done: there is no error, and nothing was revoked.
+- **Supabase refuses the renewal in `proxy.ts`, for a reason other than the session** (a 401, a 404,
+  or the 403 of a hook of the project). `supabase-js` then drops the session before the sign-out
+  runs. If the browser sent no other, the sign-out finds none and makes no call: there is no error,
+  the cookies are removed, and the session is still valid at Supabase.
 - **The browser sends more than nine sessions.** Only the one the client reads and eight more are
   revoked, and there is no error for the rest. A browser has two or three; ten real ones take more
   than 26 KB of cookies, so it takes somebody planting cookies on the domain, whose forged ones can

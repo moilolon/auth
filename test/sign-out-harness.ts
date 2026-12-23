@@ -1,5 +1,5 @@
-// The sign-outs of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`, `sign-out-chunks` and
-// `sign-out-forged`: each one from a cookie jar with browser rules, through Next.js's own
+// The sign-outs of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`, `sign-out-chunks`,
+// `sign-out-forged` and `sign-out-malformed`: each one from a cookie jar with browser rules, through Next.js's own
 // `cookies()`. They are several files so that they run at the same time.
 import assert from "node:assert/strict";
 import { after, before, mock, type TestContext } from "node:test";

@@ -7,8 +7,22 @@ import {
   MutableRequestCookiesAdapter,
 } from "next/dist/server/web/spec-extension/adapters/request-cookies.js";
 import { NextRequest, NextResponse } from "next/server.js";
+import { createSessionClient } from "../src/client.ts";
 import { clearVerifiers, createRouteClient, updateSession } from "../src/next.ts";
-import { browserJar, COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, nameOf, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
+import {
+  browserJar,
+  COOKIE_NAME,
+  decodeCookie,
+  fakeSupabase,
+  json,
+  makeKey,
+  memoryStore,
+  nameOf,
+  sessionCookie,
+  signToken,
+  SUPABASE_URL,
+  testConfig,
+} from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -94,6 +108,40 @@ function browser(host: string, lines: string[]) {
   jar.receive(lines);
   return jar.names();
 }
+
+// Next.js writes every line again for each cookie, so with hundreds of chunks (planted, they need
+// not be of a session) repeating the removals takes seconds.
+describe("the removals of a session with many chunks", () => {
+  const chunks = [{ name: COOKIE_NAME, value: "x" }, ...Array.from({ length: 50 }, (_, i) => ({ name: `${COOKIE_NAME}.${i}`, value: "a" }))];
+  for (const call of ["getSession", "signOut"] as const) {
+    it(`are written once by ${call}`, async () => {
+      const config = testConfig({ AUTH_COOKIE_DOMAIN: ".moilolon.com" });
+      const { store, writes } = memoryStore(chunks);
+      const { client } = createSessionClient(config, store, { fetch: fakeSupabase().fetch });
+      await client.auth[call]();
+      await new Promise((resolve) => setTimeout(resolve, 20)); // What the client reads by itself.
+      const lines = writes.map(({ name, options }) => `${name};${options.domain ?? ""}`);
+      assert.deepEqual(lines.toSorted(), chunks.flatMap(({ name }) => [`${name} ;`, `${name};.moilolon.com`]).toSorted());
+    });
+  }
+
+  for (const first of ["getSession", "signOut"] as const) {
+    it(`of ${first} are written again for a session written in between`, async () => {
+      // Already expired, or supabase-js would keep it when its renewal is refused.
+      const exp = Math.floor(Date.now() / 1000) - 60;
+      const tokens = decodeCookie(sessionCookie(await signToken(await makeKey(), { exp })).value);
+      const { store, writes } = memoryStore([{ name: COOKIE_NAME, value: "x" }]);
+      let good = true;
+      const token = () => (good ? json(200, tokens) : json(400, { code: "refresh_token_not_found" }));
+      const { client } = createSessionClient(testConfig(), store, { fetch: fakeSupabase({ token }).fetch });
+      await client.auth[first]();
+      await client.auth.refreshSession({ refresh_token: "r" });
+      good = false;
+      await client.auth.refreshSession({ refresh_token: "s" });
+      assert.deepEqual(writes.filter(({ name }) => name === COOKIE_NAME).map(({ value }) => value !== ""), [false, true, false]);
+    });
+  }
+});
 
 describe("two clients on one response", () => {
   // As in a real token: the renewed session has the id of the one the request brought.
