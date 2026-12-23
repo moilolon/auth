@@ -3,9 +3,12 @@
 // of its own, from before the domain was set, which the others do not see.
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
-import { check, DOMAIN, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
-import { browserWith, DASHBOARD, HOME, signOutOfBoth, versions, visit as visitHost } from "./sign-out-hosts-harness.ts";
-import { browserJar, COOKIE_NAME, forge, json, SOMEONE, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { check, DOMAIN, inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
+import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost } from "./sign-out-hosts-harness.ts";
+import { NextRequest } from "next/server.js";
+import { createRouteClient } from "../src/next.ts";
+import { readStoredSession } from "../src/stored-session.ts";
+import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -84,7 +87,7 @@ describe("two people, each in the cookie of its own host", () => {
   // Whoever can write it can write a session, which does more.
   it("an id planted on the host chooses only among the sessions the browser has", async () => {
     const live = await supabase.issue("a", "live");
-    for (const planted of ["nobody", Q, "%", "x".repeat(3000)]) {
+    for (const planted of ["nobody", "b.99999999999", Q, "%", "x".repeat(3000)]) {
       supabase.start([live], "families");
       globalThis.fetch = supabase.fetch;
       const jar = browserJar(HOME);
@@ -93,6 +96,143 @@ describe("two people, each in the cookie of its own host", () => {
       assert.equal(answer.who, SOMEONE, planted.slice(0, 9));
     }
   });
+});
+
+// A host that goes on with its own session leaves the id of it, which the other hosts cannot remove.
+describe("the id a host leaves of its own session, once somebody signs out and others sign in", () => {
+  const OWN = `${COOKIE_NAME}-person`;
+  const who = async (jar: ReturnType<typeof browserJar>, host: string) => {
+    const answer = await visitHost(jar, host)();
+    answer.receive();
+    return answer.who;
+  };
+  /** The dashboard with a session of P in a cookie of its own, the domain with one of Q, and the id left. */
+  async function browser() {
+    const [ofP, ofQ] = [await versions(0, SOMEONE), await versions(0, Q)];
+    const jar = browserWith({ what: "", places: [["", "b"], [DASHBOARD, "a"]], chunks: false }, { a: ofP.a!, b: ofQ.b! });
+    await visits(jar, [DASHBOARD, HOME], 4);
+    mock.timers.tick(4 * HOUR); // `visits` puts the clock back.
+    assert.ok(jar.names().includes(`${OWN} ${DASHBOARD}`), String(jar.names()));
+    return jar;
+  }
+
+  for (const scope of ["global", "local"] as const) {
+    for (const isSeen of [true, false]) {
+      it(`is of no use after a sign-out in the other host (${scope}${isSeen ? "" : ", with no visit since"})`, async () => {
+        const jar = await browser();
+        await signOutOf(jar, HOME, scope);
+        if (isSeen) assert.deepEqual([await who(jar, DASHBOARD), await who(jar, HOME)], [undefined, undefined]);
+        await signIn(jar, HOME, await supabase.issue("c", "live"));
+        if (isSeen) assert.deepEqual([await who(jar, DASHBOARD), await who(jar, HOME)], [SOMEONE, SOMEONE]);
+        await signIn(jar, HOME, await supabase.issue("d", "live", { user: Q }));
+        const { [HOME]: home, [DASHBOARD]: dashboard } = await visits(jar, [DASHBOARD, HOME], 6);
+        assert.deepEqual([home, dashboard], [[Q, Q, Q], [Q, Q, Q]]);
+        assert.equal(await signOutOfBoth(jar), "");
+      });
+    }
+  }
+
+  // Without it the dashboard would go on with P, and write P over Q at its next renewal.
+  it("is of no use once somebody signs in at the other host, though its session is still there", async () => {
+    for (const [first, last] of [[SOMEONE, Q], [Q, SOMEONE], [Q, Q]] as const) {
+      const jar = await browser();
+      await signIn(jar, HOME, await supabase.issue("c", "live", { user: first }));
+      assert.deepEqual([await who(jar, DASHBOARD), await who(jar, HOME)], [first, first]);
+      await signIn(jar, HOME, await supabase.issue("d", "live", { user: last }));
+      assert.deepEqual(await visits(jar, [DASHBOARD, HOME], 6), { [DASHBOARD]: [last, last, last], [HOME]: [last, last, last] });
+      assert.equal(await signOutOfBoth(jar), "");
+    }
+  });
+
+  // Whatever it says, a sign-in is of who signs in, as when the one planted is a session cookie.
+  for (const place of [DOMAIN, ""]) {
+    for (const planted of ["the id of the session before", "the person", "the id of a planted session"]) {
+      it(`does not come before a sign-in when somebody plants it ${place ? "for the domain" : "in the host"}: ${planted}`, async () => {
+        const [a, x] = [await supabase.issue("a", "live"), await supabase.issue("x", "live", { user: "x" })];
+        supabase.start([a, x], "families");
+        globalThis.fetch = supabase.fetch;
+        const jar = browserJar(HOME);
+        const { refresh_token } = JSON.parse(Buffer.from(x.cookies[0]!.value.slice(7), "base64url").toString());
+        const value = { "the person": SOMEONE, "the id of a planted session": "x.99999999999" }[planted] ?? "a.99999999999";
+        jar.receive([...linesOf(a.cookies, DOMAIN), `${OWN}=${value}; Path=/${place}`, `${COOKIE_NAME}-kept-${"9".repeat(16)}=${x.token}.${refresh_token}; Path=/${DOMAIN}`]);
+        await signIn(jar, HOME, await supabase.issue("d", "live", { user: Q }));
+        assert.ok(!String(jar.names()).includes(OWN), String(jar.names()));
+        assert.deepEqual((await visits(jar, [HOME, DASHBOARD], 6)), { [HOME]: [Q, Q, Q], [DASHBOARD]: [Q, Q, Q] });
+      });
+    }
+  }
+
+  it("goes with the next renewal when somebody planted it for the domain", async () => {
+    const [a, b] = [await supabase.issue("a", "expired"), await supabase.issue("b", "live", { user: Q })];
+    for (const value of ["a", "a.99999999999", "b.99999999999", "nobody"]) {
+      supabase.start([a, b], "families");
+      globalThis.fetch = supabase.fetch;
+      const jar = browserJar(HOME);
+      jar.receive([...linesOf(a.cookies, DOMAIN), `${OWN}=${value}; Path=/${DOMAIN}`]);
+      assert.equal(await who(jar, HOME), SOMEONE);
+      assert.ok(!jar.names().includes(`${OWN} .${HOME}`), `${value}: ${jar.names()}`);
+    }
+  });
+
+  it("is of no use in a site without the domain, which nobody removes it from", async () => {
+    const [a, b] = [await supabase.issue("a", "live"), await supabase.issue("b", "live", { user: Q })];
+    const { refresh_token } = JSON.parse(Buffer.from(b.cookies[0]!.value.slice(7), "base64url").toString());
+    supabase.start([a, b], "families");
+    globalThis.fetch = supabase.fetch;
+    const domain = process.env.AUTH_COOKIE_DOMAIN;
+    delete process.env.AUTH_COOKIE_DOMAIN;
+    try {
+      const jar = browserJar(HOME);
+      jar.receive([...linesOf(a.cookies, ""), `${COOKIE_NAME}-kept-${"9".repeat(16)}=${b.token}.${refresh_token}; Path=/${DOMAIN}`, `${OWN}=b.99999999999; Path=/${DOMAIN}`]);
+      assert.equal(await who(jar, HOME), SOMEONE);
+    } finally {
+      process.env.AUTH_COOKIE_DOMAIN = domain;
+    }
+  });
+});
+
+// supabase-js reads the session of the cookies as soon as there is a client, and renews it if it has expired:
+// in a route with no `proxy.ts`, while somebody signs in.
+describe("a sign-in over a session that is being renewed", () => {
+  const cases = { "one cookie": {}, "in chunks": { size: 3000 } };
+  for (const [what, size] of Object.entries(cases)) {
+    for (const answers of ["first", "last"]) {
+      for (const isOver of [false, true]) {
+        it(`${what}: is of who signs in when the renewal ${isOver ? "says that it is over" : "gives another token"} and answers ${answers}`, async () => {
+          const [a, b, d] = [await supabase.issue("a", "expired", size), await supabase.issue("b", "live", { ...size, user: Q }), await supabase.issue("d", "live", { ...size, user: Q })];
+          supabase.start(isOver ? [b] : [a, b], "families");
+          const jar = browserJar(HOME);
+          jar.receive([...linesOf(b.cookies, ""), ...linesOf(a.cookies, DOMAIN)]);
+          const session = JSON.parse(Buffer.from(d.cookies.map(({ value }) => value).join("").slice(7), "base64url").toString());
+          let [release, isSignedIn] = [() => {}, false];
+          const signedIn = new Promise<void>((resolve) => void (release = resolve));
+          globalThis.fetch = async (input, init) => {
+            if (String(input).includes("grant_type=password")) {
+              if (answers === "last") for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+              isSignedIn = true;
+              return json(200, session);
+            }
+            if (answers === "last" || isSignedIn || !String(input).includes("grant_type=refresh_token")) return supabase.fetch(input, init);
+            await signedIn;
+            return supabase.fetch(input, init);
+          };
+          const request = new NextRequest(`https://${HOME}/callback`, { headers: { cookie: jar.header() } });
+          jar.receive(await inRoute(request, async (response) => {
+            const signing = createRouteClient(request, response).auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+            for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+            release();
+            assert.equal((await signing).error, null);
+            for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+          }));
+          supabase.add(d);
+          globalThis.fetch = supabase.fetch;
+          assert.deepEqual((await visits(jar, [HOME], 3))[HOME], [Q, Q, Q]);
+          const last = readStoredSession(jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value })), SUPABASE_URL);
+          assert.equal(last?.id, "d");
+        });
+      }
+    }
+  }
 });
 
 describe("a session that is over and another one with a token that is still good", () => {

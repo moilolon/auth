@@ -37,15 +37,17 @@ export const hasKeys = (supabaseUrl: string): boolean => (known.get(supabaseUrl)
 /**
  * Says of a token whether the project signed it, expired or not. `undefined` when it cannot tell: the
  * keys had no answer, the project signs with a secret, which only Supabase has, or its key is not one
- * of the project now, as when it was revoked: Supabase may still renew that session.
+ * of the project now, as when it was revoked: Supabase may still renew that session. `load` asks for the
+ * keys, once.
  */
 export function signatureChecker(
   supabaseUrl: string,
   verify: SupabaseClient["auth"]["getClaims"],
   ask: () => Promise<Response>,
-): (token: string) => Promise<boolean | undefined> {
+): { isSigned: (token: string) => Promise<boolean | undefined>; load: () => Promise<Key[]> } {
   const checked = new Map<string, Promise<boolean | undefined>>();
   let asked: Promise<Key[]> | undefined;
+  const load = () => (asked ??= ask().then((response) => rememberKeys(supabaseUrl, response), () => []));
   async function check(token: string): Promise<boolean | undefined> {
     const { alg, kid } = headerOf(token);
     if (typeof alg !== "string" || typeof kid !== "string" || alg.startsWith("HS")) return alg ? undefined : false;
@@ -53,8 +55,7 @@ export function signatureChecker(
     const has = (list: Key[]) => list.some((key) => key.kid === kid);
     let list = keys;
     if (!has(keys) || at + TTL_MS < Date.now()) {
-      asked ??= ask().then((response) => rememberKeys(supabaseUrl, response), () => []);
-      list = await asked;
+      list = await load();
       if (!has(list)) return undefined;
     }
     try {
@@ -64,9 +65,10 @@ export function signatureChecker(
       return false;
     }
   }
-  return (token) => {
+  const isSigned = (token: string) => {
     const answer = checked.get(token) ?? check(token);
     checked.set(token, answer);
     return answer;
   };
+  return { isSigned, load };
 }

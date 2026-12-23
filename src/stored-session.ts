@@ -44,6 +44,8 @@ export interface StoredSession extends TokenClaims {
   isSpliced?: boolean;
   /** This package renewed it and wrote it for the whole domain, so every host has it. */
   isOfDomain?: boolean;
+  /** When somebody signed in and got it, in seconds, if this package wrote it for the whole domain then. */
+  signedInAt?: number;
   /** The text of the session cookie, whole. A kept one has none. */
   text?: string;
 }
@@ -87,7 +89,8 @@ function decode(value: string): StoredSession | undefined {
   const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt, of_domain: ofDomain } = parse(value);
   if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
   if (!TOKEN.test(accessToken)) return undefined;
-  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), isOfDomain: ofDomain === true, text: value };
+  const signedInAt = numberOf(ofDomain);
+  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), isOfDomain: ofDomain === true || signedInAt !== undefined, signedInAt, text: value };
 }
 
 /**

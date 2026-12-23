@@ -12,6 +12,7 @@ import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, MAX_SESSIONS, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
 import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
+import { lengthOf } from "./keep.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
 import { distinct, keptCookiesOf, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
@@ -174,16 +175,27 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // A sign-out in the page has to know of every session the browser sent, so the ones that are not the
   // one left go on as a visit keeps them, each in a cookie of its own: the chunks as they came would be
   // put together with the ones of the renewed session. Not the ones Supabase said are over, or gave
-  // another one for. One more than a sign-out revokes is enough for it to say that there were too
-  // many. The names that are no longer there go on empty, for the sign-out to remove them all: Next.js
+  // another one for. All that take no more than what the browser sent, as each one is shorter kept than in
+  // its own cookie: only planted chunks, of which a few make thousands, may leave some out, and then a mark
+  // makes the sign-out say so. The names that are no longer there go on empty, for the sign-out to remove them all: Next.js
   // drops the ones it cannot decode.
   const all = parseCookieHeader(request.headers.get("cookie"));
   const sent = all.filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
   const forwardedCookies = async () => {
     const now = readStoredSession(request.cookies.getAll(), config.supabaseUrl);
     const known = [...state.done, ...(now ? [now] : [])];
-    const toKeep = distinct(storedSessions([sent], config.supabaseUrl), known).slice(0, MAX_SESSIONS + 1);
-    const kept = (await Promise.all(toKeep.map((session) => keptCookiesOf(session, config.supabaseUrl)))).flat();
+    const toKeep = distinct(storedSessions([sent], config.supabaseUrl), known);
+    const kept: Cookie[] = [];
+    let room = lengthOf(sent);
+    for (const [i, session] of toKeep.entries()) {
+      const cookies = await keptCookiesOf(session, config.supabaseUrl);
+      room -= lengthOf(cookies);
+      if (i > MAX_SESSIONS && room < 0) {
+        kept.push({ name: keptCookieName(NOT_ALL_KEPT, config.supabaseUrl), value: "1" });
+        break;
+      }
+      kept.push(...cookies);
+    }
     const rest = request.cookies.getAll().filter(({ name }) => !kept.some((one) => one.name === name));
     const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
     return [...kept, ...rest, ...removed.map((name) => ({ name, value: "" }))].map(({ name, value }) => `${name}=${encodeURIComponent(value)}`).join("; ");

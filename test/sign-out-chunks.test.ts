@@ -1,7 +1,7 @@
 // A sign-out from two sessions in chunks: the header does not say which chunks go together.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { check, DOMAIN, linesOf, orders, routes, signOut, supabase } from "./sign-out-harness.ts";
+import { check, DOMAIN, linesOf, orders, routes, signOut, supabase, visits } from "./sign-out-harness.ts";
 
 describe("a sign-out from two chunked sessions, in every order of their chunks", () => {
   // Where the first chunk ends decides what a mix of the two holds: all that is before the cut is
@@ -49,6 +49,23 @@ describe("a sign-out from two chunked sessions, in every order of their chunks",
             const result = await signOut([a, b], lines, route, { failing, again });
             if (!result.failed) break;
             add(`order ${i}, ${route.name}, call ${failing}, again ${again}`, result);
+          }
+        }
+      }
+    }
+  }));
+
+  // As the renewal of a cookie of this host alone leaves it: its chunks beside those for the domain. The
+  // mix of both is no session of its own, whatever refresh token it has: another call ended it.
+  it("of one session, the older copy beside the newest, when a call fails", (t) => check(t, "calls failed", async (add) => {
+    for (const pad of [1384, 1540, 3300, 4400, 5200]) {
+      const a = await supabase.issue("a", "expired", { size: 400, pad });
+      for (const [how, visit] of Object.entries(visits)) {
+        for (const route of routes.filter(({ first, last }) => !first && last === "route")) {
+          for (let failing = 0; ; failing++) {
+            const result = await signOut([a], linesOf(a.cookies, ""), route, { failing, again: "families", before: async (jar) => void (await visit(jar)) });
+            if (!result.failed) break;
+            add(`${pad} characters, ${how}, ${route.name}, call ${failing}`, result);
           }
         }
       }

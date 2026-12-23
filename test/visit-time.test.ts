@@ -44,6 +44,15 @@ const good: Record<string, () => Promise<Sent>> = {
     const [before, now] = [await older(), await issue("a", "expired")];
     return { cookies: [...now.cookies, ...before.cookies], known: [before, now] };
   },
+  // With the newest one there, no renewal is needed.
+  "an older copy, and the newest with a good token": async () => {
+    const [before, now] = [await older(), await issue("a", "live")];
+    return { cookies: [...now.cookies, ...before.cookies], known: [before, now], needsRenewal: false };
+  },
+  "an older copy, and the newest of the domain": async () => {
+    const [before, now] = [await older(), await issue("a", "live")];
+    return { cookies: [ofDomain(now), ...before.cookies], known: [before, now], needsRenewal: false };
+  },
 };
 // It is not, or it has to be asked about.
 const doubtful: Record<string, () => Promise<Sent>> = {
@@ -57,15 +66,15 @@ const doubtful: Record<string, () => Promise<Sent>> = {
     const [b, a] = [await issue("b", "expired"), await issue("a", "expired")];
     return { cookies: [...b.cookies, ...forge(a, -60)], known: [b] };
   },
-  "an older copy, and the newest of the domain": async () => {
-    const [before, now] = [await older(), await issue("a", "live")];
-    return { cookies: [ofDomain(now), ...before.cookies], known: [before, now] };
+  "a forged one and one with a good token": async () => {
+    const [b, a] = [await issue("b", "live"), await issue("a", "live")];
+    return { cookies: [...b.cookies, ...forge(a, 7200)], known: [b] };
   },
 };
 
 let cases = 0;
 /** Runs something with a browser that has `make()`, and Supabase as slow as `slow`. */
-async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logout?: number }, run: (cookies: Sent["cookies"]) => Promise<T>) {
+async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logout?: number }, run: (cookies: Sent["cookies"]) => Promise<T>, isReversed = false) {
   let start = 0;
   const { value: { value, sent } } = await timed(async () => {
     const sent = await make();
@@ -81,7 +90,7 @@ async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logo
     start = Date.now();
     const value = await run(sent.cookies);
     return { value: { value, took: Date.now() - start }, sent };
-  }, ++cases * 11 * 60_000);
+  }, ++cases * 11 * 60_000, isReversed);
   return { ...value, sent };
 }
 
@@ -102,9 +111,10 @@ for (const [how, visit] of Object.entries(visits)) {
     for (const [what, make] of Object.entries({ ...good, ...doubtful })) {
       it(`${what}: it takes ${AUTH_TIMEOUT_MS} ms at most${what in good ? ", and the visitor is known if the renewal and the keys come in time" : ""}`, async () => {
         const wrong: string[] = [];
-        for (const slow of slows) {
-          const { value: who, took, sent } = await slowly(make, slow, visit);
-          const name = JSON.stringify(slow, (_, value) => (value === HANGS ? "hangs" : value));
+        // Of what runs out at the same moment either may be the first, and the visit has to be as long.
+        for (const slow of slows) for (const isReversed of [false, true]) {
+          const { value: who, took, sent } = await slowly(make, slow, visit, isReversed);
+          const name = `${JSON.stringify(slow, (_, value) => (value === HANGS ? "hangs" : value))}${isReversed ? ", the last timer first" : ""}`;
           if (took > AUTH_TIMEOUT_MS) wrong.push(`${name}: ${took} ms`);
           const isKnown = slow.jwks < AUTH_TIMEOUT_MS && (sent.needsRenewal === false || slow.token < AUTH_TIMEOUT_MS);
           if (what in good && (who === "a") !== isKnown) wrong.push(`${name}: ${who ?? "nobody"}`);
@@ -116,7 +126,10 @@ for (const [how, visit] of Object.entries(visits)) {
 }
 
 describe("a sign-out, whatever is slow", () => {
-  const twelve = async () => all(...(await Promise.all(Array.from({ length: 12 }, (_, i) => issue(`${i}`, i % 2 ? "live" : "expired")))));
+  const many = (length: number) => async () =>
+    all(...(await Promise.all(Array.from({ length }, (_, i) => issue(`${i}`, i % 2 ? "live" : "expired", i % 4 === 3 ? { user: "someone-else" } : {})))));
+  // Forty are more than it ends one by one: the person of the rest is signed out of everywhere too.
+  const several: Record<string, () => Promise<Sent>> = { "twelve sessions": many(12), "forty sessions": many(40) };
   // A forged one that says to be the newer copy of the one read: without the keys nothing says which is.
   const beside = (kind: "live" | "expired") => async (): Promise<Sent> => {
     const a = await issue("a", kind);
@@ -124,10 +137,9 @@ describe("a sign-out, whatever is slow", () => {
   };
   const states: Record<string, () => Promise<Sent>> = {
     ...good,
-    "an older copy, and the newest of the domain": doubtful["an older copy, and the newest of the domain"]!,
     "a forged newer copy and the good one": beside("live"),
     "a forged newer copy and the good one, expired": beside("expired"),
-    "twelve sessions": twelve,
+    ...several,
   };
   for (const [what, make] of Object.entries(states)) {
     // Two limits: the renewal it may need, and what ends the sessions.
@@ -144,7 +156,7 @@ describe("a sign-out, whatever is slow", () => {
         if (took > 2 * AUTH_TIMEOUT_MS) wrong.push(`${name}: ${took} ms`);
         // The keys make it wait only when there are more sessions than it asks for without looking.
         if (jwks === 0) withKeys = took;
-        else if (logout === 0 && make !== twelve && took > withKeys + 250) wrong.push(`${name}: ${took} ms, and ${withKeys} with the keys`);
+        else if (logout === 0 && !(what in several) && took > withKeys + 250) wrong.push(`${name}: ${took} ms, and ${withKeys} with the keys`);
         if (left !== "") wrong.push(`${name}: the cookie stays`);
         if (supabase.valid.size > 0 && !error) wrong.push(`${name}: ${[...supabase.valid.keys()]} valid, and no error`);
         if (what === "an expired one" && Math.max(token, logout) < AUTH_TIMEOUT_MS && (error || supabase.valid.size > 0)) wrong.push(`${name}: ${error}`);

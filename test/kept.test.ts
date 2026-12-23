@@ -124,6 +124,8 @@ describe("a visit that takes the cookies of another session", () => {
   });
 });
 
+// The process forgets the signing keys after ten minutes: each of these begins later than the last one.
+let aged = 0;
 describe("the session the visitor goes on with", () => {
   it("is, of two copies of one, the newest that Supabase signed, wherever it is", async () => {
     const [oldest, older] = [await supabase.issue("a", "expired", { ago: 9000 }), await supabase.issue("a", "expired", { ago: 4000 })];
@@ -160,6 +162,23 @@ describe("the session the visitor goes on with", () => {
       assert.deepEqual([who, paths], ["a", ["token"]]);
     }
   });
+
+  // Such a token names no key of the project's, so only Supabase can say that it is none of its own.
+  for (const [what, header] of Object.entries({ "no key": { alg: "RS256" }, "a secret": { alg: "HS256", kid: "k1" }, "no algorithm": { alg: "none" } })) {
+    it(`is the good one under a forged one that names ${what}, whether or not the process has the keys`, async () => {
+      for (const hasTheKeys of [true, false]) {
+        const { value: { who, writes } } = await timed(async () => {
+          const good = await supabase.issue("b", "live");
+          supabase.start([good], "families");
+          // As another visit of the same process: two copies of one session make it ask for the keys.
+          if (hasTheKeys) await clientWith([...good.cookies, ...(await supabase.issue("b", "expired", { ago: 4000 })).cookies]).client.auth.getClaims();
+          const { client, writes } = clientWith([...good.cookies, ...forge(lower, 7200, { header })]);
+          return { value: undefined, who: (await client.auth.getClaims()).data?.claims.session_id, writes };
+        }, ++aged * 11 * 60_000);
+        assert.deepEqual([who, writes], ["b", []], hasTheKeys ? "with the keys" : "without them");
+      }
+    });
+  }
 
   it("is another one of the same person when the one read is over", async () => {
     // One with a good token is asked about, as it may have been signed out from another device.

@@ -5,7 +5,7 @@
 import { DOMAIN, inRoute, linesOf, orders, supabase, type Jar } from "./sign-out-harness.ts"; // Before Next.js: it sets it up.
 import { NextRequest } from "next/server.js";
 import { createRouteClient, getSession, updateSession } from "../src/next.ts";
-import { browserJar, forwarded, type HeldSession } from "./helpers.ts";
+import { browserJar, forwarded, json, type HeldSession } from "./helpers.ts";
 
 export const HOME = "moilolon.com";
 export const DASHBOARD = "dashboard.moilolon.com";
@@ -84,19 +84,40 @@ export function visit(jar: Jar, host: string): () => Promise<{ who: string | und
   };
 }
 
+/** What a route of a host does, behind its `proxy.ts`. */
+async function route(jar: Jar, host: string, run: (client: ReturnType<typeof createRouteClient>) => Promise<unknown>): Promise<void> {
+  const url = `https://${host}/route`;
+  const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header(host) } }));
+  jar.receive(answer.headers.getSetCookie(), host);
+  const request = forwarded(url, answer);
+  jar.receive(await inRoute(request, async (response) => void (await run(createRouteClient(request, response)))), host);
+}
+
+/** Signs in on a host, over whatever the browser has: Supabase gives it `session`. */
+export async function signIn(jar: Jar, host: string, session: HeldSession): Promise<void> {
+  supabase.add(session);
+  const { fetch } = globalThis;
+  globalThis.fetch = async (input, init) => (String(input).includes("grant_type=password")
+    ? json(200, JSON.parse(Buffer.from(session.cookies.map(({ value }) => value).join("").slice("base64-".length), "base64url").toString()))
+    : fetch(input, init));
+  try {
+    await route(jar, host, (client) => client.auth.signInWithPassword({ email: "someone@example.com", password: "x" }));
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}
+
+/** Signs out on a host, and returns the error. */
+export async function signOutOf(jar: Jar, host: string, scope: "global" | "local" = "local"): Promise<unknown> {
+  let error: unknown;
+  await route(jar, host, async (client) => void ({ error } = await client.auth.signOut({ scope })));
+  return error;
+}
+
 /** Signs out on both hosts, and says which session is still valid if neither gives an error. */
 export async function signOutOfBoth(jar: Jar): Promise<string> {
   let isTold = false;
-  for (const host of [HOME, DASHBOARD]) {
-    const url = `https://${host}/logout`;
-    const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header(host) } }));
-    jar.receive(answer.headers.getSetCookie(), host);
-    const request = forwarded(url, answer);
-    jar.receive(await inRoute(request, async (response) => {
-      const { error } = await createRouteClient(request, response).auth.signOut({ scope: "local" });
-      isTold ||= error !== null;
-    }), host);
-  }
+  for (const host of [HOME, DASHBOARD]) isTold = (await signOutOf(jar, host)) !== null || isTold;
   const left = jar.names();
   return [
     ...(supabase.valid.size > 0 && !isTold ? [`still valid: ${[...supabase.valid.keys()]}`] : []),

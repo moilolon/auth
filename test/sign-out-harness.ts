@@ -189,7 +189,8 @@ export interface SignOutOptions {
  * had to fail was made, how many calls to renew or to sign out the route made, the sessions of the
  * browser that are still valid at Supabase, and what is wrong of this: no session cookie is left;
  * no session of the browser stays valid; of the other browsers, with `global` the sessions of the
- * same user end and with `local` none; and there is an error only if a call failed and its session
+ * same user end and with `local` none, but for the people signed out of everywhere because the browser
+ * had too many (`everywhere`, the users); and there is an error only if a call failed and its session
  * may still be valid.
  */
 export async function signOut(
@@ -205,6 +206,7 @@ export async function signOut(
   let failedThen = false;
   let endedBefore: string[] = []; // What a visit ended: the sign-out may ask for it again.
   let calls = 0;
+  const everywhere: string[] = [];
   globalThis.fetch = async (input, init) => {
     if (!inProxy && !String(input).endsWith("jwks.json") && calls++ === failing) {
       failed = supabase.sessionOf(init) ?? "none";
@@ -212,7 +214,10 @@ export async function signOut(
       if (status === 0) throw new TypeError("fetch failed");
       return json(status, {});
     }
-    return supabase.fetch(input, init);
+    const response = await supabase.fetch(input, init);
+    const user = sessions.find(({ id }) => id === supabase.sessionOf(init))?.user;
+    if (scope === "local" && user && response.status === 204 && String(input).endsWith("logout?scope=global")) everywhere.push(user);
+    return response;
   };
   const jar = browserJar(HOST);
   jar.receive(lines);
@@ -245,7 +250,8 @@ export async function signOut(
   const endedNow = supabase.revoked.slice(endedBefore.length);
   const allEnded = scope === "global" && sessions.some(({ id, user }) => user === ofFailed?.user && endedNow.includes(id));
   const open = failed !== undefined && (valid.includes(failed) || (over && failedThen && !allEnded));
-  const ended = scope === "global" && sessions.some(({ id, user }) => user === sameUser.user && endedNow.includes(id));
+  const ended = everywhere.includes(sameUser.user) ||
+    (scope === "global" && sessions.some(({ id, user }) => user === sameUser.user && endedNow.includes(id)));
   const wrong = [
     ...(left.length ? [`cookies left: ${left}`] : []),
     ...(valid.some((id) => id !== failed) ? [`still valid: ${valid}`] : []),
@@ -253,7 +259,7 @@ export async function signOut(
     ...(supabase.valid.has(otherUser.id) ? [] : ["ended the session of another user"]),
     ...((error !== null) !== Boolean(open) ? [`error ${(error as Error | null)?.message ?? null}`] : []),
   ];
-  return { wrong: wrong.join("; "), failed: failed !== undefined, calls, valid };
+  return { wrong: wrong.join("; "), failed: failed !== undefined, calls, valid, everywhere, error: error as Error | null };
 }
 
 export interface Case {
