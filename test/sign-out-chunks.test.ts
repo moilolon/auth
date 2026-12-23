@@ -14,6 +14,7 @@ describe("a sign-out from two chunked sessions, in every order of their chunks",
     ["in the name of expires_at", 1381, 1],
     ["in the signature", 1434, 1],
     ["in the claims, before session_id", 1485, 1],
+    ["in the claims, and what they make is no token", 1482, 1],
     ["in the claims, in session_id or before", 1540, 3],
     ["twice, both in the access token", 3300, 0],
   ] as const;

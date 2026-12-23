@@ -146,6 +146,15 @@ export const isSame = (a: StoredSession, b: StoredSession): boolean =>
 export const readStoredSession = (cookies: Cookie[], supabaseUrl: string): StoredSession | undefined =>
   decode(storedValue(cookies, sessionCookieName(supabaseUrl)));
 
+/**
+ * The refresh token supabase-js reads from the cookies, also when the access token beside it is none
+ * that Supabase could have given, as in a mix of chunks: `readStoredSession` has no session then.
+ */
+export function refreshTokenIn(cookies: Cookie[], supabaseUrl: string): string | undefined {
+  const { refresh_token: refreshToken } = parse(storedValue(cookies, sessionCookieName(supabaseUrl)));
+  return typeof refreshToken === "string" && refreshToken ? refreshToken : undefined;
+}
+
 function storedValue(cookies: Cookie[], name: string): string {
   const valueOf = (wanted: string) => cookies.find((cookie) => cookie.name === wanted)?.value;
   const whole = valueOf(name);

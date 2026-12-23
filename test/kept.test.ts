@@ -363,6 +363,16 @@ describe("the cookie that keeps a session", () => {
   });
 });
 
+it("a sign-out ends a session of which only the refresh token is left, as when its first chunk was written over", async () => {
+  const { refresh_token, expires_at } = JSON.parse(cookieValueOf(storedSessions([b.cookies], SUPABASE_URL)[0]!));
+  for (const [refreshToken, left] of [[refresh_token, 0], ["of-nobody", 1]] as const) {
+    supabase.start([b]);
+    const value = JSON.stringify({ access_token: "no token {", refresh_token: refreshToken, expires_at });
+    const { error } = await clientWith([{ name: COOKIE_NAME, value }]).client.auth.signOut();
+    assert.deepEqual([error, supabase.valid.size], [null, left]);
+  }
+});
+
 it("a sign-in keeps the session it replaces, for the next sign-out", async () => {
   const [session] = storedSessions([(await supabase.issue("c", "live")).cookies], SUPABASE_URL);
   const answer = { access_token: session?.accessToken, refresh_token: session?.refreshToken, token_type: "bearer", expires_in: 3600, user: { id: "x" } };

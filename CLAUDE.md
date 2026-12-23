@@ -115,7 +115,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   a cookie with the real `session_id` and a later `exp`. So one that another seems the renewal of is
   asked for as well (one more call after a renewal), and only a pair of tokens already in the list
   is left out. The one supabase-js reads is asked for apart when the `expires_at` of its cookie is
-  not the `exp` of its token, as in a mix of chunks: supabase-js goes by the first. The client that
+  not the `exp` of its token, as in a mix of chunks: supabase-js goes by the first. When what is beside
+  the refresh token cannot be a token of Supabase, that one alone is used (`refreshTokenIn`). The client that
   revokes another session has `onlyItsSession`: it looks for no others, or a forged claim could make
   it ask for its own again and again.
 - **A planted cookie may hold anything.** supabase-js throws on some JSON that is no session it

@@ -27,6 +27,7 @@ import {
   keptSessions,
   readableCookies,
   readStoredSession,
+  refreshTokenIn,
   storedSessions,
   userOf,
   type Cookie,
@@ -793,12 +794,17 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     let current: StoredSession[] = [];
     let endedIds: (string | undefined)[] = [];
     try {
-      const read = readStoredSession(await getAll(), url);
+      const cookies = await getAll();
+      const read = readStoredSession(cookies, url);
+      // A mix of chunks may have a refresh token beside what is no token of Supabase. Whatever comes of
+      // that one says nothing, but the refresh token may be all there is left of a session.
+      const refreshToken = read ? undefined : refreshTokenIn(cookies, url);
+      const rest = refreshToken ? [{ accessToken: "", refreshToken }] : [];
       // supabase-js goes by the `expires_at` of the cookie. If it is not the `exp` of the token, it
       // may not renew when it has to, or see no session: then this one is also asked for apart.
       const known = read && read.expiresAt === read.exp ? [read] : [];
       const stored = storedSessions(all, url);
-      const inCookies = distinct(stored, known);
+      const inCookies = distinct([...stored, ...rest], known);
       current = [...known, ...inCookies, ...distinct(keptSessions(all, url), [...known, ...inCookies])];
       const { asking, leftOut } = await bounded(current.slice(known.length));
       // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
@@ -808,7 +814,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const [first, older] = [asking.filter((one, i) => !isOlder(one, i)), asking.filter(isOlder)];
       const left = () => timeoutMs - (performance.now() - start);
       const firstDone = Promise.all([
-        settled(signOut(...args)).then(({ error }) => ({ session: read, error, state })),
+        settled(signOut(...args)).then(({ error }) => ({ session: read, error: read ? error : null, state })),
         ...first.map((session) => revoke(session, args, left())),
       ]);
       let timer: ReturnType<typeof setTimeout> | undefined;

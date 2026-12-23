@@ -30,7 +30,8 @@ let counter = 0;
  */
 export async function makeKey(): Promise<TestKey> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
-  const kid = `test-key-${process.pid}-${++counter}`;
+  // Always as long: where a session in chunks is cut depends on it.
+  const kid = `test-key-0000000-${++counter}`;
   const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid, alg: "ES256", use: "sig" };
   return { kid, privateKey: pair.privateKey, jwk: jwk as TestKey["jwk"] };
 }

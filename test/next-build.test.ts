@@ -161,6 +161,10 @@ async function unreachable(t: TestContext) {
     sessionCookie(await signToken(key, { session_id: "b" }), { refresh_token: "refresh-b" }),
   ].map(({ value }) => `sb-127-auth-token=${value}`).join("; ");
   const fromThree = ([["/api/sign-out", 1], [signOut, 2]] as const).map(async ([path, limits]) => {
+    // The first request to a route loads its code, which may take seconds and is not what is measured.
+    const loading = Date.now();
+    await fetch(`http://localhost:${port}${path}`, { method: "POST", redirect: "manual" });
+    t.diagnostic(`${path.split("?")[0]}, the first request: ${Date.now() - loading} ms`);
     const started = Date.now();
     const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: three }, redirect: "manual" });
     const ms = Date.now() - started;
