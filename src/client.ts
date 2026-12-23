@@ -609,6 +609,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     try {
       return await work();
     } finally {
+      // No timer may have said it: a process that was busy finds the time gone when an answer comes.
+      if (left() <= 0) state.timedOut = true;
       doing--;
     }
   }

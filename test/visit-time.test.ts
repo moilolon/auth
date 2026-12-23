@@ -73,8 +73,11 @@ const doubtful: Record<string, () => Promise<Sent>> = {
 };
 
 let cases = 0;
-/** Runs something with a browser that has `make()`, and Supabase as slow as `slow`. */
-async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logout?: number }, run: (cookies: Sent["cookies"]) => Promise<T>, isReversed = false) {
+/**
+ * Runs something with a browser that has `make()`, and Supabase as slow as `slow`. After each slow answer
+ * the clock jumps `stall` ms at once.
+ */
+async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logout?: number }, run: (cookies: Sent["cookies"]) => Promise<T>, isReversed = false, stall = 0) {
   let start = 0;
   const { value: { value, sent } } = await timed(async () => {
     const sent = await make();
@@ -84,6 +87,8 @@ async function slowly<T>(make: () => Promise<Sent>, slow: Partial<Slow> & { logo
       const ms = slow[path] ?? 0;
       if (ms === HANGS) return hang();
       if (ms > 0) await waiting(ms);
+      // The machine was busy when the answer came: the time has gone and no timer has run yet.
+      if (ms > 0 && stall > 0) mock.timers.tick(stall);
       init?.signal?.throwIfAborted();
       return supabase.fetch(input, init);
     };
@@ -124,6 +129,22 @@ for (const [how, visit] of Object.entries(visits)) {
     }
   });
 }
+
+// Without a word of `proxy.ts` that the time had run out, the page would wait for as long again.
+describe("a visit of proxy.ts and its page, when the machine stalls as the answers come", () => {
+  const STALL = 400;
+  for (const [what, make] of Object.entries({ ...good, ...doubtful })) {
+    it(`${what}: the page does not wait again`, async () => {
+      const wrong: string[] = [];
+      for (const slow of slows) {
+        const { took } = await slowly(make, slow, visits["proxy.ts and its page"]!, false, STALL);
+        // The keys, a renewal and a question about a session may come late, each once at most by then.
+        if (took > AUTH_TIMEOUT_MS + 3 * STALL) wrong.push(`${JSON.stringify(slow, (_, value) => (value === HANGS ? "hangs" : value))}: ${took} ms`);
+      }
+      assert.deepEqual(wrong, []);
+    });
+  }
+});
 
 describe("a sign-out, whatever is slow", () => {
   const many = (length: number) => async () =>

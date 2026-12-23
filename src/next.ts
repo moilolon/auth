@@ -231,8 +231,8 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   } catch {
     // no session
   }
-  // With a verified token, the call that ran out of time can only be the renewal: the page verifies
-  // the token for itself, and is only told not to wait for that renewal again.
+  // With a verified token, only the renewal may have been missing: the page verifies the token for itself,
+  // and is only told not to wait for that renewal again.
   if (state.timedOut) {
     requestHeaders.set(verified ? SKIP_RENEWAL_HEADER : UNREACHABLE_HEADER, "1");
     // The request headers Next.js forwards are written on the response; the cookies already there
