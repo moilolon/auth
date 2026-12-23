@@ -150,6 +150,29 @@ describe("a call Supabase never answers", () => {
     assert.ok(session.length > 0 && session.every(({ value }) => value === ""));
   });
 
+  // Past the time a process has the signing keys an earlier test gave it.
+  const KEYS_GONE = 11 * 60_000;
+  // supabase-js begins a renewal by itself when the client is made, and it may be sent before or after the
+  // sign-out has read the cookies, as the machine goes.
+  it("a sign-out with an expired token asks for no signing keys, however long the cookies take", async () => {
+    const key = await makeKey();
+    const cookie = sessionCookie(await signToken(key, { exp: now() - 60 }), { expires_at: now() - 60 });
+    for (const read of [0, 1, 2, 3]) {
+      for (const turns of [0, 30, 100]) {
+        const supabase = fakeSupabase({ jwks: hang, token: hang, logout: hang });
+        let reads = 0;
+        const seen = async () => {
+          if (reads++ === read) for (let turn = 0; turn < turns; turn++) await null;
+          return [[cookie]];
+        };
+        const { took } = await timed(() =>
+          createSessionClient(testConfig(), { ...memoryStore([cookie]).store, seen }, { fetch: supabase.fetch }).client.auth.signOut(), KEYS_GONE);
+        assert.equal(took, AUTH_TIMEOUT_MS);
+        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token"], `${read}, ${turns}`);
+      }
+    }
+  });
+
   // The only one by the clock of the machine, as nothing else ends a real socket. Its limit is 100 ms, and
   // the runner's is there for a run that never ends: a slow machine does not reach it.
   it("covers a real fetch whose body never ends", { timeout: 60_000 }, async () => {

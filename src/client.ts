@@ -617,8 +617,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const guarded = guardFetch(base, state, timeoutMs, {
     left,
     skipRenewal: async () => (skipRenewal === "unexpired" ? isUnexpired(readStoredSession(given, url)) : skipRenewal),
-    // Not when nobody will verify a token, nor when supabase-js has them already.
-    keysWithRenewal: () => keysWithRenewal ?? !(onlyItsSession || isRevoking || hasKeys(url)),
+    // Not when nobody will verify a token, nor when supabase-js has them already. A sign-out counts from the
+    // start: supabase-js may have begun a renewal by itself, which gets here while the cookies are read.
+    keysWithRenewal: () => keysWithRenewal ?? !(onlyItsSession || signingOut || isRevoking || hasKeys(url)),
     onKeys: (response) => void rememberKeys(url, response),
     instead: goOnWithAnother,
     newest: goOnWithNewest,

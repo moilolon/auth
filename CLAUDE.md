@@ -76,11 +76,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **The keys and a renewal are asked for at once** (`keysWithRenewal`: `guardFetch` starts that call
       and hands its answer to whoever wants the keys): in `proxy.ts` always, which is one more call when
       supabase-js had them cached, and in the other clients when the process has none (`hasKeys`), never
-      to sign out. To choose which cookie to read, a renewal waits for the keys a twentieth of the limit
-      (`PATIENCE`, 250 ms) and then goes on as if they said nothing; half of it when the browser has a newer
-      copy, as sending the old one could end the session. A token that needs no renewal waits it all, as
-      nothing is known without the keys. A sign-out waits the twentieth and takes the newest copy, as it
-      asks for the others too; it waits half only to sort more than nine sessions (`bounded`).
+      to sign out (but when the site awaits something else between making the client and `signOut()`:
+      supabase-js renews an expired token by itself, and nobody knows yet what it is for). To choose which
+      cookie to read, a renewal waits for the keys a twentieth of the limit (`PATIENCE`, 250 ms) and then goes
+      on as if they said nothing; half of it when the browser has a newer copy, as sending the old one could
+      end the session. A token that needs no renewal waits it all, as nothing is known without the keys. A
+      sign-out waits the twentieth and takes the newest copy, as it asks for the others too; it waits half
+      only to sort more than nine sessions (`bounded`).
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
