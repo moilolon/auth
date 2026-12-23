@@ -79,7 +79,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       to sign out. To choose which cookie to read, a renewal waits for the keys a twentieth of the limit
       (`PATIENCE`, 250 ms) and then goes on as if they said nothing; half of it when the browser has a newer
       copy, as sending the old one could end the session. A token that needs no renewal waits it all, as
-      nothing is known without the keys.
+      nothing is known without the keys. A sign-out waits the twentieth and takes the newest copy, as it
+      asks for the others too; it waits half only to sort more than nine sessions (`bounded`).
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. A page behind `proxy.ts` costs 5 s at worst too: when a call of the proxy runs
       out of time (not on an instant network error, a 429 or a 5xx: the page tries again) and it verifies
@@ -277,19 +278,26 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       with nobody, and now it shows that person. When the one of a host has more chunks or fewer, it is
       also read whole before chunks, whatever the order. It closes with the cookies of one host alone.
     - **A session kept and ended elsewhere** stays in its cookie until the next sign-out, inside the
-      4,000 characters: a visit asks only about the ones it drops.
+      4,000 characters: a visit asks only about the ones it drops. Asking about them all in each visit
+      would close it, at one call for each.
     - **An error although every session was revoked:** when a call fails, or is refused by something
       other than Supabase Auth, about a session that was over already; and when somebody planted a
-      `…-kept-more`. It never hides one that is valid.
+      `…-kept-more`. It never hides one that is valid. Only an answer of Supabase to that call closes it.
     - **More than 32 sessions signed by Supabase,** or more than eight nobody can tell: the rest stay
-      valid, and the error says it.
+      valid, and the error says it. Signing in and out again does not reach them, as their cookies are
+      gone; the scope `global` does, for the people it signs out. With more than nine and the signing
+      keys hung, the sign-out takes up to 2.5 s more than 0.1.7, which asked for one.
+    - **The header of one visit** may be longer than with 0.1.7: the one after the renewal that marks the
+      cookie of the domain sends both session cookies and the kept ones, up to 4,000 characters more. The
+      next renewal leaves it shorter than before. It closes with the cookies of one host alone.
     - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
       the session stays valid; the error says it. The refresh token is needed to try again, and keeping
-      it would leave the visitor signed in.
+      it would leave the visitor signed in. Only a queue on the server, with a store, would close it.
     - **A request that already passed `getClaims`** when the sign-out ends finishes with its token: Supabase
-      takes an access token until it runs out for everything but its own `/auth/v1`.
+      takes an access token until it runs out for everything but its own `/auth/v1`. A shorter JWT expiry
+      shortens it.
     - **A site without `AUTH_COOKIE_DOMAIN`** under the domain cannot write the cookies of the domain:
-      its sign-out revokes them and they stay, over.
+      its sign-out revokes them and they stay, over. It closes when the site sets it.
     - **A site with a version before this one** neither reads nor removes the kept cookies nor the
       `…-signed-out`: its sign-out leaves them until one of this version. Update every site at once.
     - **A sign-out of an expired token may take 10 s,** as in 0.1.7, when the renewal and the sign-out both
