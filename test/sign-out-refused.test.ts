@@ -3,7 +3,7 @@
 // the sign-out finds every session and revokes it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { check, everyPair, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
+import { check, DOMAIN, everyPair, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
 import { COOKIE_NAME, json } from "./helpers.ts";
 
 const refusals: Record<string, () => Response> = {
@@ -26,25 +26,36 @@ const all = Object.entries(refusals);
 // Each answer comes with a third of the states: they are two things that do not touch each other.
 const refusalsOf = (i: number) => all.filter((_, j) => (i + j) % 3 === 0);
 const cases = (await everyPair([...kinds], shapes)).filter((_, i) => i % 2 === 0);
+// And one session alone, which comes with every answer: nothing but its cookie says that it is there.
+const alone = (await Promise.all(Object.entries(shapes).map(async ([shape, size]) => {
+  const session = await supabase.issue("alone", "expired", size);
+  return ["", DOMAIN].map((place) => ({
+    what: `expired ${shape} of the ${place ? "domain" : "host"}, alone`,
+    sessions: [session],
+    lines: linesOf(session.cookies, place),
+  }));
+}))).flat();
+const states = [
+  ...cases.flatMap((one, i) => refusalsOf(i).map(([answer, refusal]) => ({ ...one, i, answer, refusal }))),
+  ...alone.flatMap((one, i) => all.map(([answer, refusal]) => ({ ...one, i, answer, refusal }))),
+];
 
 describe("a visit whose renewal is refused", { timeout: 60_000 }, () => {
   for (const [how, visit] of Object.entries(visits)) {
     it(`changes no cookie, and a later sign-out revokes every session: ${how}`, (t) => check(t, "states", async (add) => {
-      for (const [i, { what, sessions, lines }] of cases.entries()) {
-        for (const [answer, refusal] of refusalsOf(i)) {
-          let wrong = "";
-          const before = async (jar: Jar) => {
-            const had = jar.entries();
-            await whileRefusing(refusal, () => visit(jar));
-            try {
-              assert.deepEqual(jar.entries(), had);
-            } catch {
-              wrong = `changed ${jar.names()}`;
-            }
-          };
-          const result = await signOut(sessions, lines, signOuts[i % 2]!, { before });
-          add(`${what}, ${answer}`, { wrong: [wrong, result.wrong].filter(Boolean).join("; ") });
-        }
+      for (const { what, sessions, lines, i, answer, refusal } of states) {
+        let wrong = "";
+        const before = async (jar: Jar) => {
+          const had = jar.entries();
+          await whileRefusing(refusal, () => visit(jar));
+          try {
+            assert.deepEqual(jar.entries(), had);
+          } catch {
+            wrong = `changed ${jar.names()}`;
+          }
+        };
+        const result = await signOut(sessions, lines, signOuts[i % 2]!, { before });
+        add(`${what}, ${answer}`, { wrong: [wrong, result.wrong].filter(Boolean).join("; ") });
       }
     }));
   }
@@ -53,10 +64,8 @@ describe("a visit whose renewal is refused", { timeout: 60_000 }, () => {
 describe("a sign-out behind a proxy.ts whose renewal is refused", () => {
   for (const route of routes.filter(({ proxy }) => proxy)) {
     it(route.name, (t) => check(t, "states", async (add) => {
-      for (const [i, { what, sessions, lines }] of cases.entries()) {
-        for (const [answer, refusal] of refusalsOf(i)) {
-          add(`${what}, ${answer}`, await signOut(sessions, lines, route, { refusal }));
-        }
+      for (const { what, sessions, lines, answer, refusal } of states) {
+        add(`${what}, ${answer}`, await signOut(sessions, lines, route, { refusal }));
       }
     }));
   }
