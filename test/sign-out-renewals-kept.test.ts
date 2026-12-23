@@ -1,10 +1,7 @@
 // As `sign-out-renewals`, with sessions that are over among them and of two people: what the visitor
 // goes on with is then the other one, if it is of the same person.
-import { after, before, describe, it, mock } from "node:test";
+import { describe, it } from "node:test";
 import { check, everyPair, RENEWALS, renewals, visits } from "./sign-out-harness.ts";
-
-before(() => mock.timers.enable({ apis: ["Date"], now: Date.now() }));
-after(() => mock.timers.reset());
 
 const shapes = { whole: {}, "two chunks": { size: 1800 }, "long token": { size: 400, pad: 1500 } };
 const [same, apart] = [await everyPair(["live", "expired", "dead"], shapes), await everyPair(["live", "expired", "dead"], shapes, true)];

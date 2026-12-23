@@ -42,6 +42,8 @@ export interface StoredSession extends TokenClaims {
    * another session has the same refresh token, that one is enough to end what this one may be.
    */
   isSpliced?: boolean;
+  /** This package renewed it and wrote it for the whole domain, so every host has it. */
+  isOfDomain?: boolean;
   /** The text of the session cookie, whole. A kept one has none. */
   text?: string;
 }
@@ -82,10 +84,10 @@ function parse(value: string): Record<string, unknown> {
 }
 
 function decode(value: string): StoredSession | undefined {
-  const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = parse(value);
+  const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt, of_domain: ofDomain } = parse(value);
   if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
   if (!TOKEN.test(accessToken)) return undefined;
-  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), text: value };
+  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), isOfDomain: ofDomain === true, text: value };
 }
 
 /**
@@ -102,8 +104,9 @@ function keptValueOf({ accessToken, refreshToken, id, user }: StoredSession, sho
 /** The cookies that keep a session, one or chunks, whole or `short`. */
 export async function keptCookiesOf(session: StoredSession, supabaseUrl: string, short = isShort(session)): Promise<Cookie[]> {
   const value = keptValueOf(session, short);
-  // The name says nothing of the tokens, and is the same for whoever keeps the same session.
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  // The name says nothing of the tokens, and is the same for whoever keeps the same session: two
+  // visits at once may get two access tokens for it, but the same refresh token.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${session.id}.${session.refreshToken}`));
   const id = [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
   return createChunks(keptCookieName(id, supabaseUrl), value);
 }

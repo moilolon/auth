@@ -120,9 +120,10 @@ describe("a visit that takes the cookies of another session", () => {
 
   it("that drops none makes no more calls and writes no more", async () => {
     const older = await supabase.issue("a", "expired", { ago: 4000 });
-    for (const sent of [[a], [older, a]]) {
-      const { paths, writes } = await visit(sent);
-      assert.deepEqual([paths, writes.map(({ name }) => name)], [["token"], [COOKIE_NAME]]);
+    // But for an older copy: that one goes, or it would stay in the cookie of this host alone.
+    for (const [sent, written] of [[[a], [COOKIE_NAME]], [[older, a], [COOKIE_NAME, `${COOKIE_NAME} `]]] as const) {
+      const { paths, writes } = await visit([...sent]);
+      assert.deepEqual([paths, writes.map(({ name }) => name)], [["token"], written]);
     }
   });
 
@@ -179,6 +180,19 @@ describe("the session the visitor goes on with", () => {
     supabase.start([a, b], "families");
     const { client, paths } = clientWith([...copy, ...oldest.cookies]);
     assert.deepEqual([(await client.auth.getClaims()).data?.claims.session_id, paths], ["a", []]);
+  });
+
+  // Supabase takes the refresh token before the last one, and another host may be sending it now.
+  it("is the older of two copies when both need a renewal, unless the newer one is of the whole domain", async () => {
+    const older = await supabase.issue("a", "expired", { ago: 4000 });
+    const mine = storedSessions([a.cookies], SUPABASE_URL)[0]!;
+    const ofDomain = { name: COOKIE_NAME, value: JSON.stringify({ ...JSON.parse(cookieValueOf(mine)), of_domain: true }) };
+    for (const [newer, isOlderSent] of [[a.cookies, true], [[ofDomain], false]] as const) {
+      const { who, writes, paths } = await visit([...newer, ...older.cookies], { known: [older, a] });
+      const renewed = storedSessions([writes.filter(({ name }) => !name.endsWith(" "))], SUPABASE_URL)[0]!;
+      // To the older one Supabase gives the refresh token it gave before.
+      assert.deepEqual([who, paths, renewed.refreshToken === mine.refreshToken, renewed.isOfDomain], ["a", ["token"], isOlderSent, true]);
+    }
   });
 
   it("is not a forged one that says to be newer, nor one that supabase-js cannot read", async () => {

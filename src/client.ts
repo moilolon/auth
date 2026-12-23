@@ -277,6 +277,8 @@ export interface GuardOptions {
    * the visitor goes on with, or why it could not be asked for. Nothing when there is no other.
    */
   instead?: (refreshToken: string, timeoutMs: number) => Promise<Response | undefined>;
+  /** Whether what a renewal gives is written for every host of the domain: the session says so. */
+  ofDomain?: boolean;
 }
 
 /**
@@ -293,7 +295,7 @@ export function guardFetch(
   base: Fetch,
   state: RefreshState,
   timeoutMs: number = AUTH_TIMEOUT_MS,
-  { skipRenewal, keysWithRenewal, onKeys, instead }: GuardOptions = {},
+  { skipRenewal, keysWithRenewal, onKeys, instead, ofDomain = false }: GuardOptions = {},
 ): Fetch {
   let keys: { url: string; answer: Promise<Response> } | undefined;
   const limit = () => Math.max(timeoutMs - (state.spent ?? 0), 0);
@@ -316,8 +318,10 @@ export function guardFetch(
     }
     if (response.ok) {
       state.used.add(refreshToken);
-      state.refreshToken = (await response.clone().json()).refresh_token;
-      return response;
+      const session = await response.json();
+      state.refreshToken = session.refresh_token;
+      // supabase-js keeps it in the cookie with the rest: `choose` needs it.
+      return ofDomain ? Response.json({ ...session, of_domain: true }) : Response.json(session);
     }
     const { code } = await errorOf(response);
     if (response.status === 429 || !OVER.includes(code ?? "")) {
@@ -445,6 +449,17 @@ const MAX_SIGNED_OUT_LENGTH = MAX_SESSIONS * 37;
 const [HOUR, WEEK] = [60 * 60, 7 * 24 * 60 * 60];
 const lifeOf = (sessions: StoredSession[]) => Math.min(WEEK, Math.max(HOUR, ...sessions.map(({ life = 0 }) => life)));
 
+// supabase-js renews a session with less than this left.
+const RENEWAL_MARGIN = 90;
+const needsRenewal = ({ exp = 0 }: StoredSession) => exp - Date.now() / 1000 < RENEWAL_MARGIN;
+// Whether nothing was issued between two copies of a session: a renewal waits for a token to be about to
+// expire, so a copy in between would put them two lives apart.
+function isNextOf(newer: StoredSession, older: StoredSession): boolean {
+  const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
+  return older.exp !== undefined && older.exp === older.expiresAt &&
+    issuedAt(newer) - issuedAt(older) < 2 * ((older.life ?? 0) - RENEWAL_MARGIN);
+}
+
 // What a client has written the session cookies on. The sessions the browser sent are dealt with by
 // then: a sign-out revoked them, or a visit kept them.
 const written = new WeakSet<object>();
@@ -526,6 +541,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const good = inCookies.filter(({ expiresAt, exp, text = "" }) => expiresAt === exp && isReadable(text));
     const newer = [...good, ...keptSessions(all, url)].filter(({ id, exp = 0 }) => id && id === read?.id && exp > (read.exp ?? 0));
     let chosen = read && !isOut ? await firstSigned(newer) : undefined;
+    // Unless the newer one may be of this host alone. Then the others have the older one, and may send
+    // it at the same time: Supabase takes the refresh token before the last one, but not the one before
+    // that. So when both copies need a renewal the older is sent, and every host gets the same session.
+    if (read && chosen && !chosen.isOfDomain && needsRenewal(chosen) && isNextOf(chosen, read) && (await isSigned(read.accessToken))) return cookies;
     const others = good.filter((one) => one.id && !signedOut.includes(one.id) && !(read && isSame(one, read)));
     // Not in a sign-out, which asks for all of them.
     const isWanted = async () => !read || isOut || (await isSigned(read.accessToken)) === false;
@@ -661,7 +680,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // Also with none to keep, when the visitor goes on with another session or another copy of it than
       // the last cookie has: that one would stay in the cookie of the host alone, and be read again.
       const isAnother = now !== undefined && (read?.id !== now.id || (last && !(read && isSame(last, read))));
-      if (dropped.length === 0 && !isAnother) return removals;
+      // Nor when the browser has an older copy of it, which would stay in this host for good.
+      const hasOlder = isLosing && stored.some((one) => isOfNow(one) && !(read && isSame(one, read)));
+      if (dropped.length === 0 && !isAnother && !hasOlder) return removals;
       // A visit to another host at the same time does not see the cookie of this host alone, and may
       // write its own answer over the one of the domain, which is now the only one with the session
       // the browser goes on with. So that one is kept too, where nobody else writes: a sign-out finds
@@ -740,6 +761,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         keysWithRenewal,
         onKeys: (response) => void rememberKeys(url, response),
         instead: goOnWithAnother,
+        ofDomain: config.cookieDomain !== undefined,
       }),
     },
   });

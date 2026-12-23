@@ -38,7 +38,9 @@ export async function keeping(
   const mark = { name: keptCookieName(NOT_ALL_KEPT, url), value: "1" };
   const had = keptSessions(lists, url);
   const ageOf = (one: StoredSession) => sessions.find(({ session }) => session === one)?.maxAge;
-  const wanted = distinct([...sessions.map(({ session }) => session), ...had]);
+  // One cookie for each refresh token of a session, whatever the access token beside it.
+  const wanted = distinct([...sessions.map(({ session }) => session), ...had]).filter(({ id, refreshToken }, i, list) =>
+    list.findIndex((one) => one.id === id && one.refreshToken === refreshToken) === i);
   const all = await Promise.all([...wanted, ...(copy ? distinct([copy], wanted) : [])].map(async (session) => {
     const [short, whole] = [await keptCookiesOf(session, url, true), await keptCookiesOf(session, url)];
     return { session, short, whole, cookies: undefined as Cookie[] | undefined };

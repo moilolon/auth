@@ -44,7 +44,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "prepack": "npm run build",
-    "test": "npm run typecheck && npm run build && node --test \"test/**/*.test.ts\""
+    "test": "npm run typecheck && npm run build && node --test test/next-build.test.ts && node --test \"test/!(next-build).test.ts\""
   },
   "peerDependencies": {
     "@supabase/ssr": "^0.12.7",

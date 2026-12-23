@@ -184,8 +184,9 @@ describe("a sign-out from two live sessions, when Supabase fails for one", () =>
       for (const order of ["first", "last"]) {
         it(`${over ? "says nothing" : "says so"}: ${what}, ${status || "network error"}, the ${order}`, async (t) => {
           const key = await makeKey();
-          const good = await signToken(key, { ...ended, jti: 1 });
-          const bad = await signToken(key, { ...failed, jti: 2 });
+          const exp = Math.floor(Date.now() / 1000) + 3600; // Of one session, neither is the newest.
+          const good = await signToken(key, { ...ended, exp, jti: 1 });
+          const bad = await signToken(key, { ...failed, exp, jti: 2 });
           const supabase = fakeSupabase({
             logout: async (token) => {
               if (token === good) return new Response(null, { status: 204 });

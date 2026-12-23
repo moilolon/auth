@@ -1,19 +1,16 @@
 // Two hosts of the domain asked for at the same time, as when a browser opens again with a tab of each:
 // each one answers with what it saw, and both write the cookie of the domain. The session of the host
 // alone that one of them renews is then in no session cookie, and only the copy the visit keeps has it.
-import { after, before, describe, it, mock } from "node:test";
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
 import { check } from "./sign-out-harness.ts";
-import { browserWith, DASHBOARD, HOME, isBlind, people, placements, signOutOfBoth, versions, visit } from "./sign-out-hosts-harness.ts";
-
-// A visit has no time limit here: what a busy machine takes would sign somebody out.
-before(() => mock.timers.enable({ apis: ["setTimeout"] }));
-after(() => mock.timers.reset());
+import { browserWith, DASHBOARD, HOME, maySendAnOldCopy, people, placements, signOutOfBoth, versions, visit, type Placed } from "./sign-out-hosts-harness.ts";
 
 for (const [whose, user] of Object.entries(people)) {
   describe(`two sessions of ${whose}, and two hosts asked for at the same time`, async () => {
     const [whole, chunks] = [await versions(0, user), await versions(3000, user)];
     for (const order of ["home answers first", "dashboard answers first", "both together"]) {
-      it(`${order}: ${user ? "only where a host is blind has anybody" : "nobody has"} to sign in again, and a sign-out leaves no session valid without an error`, (t) =>
+      it(`${order}: only where a host may send an old copy has anybody to sign in again, and a sign-out leaves no session valid without an error`, (t) =>
         check(t, "states", async (add) => {
           for (const placed of placements) {
             const jar = browserWith(placed, placed.chunks ? chunks : whole);
@@ -29,12 +26,42 @@ for (const [whose, user] of Object.entries(people)) {
               answer.receive();
               who.push(answer.who);
             }
-            // The other session is of somebody else: there is none to go on with.
-            const mayBeNobody = user !== undefined && isBlind(placed);
-            const wrong = [who.includes(undefined) && !mayBeNobody ? `nobody: ${who}` : "", await signOutOfBoth(jar)];
+            const wrong = [who.includes(undefined) && !maySendAnOldCopy(placed) ? `nobody: ${who}` : "", await signOutOfBoth(jar)];
             add(placed.what, { wrong: wrong.filter(Boolean).join("; ") });
           }
         }));
     }
   });
 }
+
+// The other host has only the copy before the last one, of the domain. Supabase takes it once more, but
+// not when the last one has been used by then: so the host that has both sends the one before too.
+describe("one session, whose newest copy only one of two hosts has", async () => {
+  const all = [await versions(0), await versions(3000)];
+  for (const [other, places] of Object.entries({
+    dashboard: [[HOME, "a"], ["", "A"]],
+    home: [[DASHBOARD, "a"], ["", "A"]],
+  } satisfies Record<string, Placed["places"]>)) {
+    for (const order of [[HOME, DASHBOARD], [DASHBOARD, HOME]]) {
+      it(`${other} has the one before, and ${order[0]} answers first: both have the visitor`, async () => {
+        for (const sessions of all) {
+          const { A, a } = sessions;
+          const jar = browserWith({ what: "", places, chunks: false }, { A: A!, a: a! });
+          const who: (string | undefined)[] = [];
+          for (const go of order.map((host) => visit(jar, host))) {
+            const answer = await go();
+            answer.receive();
+            who.push(answer.who);
+          }
+          for (const host of order) {
+            const answer = await visit(jar, host)();
+            answer.receive();
+            who.push(answer.who);
+          }
+          assert.ok(!who.includes(undefined), String(who));
+          assert.equal(await signOutOfBoth(jar), "");
+        }
+      });
+    }
+  }
+});

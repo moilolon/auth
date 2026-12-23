@@ -30,15 +30,14 @@ for (const ofDomain of "-aAbB") for (const ofHome of "-aAbB") for (const ofDashb
 }
 
 /**
- * Whether a host reads an old copy of a session whose newest one only the other host has, in a cookie of
- * its own. When both are asked for at once it cannot know, and Supabase ends a session for that.
+ * Whether a host may send an old copy of a session while the other sends the newest: the last cookie it
+ * has is an old one, and nothing says that the other host has the newest. When both are asked for at
+ * once Supabase may end the session for that, as with 0.1.7.
  */
-export const isBlind = ({ places }: Placed): boolean =>
+export const maySendAnOldCopy = ({ places }: Placed): boolean =>
   [HOME, DASHBOARD].some((host) => {
-    const seen = places.filter(([place]) => place === "" || place === host).map(([, version]) => version);
-    const last = seen.at(-1) ?? "";
-    const newest = last.toLowerCase();
-    return last !== newest && !seen.includes(newest) && places.some(([, version]) => version === newest);
+    const last = places.filter(([place]) => place === "" || place === host).at(-1)?.[1] ?? "";
+    return last !== last.toLowerCase() && places.some(([, version]) => version === last.toLowerCase());
   });
 
 function permutations<T>(list: T[]): T[][] {

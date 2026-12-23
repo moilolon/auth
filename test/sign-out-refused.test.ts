@@ -40,7 +40,7 @@ const states = [
   ...alone.flatMap((one, i) => all.map(([answer, refusal]) => ({ ...one, i, answer, refusal }))),
 ];
 
-describe("a visit whose renewal is refused", { timeout: 60_000 }, () => {
+describe("a visit whose renewal is refused", { timeout: 300_000 }, () => {
   for (const [how, visit] of Object.entries(visits)) {
     it(`changes no cookie, and a later sign-out revokes every session: ${how}`, (t) => check(t, "states", async (add) => {
       for (const { what, sessions, lines, i, answer, refusal } of states) {

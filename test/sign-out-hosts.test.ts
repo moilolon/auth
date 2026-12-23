@@ -1,13 +1,11 @@
 // Two hosts of the domain visited in turns, an hour between. Neither sees the cookie the other one has
 // for itself alone, so whatever a visit did to a session it takes for left over could sign the visitor
 // out of the other host. From no state may that happen, nor may a sign-out miss a session.
-import { after, before, describe, it, mock } from "node:test";
+import { describe, it, mock } from "node:test";
 import { check } from "./sign-out-harness.ts";
 import { browserWith, DASHBOARD, HOME, people, placements, signOutOfBoth, versions, visit } from "./sign-out-hosts-harness.ts";
 
 // The time limit too: what a busy machine takes would sign somebody out.
-before(() => mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() }));
-after(() => mock.timers.reset());
 
 for (const [whose, user] of Object.entries(people)) {
   describe(`two sessions of ${whose}, and two hosts in turns`, async () => {

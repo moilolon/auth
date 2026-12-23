@@ -237,7 +237,7 @@ export async function sessionsAtSupabase() {
     refreshes.set(refresh_token, { id, user, options });
     // What matters of the order is that `session_id` comes after `exp`, and what may make a token
     // long (`user_metadata`), between the two or, with a hook, after them.
-    const claims = { sub: user, exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
+    const claims = { sub: user, iat: exp - (options.life ?? 3600), exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
     const access_token = await signToken(key, claims, key.kid, hook);
     issued.set(access_token, { id, user, exp, refresh: refresh_token });
     const held = { id: user, user_metadata: { text: id.padEnd(size.size ?? 0, id) } };
