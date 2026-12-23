@@ -88,7 +88,9 @@ A sign-out revokes at Supabase every session it finds in those same places, not 
 client reads: the two of a browser that holds a cookie of the host alone and another of the domain,
 and one renewed earlier in the same route (`getSession`, `requireRole`, `createClient`). It revokes
 them all at once, so they share the time limit below. What a cookie says of itself is never a reason
-to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive.
+to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive. A
+sign-out ends up to 33 sessions one by one. If a browser ever holds more, it signs the people the rest
+belong to out of every device, whatever the scope.
 
 When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. If
 Supabase says that session is over, it goes on with another one of the same person, never with one of
@@ -99,19 +101,19 @@ does a copy of the one it goes on with, until its next renewal. Only a sign-out 
 cookies hold, and removes them.
 
 A site may hold a cookie of its own host from before `AUTH_COOKIE_DOMAIN`, of somebody else than the one
-of the domain. The page then goes on with the person that site was showing: it leaves their id, and no
-token, in a cookie of that host alone, `sb-<ref>-auth-token-person`, until they have no session or
-somebody signs in there.
+of the domain. The page then goes on with the person that site was showing: it leaves the id of their
+session, and no token, in a cookie of that host alone, `sb-<ref>-auth-token-person`. It counts until that
+session is signed out or over, or until somebody signs in on any of the sites.
 
 A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as an access token lasts (an
 hour by default). It has the ids of the sessions it signed out and no token: if a page that was still
 loading writes one of them back, the next one asks Supabase before it believes it.
 
-`signOut()` returns an error whenever a session of the browser may still be valid: a call failed,
-Supabase refused one for something other than the end of its session (a hook, a ban, a gateway, a refresh
-token that had been used), or somebody other than Supabase answered it. The cookies are removed all the
-same. There is no error when
-Supabase says that a session was already over, when nobody ever had the one a forged cookie says, or
+`signOut()` returns an error whenever a session the browser sent with that request may still be valid (a
+site is not sent the cookies of another site's own host): a call failed, Supabase refused one for
+something other than the end of its session (a hook, a ban, a gateway, a refresh token that had been
+used), or somebody other than Supabase answered it. The cookies are removed all the same. There is no
+error when Supabase says that a session was already over, when nobody ever had the one a forged cookie says, or
 when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
 `local`). It does not throw for what the cookies hold.
 
