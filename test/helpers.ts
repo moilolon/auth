@@ -190,6 +190,8 @@ export interface SessionOptions extends SessionSize {
   user?: string;
   /** How long a live token has left. */
   life?: number;
+  /** How long ago an expired one ran out. */
+  ago?: number;
   /** The size of the session once renewed. By default, the same. */
   after?: SessionSize;
   /** The claims in the order a `custom_access_token_hook` leaves them: by name. */
@@ -216,12 +218,14 @@ export function cookiesOf(accessToken: string, extra: Record<string, unknown>): 
 export async function sessionsAtSupabase() {
   const key = await makeKey();
   // What it ever issued: whose each access token is, and each refresh token.
-  const issued = new Map<string, { id: string; user: string; exp: number }>();
+  const issued = new Map<string, { id: string; user: string; exp: number; refresh: string }>();
   const refreshes = new Map<string, { id: string; user: string; options: SessionOptions }>();
   const spent = new Set<string>();
   const valid = new Map<string, string>(); // The user of each session.
   const revoked: string[] = [];
+  const active = new Map<string, { refresh: string; parent?: string }>(); // Of each session, with `families`.
   let reuse = false;
+  let families = false;
   let count = 0;
   const now = () => Math.floor(Date.now() / 1000);
 
@@ -232,16 +236,16 @@ export async function sessionsAtSupabase() {
     refreshes.set(refresh_token, { id, user, options });
     // What matters of the order is that `session_id` comes after `exp`, and what may make a token
     // long (`user_metadata`), between the two or, with a hook, after them.
-    const claims = { sub: user, exp, jti: count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
+    const claims = { sub: user, exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
     const access_token = await signToken(key, claims, key.kid, hook);
-    issued.set(access_token, { id, user, exp });
+    issued.set(access_token, { id, user, exp, refresh: refresh_token });
     const held = { id: user, user_metadata: { text: id.padEnd(size.size ?? 0, id) } };
     return { access_token, token_type: "bearer", expires_in: 3600, expires_at: exp, refresh_token, user: held };
   }
 
   async function issue(id: string, kind: Kind, options: SessionOptions = {}): Promise<HeldSession> {
-    const { life = 3600, user = SOMEONE } = options;
-    const exp = kind === "live" || kind === "closed" ? now() + life : now() - 60;
+    const { life = 3600, ago = 60, user = SOMEONE } = options;
+    const exp = kind === "live" || kind === "closed" ? now() + life : now() - ago;
     const { access_token, ...rest } = await tokens(id, exp, options, options);
     return { id, kind, user, token: access_token, cookies: cookiesOf(access_token, rest) };
   }
@@ -252,6 +256,19 @@ export async function sessionsAtSupabase() {
       const { refresh_token } = body as { refresh_token: string };
       const { id = "", options = {} } = refreshes.get(refresh_token) ?? {};
       if (!valid.has(id)) return json(400, { code: "refresh_token_not_found", message: "Not found" });
+      if (families) {
+        const { refresh, parent } = active.get(id) ?? {};
+        if (refresh && refresh_token === parent) {
+          return json(200, { ...(await tokens(id, now() + 3600, options.after ?? options, options)), refresh_token: refresh });
+        }
+        if (refresh_token !== refresh) {
+          valid.delete(id);
+          return json(400, { code: "refresh_token_already_used", message: "Used" });
+        }
+        const renewed = await tokens(id, now() + 3600, options.after ?? options, options);
+        active.set(id, { refresh: renewed.refresh_token, parent: refresh_token });
+        return json(200, renewed);
+      }
       if (spent.has(refresh_token) && !reuse) return json(400, { code: "refresh_token_already_used", message: "Used" });
       spent.add(refresh_token);
       return json(200, await tokens(id, now() + 3600, options.after ?? options, options));
@@ -273,20 +290,31 @@ export async function sessionsAtSupabase() {
     issue,
     /**
      * With `again`, a refresh token already used is good again, as in the interval Supabase allows
-     * for it; without it, good once.
+     * for it; without it, good once. With `families`, as Supabase does after that interval: the one
+     * used last gives the one it gave, and an older one ends the session.
      */
-    start(sessions: HeldSession[], again = false) {
+    start(sessions: HeldSession[], again: boolean | "families" = false) {
       valid.clear();
       spent.clear();
       revoked.length = 0;
       calls.length = 0;
-      reuse = again;
+      reuse = again === true;
+      families = again === "families";
+      active.clear();
+      for (const { id, token } of sessions) active.set(id, { refresh: issued.get(token)?.refresh ?? "" });
       for (const { id, kind, user } of sessions) if (kind === "live" || kind === "expired") valid.set(id, user);
     },
     /** The session a call to renew or to sign out is about, if its token is one it issued. */
     sessionOf(init?: RequestInit): string | undefined {
       const token = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
       return issued.get(token)?.id ?? refreshes.get(JSON.parse(String(init?.body ?? "{}")).refresh_token)?.id;
+    },
+    /** The session an access token is of, if it issued it. */
+    idOf: (accessToken = ""): string | undefined => issued.get(accessToken)?.id,
+    /** Whether a refresh token was used, when that makes it no good. */
+    isSpent(refreshToken = "") {
+      const { refresh, parent } = active.get(refreshes.get(refreshToken)?.id ?? "") ?? {};
+      return families ? refreshToken !== refresh && refreshToken !== parent : !reuse && spent.has(refreshToken);
     },
     valid,
     revoked,

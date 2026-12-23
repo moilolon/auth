@@ -1,7 +1,8 @@
-// The sign-outs of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`, `sign-out-chunks`,
-// `sign-out-forged`, `sign-out-malformed`, `sign-out-visits` and
-// the ones that go on its name, `sign-out-many` and `sign-out-refused`: each one from a cookie jar with browser rules, through
-// Next.js's own `cookies()`. They are several files so that they run at the same time.
+// The sign-outs and the visits of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`,
+// `sign-out-chunks`, `sign-out-forged`, `sign-out-malformed`, `sign-out-many`, `sign-out-refused`, and
+// `sign-out-visits` and `sign-out-renewals` with the ones that go on their names: each one from a
+// cookie jar with browser rules, through Next.js's own `cookies()`. They are several files so that
+// they run at the same time.
 import assert from "node:assert/strict";
 import { after, before, describe, it, mock, type TestContext } from "node:test";
 import "next/dist/server/node-environment-baseline.js"; // First: the two storages need it.
@@ -10,7 +11,10 @@ import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-asyn
 import { createRequestStoreForAPI } from "next/dist/server/async-storage/request-store.js";
 import { appendMutableCookies } from "next/dist/server/web/spec-extension/adapters/request-cookies.js";
 import { NextRequest, NextResponse } from "next/server.js";
+import { lengthOf, MAX_KEPT_LENGTH } from "../src/client.ts";
+import { isKeptCookie, isSessionCookie } from "../src/cookies.ts";
 import { createClient, createRouteClient, getSession, updateSession } from "../src/next.ts";
+import { keptSessions, readStoredSession, storedSessions, type Cookie } from "../src/stored-session.ts";
 import {
   browserJar,
   COOKIE_NAME,
@@ -159,7 +163,7 @@ export interface SignOutOptions {
   /** How it fails: a status, or 0 for a network error. */
   status?: number;
   /** Whether a refresh token is good again after it was used. */
-  again?: boolean;
+  again?: boolean | "families";
   /** The `Cookie` header, instead of the one a browser that got `lines` sends. */
   header?: string;
   /** What happens in the browser before the sign-out. */
@@ -187,6 +191,7 @@ export async function signOut(
   let inProxy = true;
   let asked = false; // Whether the sign-out has been asked for, and whether the call failed then.
   let failedThen = false;
+  let endedBefore: string[] = []; // What a visit ended: the sign-out may ask for it again.
   let calls = 0;
   globalThis.fetch = async (input, init) => {
     if (!inProxy && !String(input).endsWith("jwks.json") && calls++ === failing) {
@@ -216,6 +221,7 @@ export async function signOut(
     if (route.first === "route") await createRouteClient(request, response).auth.getSession();
     const client = route.last === "jar" ? await createClient() : createRouteClient(request, response);
     asked = true;
+    endedBefore = [...supabase.revoked];
     ({ error } = await client.auth.signOut(scope === "global" ? undefined : { scope }));
   }));
   const left = jar.names().filter((name) => name.startsWith(COOKIE_NAME));
@@ -223,10 +229,11 @@ export async function signOut(
   // The session of the call that failed is still valid, or was over, the call was to say so and no
   // other call ended all the sessions of its user.
   const ofFailed = sessions.find(({ id }) => id === failed);
-  const over = ofFailed && ofFailed.kind !== "live" && ofFailed.kind !== "expired";
-  const allEnded = scope === "global" && sessions.some(({ id, user }) => user === ofFailed?.user && supabase.revoked.includes(id));
+  const over = ofFailed && ((ofFailed.kind !== "live" && ofFailed.kind !== "expired") || endedBefore.includes(ofFailed.id));
+  const endedNow = supabase.revoked.slice(endedBefore.length);
+  const allEnded = scope === "global" && sessions.some(({ id, user }) => user === ofFailed?.user && endedNow.includes(id));
   const open = failed !== undefined && (valid.includes(failed) || (over && failedThen && !allEnded));
-  const ended = scope === "global" && sessions.some(({ id, user }) => user === sameUser.user && supabase.revoked.includes(id));
+  const ended = scope === "global" && sessions.some(({ id, user }) => user === sameUser.user && endedNow.includes(id));
   const wrong = [
     ...(left.length ? [`cookies left: ${left}`] : []),
     ...(valid.some((id) => id !== failed) ? [`still valid: ${valid}`] : []),
@@ -246,54 +253,155 @@ export interface Case {
 // The sign-out itself is of other files: here, the two places its request may come from.
 export const signOuts = routes.filter(({ name }) => name.startsWith("createRouteClient, "));
 
+/** What a visit did, for the tests that count: see `watch`. */
+export interface Watched {
+  wrong: string[];
+  /** The calls to renew, to sign out and to ask for the user. */
+  calls: { renewals: number; signOuts: number; users: number };
+  /** How long the `Cookie` header was before it and is after it. */
+  header: [before: number, after: number];
+}
+
+const isSession = ({ name }: Cookie) => isSessionCookie(name, SUPABASE_URL);
+const isKept = ({ name }: Cookie) => isKeptCookie(name, SUPABASE_URL);
+
 /**
- * Visits, signs out, and says what was wrong of either: a visit asks for nothing but what it reads,
- * and changes a cookie only after a renewal.
+ * Makes one of `visits` and says what was wrong of it:
+ * - with no renewal it changes nothing, and with one session it asks for nothing more;
+ * - the visitor goes on with the session that was read, unless it was over, and it is still valid;
+ * - it ends no session when the one read was over or forged, none it leaves in the browser and none of
+ *   somebody else, and every valid one it did not end is still there;
+ * - the kept cookies fit in their limit, none is of a session that is over (but with `mayKeepDead`)
+ *   and none is of one the session cookies hold as well (but with `mayHoldTwice`).
  */
+export async function watch(jar: Jar, how: string, { mayKeepDead = false, mayHoldTwice = false } = {}): Promise<Watched> {
+  const wrong: string[] = [];
+  const cookies = () => jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value }));
+  // By the token, as a forged one may say it is of any.
+  const idOf = ({ accessToken = "" } = {}) => supabase.idOf(accessToken) ?? "";
+  const current = (all: Cookie[]) => idOf(readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL));
+  const [had, all, before, valid] = [jar.entries(), cookies(), jar.header().length, new Map(supabase.valid)];
+  const [calls, revoked] = [supabase.calls.length, supabase.revoked.length];
+  await visits[how]!(jar);
+  const paths = supabase.calls.slice(calls).map(({ url }) => new URL(url).pathname.replace("/auth/v1/", ""));
+  const count = (path: string) => paths.filter((one) => one === path).length;
+  const made = { renewals: count("token"), signOuts: count("logout"), users: count("user") };
+  const ended = supabase.revoked.slice(revoked);
+  const after = cookies();
+  const now = new Map(jar.entries());
+  const changed = had.filter(([key, value]) => now.get(key) !== value).map(([key]) => key);
+  if (made.renewals === 0 && (changed.length > 0 || now.size !== had.length || paths.some((path) => !path.includes("jwks")))) {
+    wrong.push(`with no renewal, changed ${changed} and called ${paths}`);
+  }
+  const held = storedSessions([all.filter(isSession)], SUPABASE_URL);
+  const ids = new Set(held.map(idOf));
+  const [was, is] = [current(all), current(after)];
+  const isGood = valid.has(was) && !supabase.isSpent(readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL)?.refreshToken);
+  if ((held.length < 2 || (ids.size < 2 && isGood)) && made.signOuts + made.users > 0) wrong.push(`called ${paths} for one session`);
+  // Each of the two clients of a visit may ask for each of the others: twice, with its renewal.
+  if (made.signOuts + made.users > 2 * held.length || made.renewals > 2 * (held.length + 1)) wrong.push(`called ${paths}`);
+  if (isGood && (is !== was || !supabase.valid.has(was))) wrong.push(`${was} was reading, ${is || "nobody"} goes on`);
+  const [stored, kept] = [storedSessions([after.filter(isSession)], SUPABASE_URL), keptSessions([after], SUPABASE_URL)];
+  const left = [...stored, ...kept].map(idOf);
+  if (ended.some((id) => left.includes(id))) wrong.push(`ended ${ended} and left it`);
+  if (ended.length > 0 && !valid.has(was)) wrong.push(`ended ${ended} for a session that was over`);
+  if (ended.some((id) => valid.get(id) !== valid.get(was))) wrong.push(`ended ${ended}, of somebody else`);
+  const lost = [...ids].filter((id) => supabase.valid.has(id) && !left.includes(id));
+  if (lost.length > 0) wrong.push(`lost ${lost}`);
+  if (lengthOf(after.filter(isKept)) > MAX_KEPT_LENGTH) wrong.push("kept too much");
+  const dead = kept.filter((one) => !supabase.valid.has(idOf(one)));
+  if (dead.length > 0 && !mayKeepDead) wrong.push(`kept ${dead.map(({ id }) => id)}, over`);
+  const twice = kept.filter(({ id }) => stored.some((one) => one.id === id && !one.isMix));
+  if (twice.length > 0 && !mayHoldTwice) wrong.push(`holds ${twice.map(({ id }) => id)} twice`);
+  return { wrong, calls: made, header: [before, jar.header().length] };
+}
+
+// Through `cookies()` a session that is over does not take the cookies of the host alone.
+export const leavesHostOnly = (how: string) => how === "getSession in a route";
+
+/** Makes some visits, signs out, and says what was wrong of either. */
 export async function visitAndSignOut(
   { sessions, lines }: Pick<Case, "sessions" | "lines">,
   how: string,
   times: number,
   route: Route = signOuts[0]!,
+  mayKeepDead = leavesHostOnly(how),
+  again?: SignOutOptions["again"],
 ): Promise<{ wrong: string }> {
   const wrong: string[] = [];
   const before = async (jar: Jar) => {
     for (let i = 0; i < times; i++) {
-      const [had, calls] = [jar.entries(), supabase.calls.length];
-      await visits[how]!(jar);
-      const now = new Map(jar.entries());
-      const changed = had.filter(([key, value]) => now.get(key) !== value).map(([key]) => key);
-      const made = supabase.calls.slice(calls).map(({ url }) => url);
-      const renewed = made.some((url) => url.includes("/auth/v1/token"));
-      if (made.some((url) => url.includes("/auth/v1/logout"))) wrong.push("signed out");
-      if (!renewed && (changed.length > 0 || now.size !== had.length)) wrong.push(`changed with no renewal: ${changed}`);
-      // Through `cookies()` nothing says that the one of the host alone is of the session read.
-      const ofHost = changed.filter((key) => !key.includes(" ."));
-      if (how === "getSession in a route" && ofHost.length > 0) wrong.push(`changed of the host: ${ofHost}`);
+      wrong.push(...(await watch(jar, how, { mayKeepDead, mayHoldTwice: leavesHostOnly(how) })).wrong);
     }
   };
-  const result = await signOut(sessions, lines, route, { before });
+  const result = await signOut(sessions, lines, route, { before, again });
   return { wrong: [...wrong, result.wrong].filter(Boolean).join("; ") };
 }
 
 /**
  * Two sessions of each of `kinds`, stored in each of the ways given, and each in each place. They
- * are of one person, or with `apart` of two.
+ * are of one person, or with `apart` of two, and their tokens do not run out in the same second.
  */
 export async function everyPair(kinds: Kind[], shapes: Record<string, SessionOptions>, apart = false): Promise<Case[]> {
-  const every = (id: string, user?: string) =>
+  const every = (id: string, exp: SessionOptions, user?: string) =>
     Promise.all(kinds.flatMap((kind) =>
       Object.entries(shapes).map(async ([shape, size]) => ({
         what: `${kind} ${shape}`,
-        session: await supabase.issue(id, kind, { user, ...size }),
+        session: await supabase.issue(id, kind, { user, ...exp, ...size }),
       })),
     ));
-  const [first, second] = [await every("a"), await every("b", apart ? "user-of-b" : undefined)];
+  const [first, second] = [await every("a", {}), await every("b", { life: 3500, ago: 75 }, apart ? "user-of-b" : undefined)];
   return first.flatMap((a) => second.flatMap((b) => [["", DOMAIN], [DOMAIN, ""]].map(([placeA = "", placeB = ""]) => ({
     what: `${a.what} of the ${placeA ? "domain" : "host"}, then ${b.what}`,
     sessions: [a.session, b.session],
     lines: [...linesOf(a.session.cookies, placeA), ...linesOf(b.session.cookies, placeB)],
   }))));
+}
+
+export const RENEWALS = 20;
+
+/**
+ * Makes a visit an hour, each of which renews the session, and signs out: says what was wrong and how
+ * the header went. `Date` has to be a mock. With `fails`, that is what Supabase answers in the visits
+ * to a sign-out and about a user. `mayAdd` is what the header may take over what the browser sent.
+ */
+export async function renewals(
+  { sessions, lines }: Pick<Case, "sessions" | "lines">,
+  how: string,
+  i: number,
+  mayKeepDead: boolean,
+  fails?: () => Response,
+  mayAdd = leavesHostOnly(how) ? MAX_KEPT_LENGTH : 0,
+) {
+  const wrong: string[] = [];
+  const sizes: number[] = [];
+  let [signedOut, asked] = [0, 0];
+  const start = Date.now();
+  const before = async (jar: Jar) => {
+    for (let n = 0; n < RENEWALS; n++) {
+      const working = globalThis.fetch;
+      if (fails) {
+        globalThis.fetch = async (input, init) => (/\/(logout|user)/.test(String(input)) ? fails() : working(input, init));
+      }
+      const { wrong: ofVisit, calls, header } = await watch(jar, how, { mayKeepDead: mayKeepDead || leavesHostOnly(how), mayHoldTwice: leavesHostOnly(how) });
+      globalThis.fetch = working;
+      if (n === 0) sizes.push(header[0]);
+      sizes.push(header[1]);
+      signedOut += calls.signOuts;
+      asked += calls.users;
+      if (ofVisit.length > 0) wrong.push(`visit ${n}: ${ofVisit}`);
+      mock.timers.tick(3700_000);
+    }
+  };
+  const result = await signOut(sessions, lines, signOuts[i % 2]!, { before, again: "families" });
+  mock.timers.setTime(start);
+  const [sent = 0, ...rest] = sizes;
+  // The tokens keep their length here, so the renewed session does not grow. What is kept took more in
+  // the session cookies it came in, except where those stay.
+  if (Math.max(...rest) > sent + mayAdd) wrong.push(`grew: ${sizes}`);
+  // Once each session has been renewed, no visit adds a character. The first may only be of a live one.
+  if (rest.slice(2).some((size, n) => size > rest[n + 1]!)) wrong.push(`rises: ${sizes}`);
+  return { wrong: [...wrong, result.wrong].filter(Boolean).join("; "), sizes, signedOut, asked };
 }
 
 /** Runs the cases, and says how many there were and which went wrong. */

@@ -90,16 +90,20 @@ and one renewed earlier in the same route (`getSession`, `requireRole`, `createC
 them all at once, so they share the time limit below. What a cookie says of itself is never a reason
 to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive.
 
-When a page has to write over the cookies of one of those sessions to renew another, or to remove
-one that is over, it first copies its tokens to a cookie of their own
-(`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's). Only a sign-out reads
-those cookies: it revokes what they hold and removes them.
+When a page renews the session it reads and the browser holds another one of the same person, it
+leaves the browser with the one renewed and revokes the other, which nobody could use any more. That
+shares the time limit of the renewal. When it cannot (the call fails, the other session is of
+somebody else, or the one it read was over), and the other may still be valid, its tokens go to a
+cookie of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's). Only
+a sign-out reads those cookies: it revokes what they hold and removes them. All together they take
+4,000 characters of the `Cookie` header at most.
 
-`signOut()` returns an error when a session may still be valid at Supabase: a call failed or was
-refused, or the browser sent more sessions than it revokes at once (nine). The cookies are removed
-all the same. There is no error when Supabase says that a session was already over, or when another
-of the calls ended it (one is enough for all the sessions of a person, unless the scope is `local`).
-It does not throw for what the cookies hold.
+`signOut()` returns an error when a call failed, when Supabase refused one for something other than
+the token itself or the end of its session (a hook, a ban, a gateway), or when the browser sent more
+sessions than it revokes at once (nine). The cookies are removed all the same. There is no error
+when Supabase says that a session was already over or that a token is not good (`bad_jwt`, the
+answer to a forged cookie), or when another of the calls ended it (one is enough for all the
+sessions of a person, unless the scope is `local`). It does not throw for what the cookies hold.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the

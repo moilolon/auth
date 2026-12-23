@@ -64,8 +64,9 @@ export async function createClient(): Promise<SupabaseClient> {
     setAll: (list) => {
       try {
         for (const { name, value, options } of list) jar.set(name, value, options);
+        return true;
       } catch {
-        // A server component: see above.
+        return false; // A server component: see above.
       }
     },
     seen: async () => [parseCookieHeader(incoming.get("cookie"))],
@@ -172,14 +173,16 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // reads also removes the cookies of another one stored in another way (one whole, one in chunks).
   // A sign-out in the page has to know of every session the browser sent, so when there was one
   // that is not the one read here, they go on as a visit keeps them, each in a cookie of its own: the
-  // chunks as they came would be put together with the ones of the renewed session. One more than a
+  // chunks as they came would be put together with the ones of the renewed session. Not the ones that
+  // this visit ended. One more than a
   // sign-out revokes is enough for it to say that there were too many. The names that are no longer
   // there go on empty, for the sign-out to remove them all: Next.js drops the ones it cannot decode.
   const all = parseCookieHeader(request.headers.get("cookie"));
   const sent = all.filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
   const forwardedCookies = async () => {
     const read = readStoredSession([...sent].reverse(), config.supabaseUrl);
-    const sessions = storedSessions([sent], config.supabaseUrl);
+    const sessions = storedSessions([sent], config.supabaseUrl)
+      .filter((session) => !state.gone?.some((one) => isSame(one, session)));
     const others = sessions.some((session) => !read || !isSame(session, read));
     const toKeep = others ? sessions.slice(0, MAX_OTHER_SESSIONS + 1) : [];
     const kept = (await Promise.all(toKeep.map((session) => keptCookiesOf(session, config.supabaseUrl)))).flat();

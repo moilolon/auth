@@ -29,6 +29,17 @@ export interface StoredSession extends TokenClaims {
   refreshToken: string;
   /** The `expires_at` of the cookie, which supabase-js goes by. */
   expiresAt?: number;
+  /**
+   * It is chunks of others put together: its `expires_at` is not the `exp` of its token, and each of
+   * its chunks is of another one where they are the same, as Supabase gives them. So it is no
+   * session of its own. One that no other explains is not marked, as it might be.
+   */
+  isMix?: boolean;
+  /**
+   * One cookie has both tokens, so whoever wrote it had the two. Chunks of two sessions, or a chunk
+   * somebody planted before the real next one, may put together the tokens of different ones.
+   */
+  isOfOnePiece?: boolean;
 }
 
 // How many characters of one list are tried, for a header made to be expensive: some 50 ms. One of
@@ -149,40 +160,83 @@ export const storedSessions = (lists: Cookie[][], supabaseUrl: string): StoredSe
   sessionsNamed(sessionCookieName(supabaseUrl), lists, decode);
 
 /** The sessions a visit has kept in the lists. */
-export function keptSessions(lists: Cookie[][], supabaseUrl: string): StoredSession[] {
+export const keptSessions = (lists: Cookie[][], supabaseUrl: string): StoredSession[] =>
+  keptNames(lists, supabaseUrl).flatMap((name) => sessionsNamed(name, lists, decodeKept));
+
+/** The names of the cookies, chunks too, that keep nothing but the session with this `session_id`. */
+export function keptNamesOf(id: string, lists: Cookie[][], supabaseUrl: string): string[] {
+  const own = keptNames(lists, supabaseUrl).filter((name) => {
+    const sessions = sessionsNamed(name, lists, decodeKept);
+    return sessions.length > 0 && sessions.every((session) => session.id === id);
+  });
+  return [...new Set(lists.flat().map(({ name }) => name))].filter((name) => own.includes(withoutChunk(name)));
+}
+
+const withoutChunk = (name: string) => name.replace(/\.\d+$/, "");
+
+function keptNames(lists: Cookie[][], supabaseUrl: string): string[] {
   const names = lists.flat().map(({ name }) => name).filter((name) => isKeptCookie(name, supabaseUrl));
-  const wholes = new Set(names.map((name) => name.replace(/\.\d+$/, "")));
-  return [...wholes].flatMap((name) => sessionsNamed(name, lists, decodeKept));
+  return [...new Set(names.map(withoutChunk))];
 }
 
 function sessionsNamed(name: string, lists: Cookie[][], read: typeof decode): StoredSession[] {
   const found: StoredSession[] = [];
-  const add = (value: string): void => {
-    const session = read(value);
-    if (session && !found.some((one) => isSame(one, session))) found.push(session);
-  };
   for (const cookies of lists) {
+    const ofList: { session: StoredSession; chunks: string[] }[] = [];
+    const add = (value: string, chunks: string[] = []): void => {
+      const session = read(value);
+      if (session) ofList.push({ session, chunks });
+    };
     let tried = 0;
     const values = (wanted: string) =>
       [...new Set(cookies.filter((cookie) => cookie.name === wanted && cookie.value).map(({ value }) => value))];
     for (const value of values(name)) add(value);
-    let starts = [""];
+    let starts: string[][] = [[]];
     for (let i = 0; starts.length > 0; i++) {
       const chunks = values(`${name}.${i}`);
-      const unfinished: string[] = [];
+      const unfinished: string[][] = [];
       for (const [start, chunk] of pairs(starts, chunks)) {
-        const value = start + chunk;
+        const all = [...start, chunk];
+        const value = all.join("");
         tried += value.length;
         if (tried > MAX_TRIED) break; // Of this list: the session may be in the next one.
-        add(value);
-        if (chunk.length === MAX_CHUNK_SIZE) unfinished.push(value);
+        add(value, all);
+        if (chunk.length === MAX_CHUNK_SIZE) unfinished.push(all);
       }
       starts = unfinished;
+    }
+    const isAsGiven = ({ expiresAt, exp }: StoredSession) => expiresAt === exp;
+    const given = ofList.filter(({ session }) => isAsGiven(session));
+    for (const { session, chunks } of ofList) {
+      const isMix = chunks.length > 1 && !isAsGiven(session) &&
+        chunks.every((chunk, i) => given.some((one) => one.chunks[i] === chunk));
+      const isOfOnePiece = chunks.length <= 1 || hasBoth(chunks[0] ?? "", session);
+      const same = found.find((one) => isSame(one, session));
+      if (!same) found.push({ ...session, isMix, isOfOnePiece });
+      else {
+        same.isMix &&= isMix;
+        same.isOfOnePiece ||= isOfOnePiece;
+      }
     }
   }
   return found;
 }
 
-function* pairs(starts: string[], chunks: string[]): Generator<[start: string, chunk: string]> {
+// Whether the first chunk of a session has its two tokens. The chunk may end in the middle of a
+// character, so it is read as bytes: the tokens are plain letters.
+function hasBoth(chunk: string, { accessToken, refreshToken }: StoredSession): boolean {
+  let text = chunk;
+  if (chunk.startsWith("base64-")) {
+    const encoded = chunk.slice("base64-".length).replaceAll("-", "+").replaceAll("_", "/");
+    try {
+      text = atob(encoded.slice(0, encoded.length - (encoded.length % 4)));
+    } catch {
+      return false;
+    }
+  }
+  return text.includes(`"${accessToken}"`) && text.includes(`"${refreshToken}"`);
+}
+
+function* pairs<T>(starts: T[], chunks: string[]): Generator<[start: T, chunk: string]> {
   for (const start of starts) for (const chunk of chunks) yield [start, chunk];
 }
