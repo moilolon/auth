@@ -137,9 +137,11 @@ export const hang = () => new Promise<Response>(() => {});
  * Runs something with a clock of its own, and says how long it took by it. Time only goes on when nothing
  * is left to do but wait for it, so what a busy machine takes does not count. A signature is checked in
  * another thread, so the ones on their way are counted. `later` puts the clock on before it starts: past
- * ten minutes, neither this package nor supabase-js has the signing keys any more.
+ * ten minutes, neither this package nor supabase-js has the signing keys any more. Of several timers that end
+ * together, what each one sets off is done before the next runs, as in Node.js: the first to be set is the
+ * first to run, or with `isReversed` the last, as when the milliseconds of a real clock put it before.
  */
-export async function timed<T>(run: () => Promise<T>, later = 0): Promise<{ value: T; took: number }> {
+export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = false): Promise<{ value: T; took: number }> {
   let checking = 0;
   const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
   const mocks = (["verify", "importKey", "digest", "sign"] as const).map((name) => {
@@ -154,20 +156,30 @@ export async function timed<T>(run: () => Promise<T>, later = 0): Promise<{ valu
   // When each timer is due, to go straight to the next one.
   const due = new Map<unknown, number>();
   const { setTimeout: set, clearTimeout: clear } = globalThis;
+  // The ones that are due, still to run.
+  const ending = new Map<unknown, () => void>();
   globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
-    const timer = set(() => (due.delete(timer), run(...args)), ms);
+    const timer = set(() => (due.delete(timer), ending.set(timer, () => run(...args))), ms);
     due.set(timer, Date.now() + ms);
     return timer;
   }) as never;
-  globalThis.clearTimeout = ((timer: never) => (due.delete(timer), clear(timer))) as never;
+  globalThis.clearTimeout = ((timer: never) => (due.delete(timer), ending.delete(timer), clear(timer))) as never;
   const start = Date.now();
   let isDone = false;
+  let idle = 0;
   try {
     const running = run().finally(() => void (isDone = true));
     running.catch(() => {});
     while (!isDone) {
       for (let quiet = 0; quiet < 20 && !isDone; quiet = checking > 0 ? 0 : quiet + 1) await new Promise(setImmediate);
-      if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - Date.now(), 0));
+      const [timer, end] = [...ending].at(isReversed ? -1 : 0) ?? [];
+      // Counted, not timed: however slow the machine is, this only grows while there is nothing to wait for.
+      idle = end || due.size > 0 ? 0 : idle + 1;
+      if (idle > 10_000) throw new Error("The run waits for something that no timer ends");
+      if (end) {
+        ending.delete(timer);
+        end();
+      } else if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - Date.now(), 0));
     }
     return { value: await running, took: Date.now() - start };
   } finally {
@@ -360,6 +372,11 @@ export async function sessionsAtSupabase() {
       for (const { id, token } of sessions) active.set(id, { refresh: issued.get(token)?.refresh ?? "", parent: active.get(id)?.refresh });
       for (const { id, kind, user } of sessions) if (kind === "live" || kind === "expired") valid.set(id, user);
     },
+    /** Somebody signs in: one more session, which is good from now on. */
+    add({ id, token, user }: HeldSession) {
+      active.set(id, { refresh: issued.get(token)?.refresh ?? "" });
+      valid.set(id, user);
+    },
     /** The session a call to renew or to sign out is about, if its token is one it issued. */
     sessionOf(init?: RequestInit): string | undefined {
       const token = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
@@ -386,13 +403,14 @@ export async function sessionsAtSupabase() {
 
 /**
  * The cookies of a session nobody issued, which says it is `session` and expires in `life` seconds:
- * the token is that one's with another `exp`, so its signature is wrong.
+ * the token is that one's with another `exp`, so its signature is wrong. `header` is what its header says
+ * instead, as one with no key.
  */
-export function forge(session: HeldSession, life: number, { size = 0, n = 0 } = {}): { name: string; value: string }[] {
+export function forge(session: HeldSession, life: number, { size = 0, n = 0, header: said }: { size?: number; n?: number; header?: object } = {}): { name: string; value: string }[] {
   const [header, payload = "", signature] = session.token.split(".");
   const exp = Math.floor(Date.now() / 1000) + life + n;
   const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString()), exp };
-  const token = [header, stringToBase64URL(JSON.stringify(claims)), signature].join(".");
+  const token = [said ? stringToBase64URL(JSON.stringify(said)) : header, stringToBase64URL(JSON.stringify(claims)), signature].join(".");
   return cookiesOf(token, { expires_at: exp, refresh_token: `forged${n}`, user: { id: session.user, text: "f".repeat(size) } });
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
 import { readSession } from "../src/session.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, type FakeSupabaseOptions, json, makeKey, memoryStore, sessionCookie, signToken, testConfig } from "./helpers.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, type FakeSupabaseOptions, json, makeKey, memoryStore, sessionCookie, signToken, testConfig, timed } from "./helpers.ts";
 
 const expiredAt = () => Math.floor(Date.now() / 1000) - 60;
 
@@ -18,11 +18,11 @@ async function run(token: NonNullable<FakeSupabaseOptions["token"]>) {
   const supabase = fakeSupabase({ keys: [key], token });
   const recorded = memoryStore([cookie]);
   const { client, state } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
-  const session = await readSession(client);
+  const { value: session, took } = await timed(() => readSession(client));
   // Let supabase-js notify its listeners, which is where @supabase/ssr writes the cookies.
   await new Promise((resolve) => setTimeout(resolve, 20));
   const refreshes = supabase.calls.filter((call) => call.url.includes("grant_type=refresh_token")).length;
-  return { session, recorded, state, refreshes };
+  return { session, recorded, state, refreshes, took };
 }
 
 const clears = (writes: { name: string; value: string; options: Record<string, unknown> }[]) =>
@@ -40,22 +40,20 @@ describe("a refresh that fails but does not say that the session is over leaves 
   });
 
   it("a network error: the cookie is not cleared, and it does not wait for retries", async () => {
-    const started = Date.now();
-    const { recorded, state, refreshes } = await run(() => {
+    const { recorded, state, refreshes, took } = await run(() => {
       throw new TypeError("fetch failed");
     });
     assert.equal(refreshes, 1, "no retry: supabase-js would wait up to 30 s");
-    assert.ok(Date.now() - started < 2000);
+    assert.equal(took, 0);
     assert.equal(state.transientFailure, true);
     assert.deepEqual(recorded.writes, []);
   });
 
   for (const status of [500, 502, 503, 504]) {
     it(`a ${status} from Supabase: the cookie is not cleared, with no retry`, async () => {
-      const started = Date.now();
-      const { recorded, state, refreshes } = await run(() => json(status, { message: "unavailable" }));
+      const { recorded, state, refreshes, took } = await run(() => json(status, { message: "unavailable" }));
       assert.equal(refreshes, 1, "no retry: supabase-js would wait up to 30 s");
-      assert.ok(Date.now() - started < 2000);
+      assert.equal(took, 0);
       assert.equal(state.transientFailure, true);
       assert.deepEqual(recorded.writes, []);
     });

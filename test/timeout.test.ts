@@ -34,25 +34,28 @@ describe("a call Supabase never answers", () => {
       return { cookie, supabase: fakeSupabase(options(key)) };
     }
 
-    it(`${name}: updateSession goes on, and writes no cookie`, { timeout: 5000 }, async () => {
+    it(`${name}: updateSession goes on, and writes no cookie`, async () => {
       const { cookie, supabase } = await setup();
       const request = new NextRequest("https://dashboard.moilolon.com/messages", {
         headers: { cookie: `${cookie.name}=${cookie.value}` },
       });
-      const { value: response } = await timed(() => updateSession(request, { fetch: supabase.fetch }));
+      const { value: response, took } = await timed(() => updateSession(request, { fetch: supabase.fetch }));
+      assert.equal(took, AUTH_TIMEOUT_MS);
       assert.equal(response.status, 200);
       assert.deepEqual(response.headers.getSetCookie(), []);
       assert.equal(supabase.calls.length, calls);
     });
 
-    it(`${name}: requireRole sends to the sign-in, and the cookie stays`, { timeout: 5000 }, async () => {
+    it(`${name}: requireRole sends to the sign-in, and the cookie stays`, async () => {
       const { cookie, supabase } = await setup();
       const recorded = memoryStore([cookie]);
       const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
       const redirect = (url: string): never => {
         throw new Error(url);
       };
-      await assert.rejects(timed(() => requireRoleWith(client, "owner", { config: testConfig(), redirect })), /moilolon\.com\/login/);
+      const { took } = await timed(() =>
+        assert.rejects(requireRoleWith(client, "owner", { config: testConfig(), redirect }), /moilolon\.com\/login/));
+      assert.equal(took, AUTH_TIMEOUT_MS);
       assert.deepEqual(recorded.writes, []);
     });
   }
@@ -70,14 +73,14 @@ describe("a call Supabase never answers", () => {
     assert.equal((failure as unknown as Error).name, "TimeoutError");
   });
 
-  it("the check of a token the keys cannot verify: no session, and the cookie stays", { timeout: 5000 }, async () => {
+  it("the check of a token the keys cannot verify: no session, and the cookie stays", async () => {
     const key = await makeKey();
     // No `kid`: supabase-js asks `/auth/v1/user` instead of verifying it with the keys.
     const cookie = sessionCookie(await signToken(key, { user_role: "owner" }, ""));
     const supabase = fakeSupabase({ user: hang });
     const recorded = memoryStore([cookie]);
     const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
-    assert.equal((await timed(() => readSession(client))).value, null);
+    assert.deepEqual(await timed(() => readSession(client)), { value: null, took: AUTH_TIMEOUT_MS });
     assert.equal(supabase.calls.length, 1);
     assert.ok(supabase.calls[0]?.url.endsWith("/auth/v1/user"));
     assert.deepEqual(recorded.writes, []);
@@ -126,7 +129,7 @@ describe("a call Supabase never answers", () => {
     });
   }
 
-  it("a sign-out from several sessions: all the calls at once, and an error", { timeout: 5000 }, async () => {
+  it("a sign-out from several sessions: all the calls at once, and an error", async () => {
     const key = await makeKey();
     const cookies = await Promise.all([1, 2, 3, 4].map(async (n) => sessionCookie(await signToken(key, { session_id: `${n}` }))));
     const supabase = fakeSupabase({ logout: hang });
@@ -138,7 +141,8 @@ describe("a call Supabase never answers", () => {
       return supabase.fetch(input, init);
     };
     const { client } = createSessionClient(testConfig(), { ...store, seen: async () => [cookies] }, { fetch });
-    const { value: { error } } = await timed(() => client.auth.signOut());
+    const { value: { error }, took } = await timed(() => client.auth.signOut());
+    assert.equal(took, AUTH_TIMEOUT_MS);
     assert.equal(error?.name, "AuthRetryableFetchError");
     assert.equal(asked, 4);
     assert.equal(supabase.calls.length, 4);
@@ -146,7 +150,9 @@ describe("a call Supabase never answers", () => {
     assert.ok(session.length > 0 && session.every(({ value }) => value === ""));
   });
 
-  it("covers a real fetch whose body never ends", { timeout: 5000 }, async () => {
+  // The only one by the clock of the machine, as nothing else ends a real socket. Its limit is 100 ms, and
+  // the runner's is there for a run that never ends: a slow machine does not reach it.
+  it("covers a real fetch whose body never ends", { timeout: 60_000 }, async () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);

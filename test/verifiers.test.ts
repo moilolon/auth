@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
-import { createSessionClient } from "../src/client.ts";
+import { AUTH_TIMEOUT_MS, createSessionClient } from "../src/client.ts";
 import { clearVerifiers, updateSession } from "../src/next.ts";
 import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, nameOf, sessionCookie, signToken, SUPABASE_URL, testConfig, timed } from "./helpers.ts";
 
@@ -93,14 +93,16 @@ for (const domain of [".moilolon.com", undefined]) {
     });
 
     for (const scope of ["global", "local"] as const) {
-      it(`a sign-out Supabase never answers (${scope}) ends, and removes the session and the verifiers`, { timeout: 5000 }, async () => {
+      it(`a sign-out Supabase never answers (${scope}) ends, and removes the session and the verifiers`, async () => {
         const key = await makeKey();
         const session = sessionCookie(await signToken(key));
         const recorded = memoryStore([session, ...[...VERIFIERS, ...OTHER].map((name) => ({ name, value: "x" }))]);
         const supabase = fakeSupabase({ keys: [key], logout: hang });
         const config = testConfig(domain ? { AUTH_COOKIE_DOMAIN: domain } : {});
         const { client } = createSessionClient(config, recorded.store, { fetch: supabase.fetch });
-        assert.ok((await timed(() => client.auth.signOut({ scope }))).value.error);
+        const { value, took } = await timed(() => client.auth.signOut({ scope }));
+        assert.ok(value.error);
+        assert.equal(took, AUTH_TIMEOUT_MS);
         assert.equal(supabase.calls.filter(({ url }) => url.includes("/logout")).length, 1);
         for (const name of [COOKIE_NAME, ...VERIFIERS]) {
           const last = recorded.writes.filter((write) => write.name === name).at(-1);
