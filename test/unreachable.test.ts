@@ -7,7 +7,7 @@ import { createSessionClient } from "../src/client.ts";
 import { readConfig } from "../src/config.ts";
 import { createRouteClient, SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { readSession } from "../src/session.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -18,8 +18,7 @@ afterEach(() => {
   process.env = { ...saved };
 });
 
-// What Supabase answers. `fresh` is a token to renew with, signed beforehand: signing it inside the
-// fake answer would race with the 20 ms limit.
+// What Supabase answers. `fresh` is a token to renew with, signed beforehand.
 type Options = (key: TestKey, fresh: string) => FakeSupabaseOptions;
 
 // `lifetime` is the seconds the access token has left; `null` sends no session.
@@ -33,7 +32,7 @@ async function proxy(lifetime: number | null, options: Options, path = "/message
   }
   const supabase = fakeSupabase(options(key, await signToken(key, { user_role: "owner" })));
   const request = new NextRequest(`https://dashboard.moilolon.com${path}`, { headers });
-  const response = await updateSession(request, { fetch: supabase.fetch, timeoutMs: 20 });
+  const { value: response } = await timed(() => updateSession(request, { fetch: supabase.fetch }));
   const overridden = (response.headers.get("x-middleware-override-headers") ?? "").split(",");
   const told = response.headers.get(`x-middleware-request-${UNREACHABLE_HEADER}`);
   // Next.js drops from the request every header that is not listed here.

@@ -45,6 +45,13 @@ export const NOT_ALL_KEPT = "more";
  */
 export const signedOutCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-signed-out`;
 
+/**
+ * Whose session a host goes on with when the one of the domain is of somebody else: the id of that
+ * person, and no token. A cookie of the host alone, in place of the session cookie it had there, which
+ * said the same (`settling` in `client.ts`).
+ */
+export const personCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-person`;
+
 /** Whether it is one `keptCookieName` gives, or one of its chunks. */
 export function isKeptCookie(name: string, supabaseUrl: string): boolean {
   const start = keptCookieName("", supabaseUrl);

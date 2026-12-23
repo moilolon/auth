@@ -281,7 +281,7 @@ const isKept = ({ name }: Cookie) => isKeptCookie(name, SUPABASE_URL);
  * Makes one of `visits` and says what was wrong of it:
  * - with no renewal it changes nothing, and with one session it asks for nothing more;
  * - it ends only sessions of the person who goes on, never one with a greater id than the one that
- *   stays, and none that it leaves in the browser;
+ *   stays, and none that it leaves in the browser, once it knows which cookie is of the domain;
  * - the visitor goes on with the session that was read or, when it was over or Supabase never gave it,
  *   with another one of the same person, if the browser had one;
  * - every session that is still valid is in the browser, in the session cookies or kept;
@@ -293,12 +293,17 @@ export async function watch(jar: Jar, how: string, { mayHoldTwice = false } = {}
   const cookies = () => jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value }));
   // By the token, as a forged one may say it is of any. A short one has none, and its refresh token says.
   const idOf = (one: Partial<StoredSession> = {}) => supabase.idOf(one.accessToken) ?? (one.accessToken ? "" : supabase.ofRefresh(one.refreshToken)) ?? "";
-  const current = (all: Cookie[]) => readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL);
+  // The last cookie of each name. Its chunks may be those of the host alone and of the domain, mixed: then
+  // the one a mark says is of the domain.
+  const current = (all: Cookie[]) => {
+    const last = readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL);
+    return last && idOf(last) ? last : (storedSessions([all.filter(isSession)], SUPABASE_URL).find((one) => one.isOfDomain && isGood(one)) ?? last);
+  };
   const [had, all, before, valid] = [jar.entries(), cookies(), jar.header().length, new Map(supabase.valid)];
   const [calls, revoked] = [supabase.calls.length, supabase.revoked.length];
   const held = storedSessions([all.filter(isSession)], SUPABASE_URL);
-  const read = current(all);
   const isGood = (one?: StoredSession) => valid.has(idOf(one)) && !supabase.isSpent(one?.refreshToken);
+  const read = current(all);
   const others = [...held, ...keptSessions([all], SUPABASE_URL)].filter((one) =>
     one.accessToken && isGood(one) && supabase.isPair(one) && valid.get(idOf(one)) === read?.user);
   const who = await visits[how]!(jar);
@@ -327,7 +332,10 @@ export async function watch(jar: Jar, how: string, { mayHoldTwice = false } = {}
   const left = [...stored, ...kept].map(idOf);
   const lost = [...new Set(held.map(idOf))].filter((id) => supabase.valid.has(id) && !left.includes(id));
   if (lost.length > 0) wrong.push(`lost ${lost}`);
-  if (ended.some((id) => left.includes(id) || id >= is || valid.get(id) !== valid.get(is))) wrong.push(`ended ${ended}, and ${is || "nobody"} goes on`);
+  // While nothing says which of two cookies is the one of the host alone, that one stays, over or not.
+  const isKnown = held.some(({ isOfDomain }) => isOfDomain);
+  const stays = (isKnown ? [...stored, ...kept] : kept).map(idOf);
+  if (ended.some((id) => stays.includes(id) || id >= is || valid.get(id) !== valid.get(is))) wrong.push(`ended ${ended}, and ${is || "nobody"} goes on`);
   const dead = kept.filter((one) => one.accessToken && one.exp! * 1000 > Date.now() && supabase.isPair(one) && !supabase.valid.has(idOf(one)));
   if (dead.length > 0 && !mayHoldTwice) wrong.push(`kept ${dead.map(idOf)}, over`);
   if (lengthOf(after.filter(isKept)) > MAX_KEPT_LENGTH) wrong.push("kept too much");

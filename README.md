@@ -96,35 +96,38 @@ somebody else. The page leaves the browser with that one session. Another of the
 nobody could use any more, is revoked when its token is still good; the ones it cannot revoke go to
 cookies of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's), and so
 does a copy of the one it goes on with, until its next renewal. Only a sign-out revokes what those
-cookies hold, and removes them. All together they take 4,000 characters of the `Cookie` header at most,
-and the calls share the time limit of the renewal.
+cookies hold, and removes them.
+
+A site may hold a cookie of its own host from before `AUTH_COOKIE_DOMAIN`, of somebody else than the one
+of the domain. The page then goes on with the person that site was showing: it leaves their id, and no
+token, in a cookie of that host alone, `sb-<ref>-auth-token-person`, until they have no session or
+somebody signs in there.
 
 A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as an access token lasts (an
 hour by default). It has the ids of the sessions it signed out and no token: if a page that was still
 loading writes one of them back, the next one asks Supabase before it believes it.
 
-`signOut()` returns an error when a session may still be valid: a call failed, Supabase refused one
-for something other than the end of its session (a hook, a ban, a gateway, a refresh token that had been
-used), or the browser sent more sessions than it revokes at once (thirty-two, eight of them at most
-with a token Supabase did not sign). The cookies are removed all the same. There is no error when
+`signOut()` returns an error whenever a session of the browser may still be valid: a call failed,
+Supabase refused one for something other than the end of its session (a hook, a ban, a gateway, a refresh
+token that had been used), or somebody other than Supabase answered it. The cookies are removed all the
+same. There is no error when
 Supabase says that a session was already over, when nobody ever had the one a forged cookie says, or
 when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
 `local`). It does not throw for what the cookies hold.
 
-Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
-of the token and the check of a token that cannot be verified with those keys). After that the
-call counts as unreachable and the cookie stays. The request then has no session (`requireRole`
+Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
+renewal of the token and the check of a token that cannot be verified with those keys). After that
+it counts as unreachable and the cookie stays. The request then has no session (`requireRole`
 sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
 renewal of a token with less than 90 seconds left: that token is still verified and used. The
 sign-out has the same 5 seconds, and removes the cookies whether Supabase answers or not; without
 an answer only this browser is sure to be signed out, as the refresh token may stay valid at
 Supabase until it expires.
 
-The 5 seconds are per call. On the routes of `proxy.ts`, when a call of `updateSession` runs out
-of time and it cannot verify the visitor, the page does not ask again. A renewal and the signing
-keys are asked for at once, so a page is held for about 5 seconds even when both hang. A sign-out
-adds its own 5: about 10 with everything hung. A network error that fails at once says nothing:
-the page tries again by itself.
+The 5 seconds are of each client. On the routes of `proxy.ts`, when `updateSession` runs out of time
+and it cannot verify the visitor, the page does not ask again, so it is held for about 5 seconds
+even when everything hangs. A sign-out adds its own 5: about 10 with everything hung. A network
+error that fails at once says nothing: the page tries again by itself.
 
 When only the renewal hangs and the token is still valid, the visitor keeps the session and gets
 the page after those same 5 seconds: `proxy.ts` tells it not to try the renewal again, and every
@@ -136,7 +139,7 @@ waits for its own calls: 5 seconds for each client it creates.
 | --- | --- | --- |
 | The signing keys, or the renewal of an expired token | About 5 s, no session | About 5 s per client, no session |
 | The renewal of a token still valid | About 5 s, with the session | About 5 s per client, with the session |
-| That renewal and the signing keys | About 5 s, no session | About 10 s per client, no session |
+| That renewal and the signing keys | About 5 s, no session | About 5 s per client, no session |
 
 Under either header a sign-out uses the token it has, without renewing it first. Only when the
 token has expired and Supabase did not answer `proxy.ts` does it try the renewal once more, so

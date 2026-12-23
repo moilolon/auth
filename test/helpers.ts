@@ -1,5 +1,6 @@
 // Fakes for the tests: a Supabase that signs tokens with a key made here, and cookies in memory.
 // Nothing touches the network.
+import { mock } from "node:test";
 import { stringToBase64URL } from "@supabase/ssr";
 import { NextRequest, type NextResponse } from "next/server.js";
 import { readConfig, type AuthConfig } from "../src/config.ts";
@@ -131,6 +132,53 @@ export interface FakeSupabase {
 
 /** A Supabase call that never answers, and ignores the abort signal. */
 export const hang = () => new Promise<Response>(() => {});
+
+/**
+ * Runs something with a clock of its own, and says how long it took by it. Time only goes on when nothing
+ * is left to do but wait for it, so what a busy machine takes does not count. A signature is checked in
+ * another thread, so the ones on their way are counted. `later` puts the clock on before it starts: past
+ * ten minutes, neither this package nor supabase-js has the signing keys any more.
+ */
+export async function timed<T>(run: () => Promise<T>, later = 0): Promise<{ value: T; took: number }> {
+  let checking = 0;
+  const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
+  const mocks = (["verify", "importKey", "digest", "sign"] as const).map((name) => {
+    const own = subtle[name] as (...args: unknown[]) => Promise<unknown>;
+    return mock.method(subtle, name, function (this: SubtleCrypto, ...args: unknown[]) {
+      checking++;
+      return own.apply(this, args).finally(() => void checking--);
+    } as never);
+  });
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + later });
+  mocks.push(mock.method(performance, "now", () => Date.now()) as never);
+  // When each timer is due, to go straight to the next one.
+  const due = new Map<unknown, number>();
+  const { setTimeout: set, clearTimeout: clear } = globalThis;
+  globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
+    const timer = set(() => (due.delete(timer), run(...args)), ms);
+    due.set(timer, Date.now() + ms);
+    return timer;
+  }) as never;
+  globalThis.clearTimeout = ((timer: never) => (due.delete(timer), clear(timer))) as never;
+  const start = Date.now();
+  let isDone = false;
+  try {
+    const running = run().finally(() => void (isDone = true));
+    running.catch(() => {});
+    while (!isDone) {
+      for (let quiet = 0; quiet < 20 && !isDone; quiet = checking > 0 ? 0 : quiet + 1) await new Promise(setImmediate);
+      if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - Date.now(), 0));
+    }
+    return { value: await running, took: Date.now() - start };
+  } finally {
+    Object.assign(globalThis, { setTimeout: set, clearTimeout: clear });
+    for (const one of mocks) one.mock.restore();
+    mock.timers.reset();
+  }
+}
+
+/** Waits, by the clock of the test. */
+export const waiting = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // With the version of its API, without which supabase-js does not read the `code` of an error.
 export const json = (status: number, body: unknown) =>

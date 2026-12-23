@@ -31,9 +31,13 @@ function headerOf(token: string): { alg?: unknown; kid?: unknown } {
   }
 }
 
+/** Whether the keys of the project are known, so that a visit need not ask for them to choose. */
+export const hasKeys = (supabaseUrl: string): boolean => (known.get(supabaseUrl)?.at ?? 0) + TTL_MS >= Date.now();
+
 /**
  * Says of a token whether the project signed it, expired or not. `undefined` when it cannot tell: the
- * keys had no answer, or the project signs with a secret, which only Supabase has.
+ * keys had no answer, the project signs with a secret, which only Supabase has, or its key is not one
+ * of the project now, as when it was revoked: Supabase may still renew that session.
  */
 export function signatureChecker(
   supabaseUrl: string,
@@ -51,8 +55,7 @@ export function signatureChecker(
     if (!has(keys) || at + TTL_MS < Date.now()) {
       asked ??= ask().then((response) => rememberKeys(supabaseUrl, response), () => []);
       list = await asked;
-      if (list.length === 0) return undefined;
-      if (!has(list)) return false;
+      if (!has(list)) return undefined;
     }
     try {
       const { data, error } = await verify(token, { jwks: { keys: list as never }, allowExpired: true });

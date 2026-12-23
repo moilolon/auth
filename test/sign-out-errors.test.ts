@@ -123,6 +123,16 @@ describe("a sign-out that is itself refused, which supabase-js takes for done", 
     }
   }
 
+  // Supabase says that it is done with a 204 and nothing else: a page of a gateway may be a 200.
+  for (const scope of ["global", "local", "others"] as const) {
+    it(`says so: a 200 (${scope})`, async (t) => {
+      const supabase = await sessionsAtSupabase();
+      const session = await supabase.issue("a", "live");
+      t.mock.method(globalThis, "fetch", async () => new Response("<h1>Hello</h1>"));
+      assert.match((await signOut(session.cookies, scope)).error?.message ?? "", /not one of Supabase/);
+    });
+  }
+
   // A forged cookie and a mix of chunks get this, and so does a good session whose token Supabase no
   // longer takes: it ran out on the way or by another clock, or its key was revoked. Its refresh token
   // says which. [what the renewal gets, the sign-out with its token, the error, whether it is revoked]

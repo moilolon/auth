@@ -6,7 +6,7 @@ import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch, newRefreshState } from "../src/client.ts";
 import { updateSession } from "../src/next.ts";
 import { readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { fakeSupabase, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -39,7 +39,7 @@ describe("a call Supabase never answers", () => {
       const request = new NextRequest("https://dashboard.moilolon.com/messages", {
         headers: { cookie: `${cookie.name}=${cookie.value}` },
       });
-      const response = await updateSession(request, { fetch: supabase.fetch, timeoutMs: 20 });
+      const { value: response } = await timed(() => updateSession(request, { fetch: supabase.fetch }));
       assert.equal(response.status, 200);
       assert.deepEqual(response.headers.getSetCookie(), []);
       assert.equal(supabase.calls.length, calls);
@@ -48,11 +48,11 @@ describe("a call Supabase never answers", () => {
     it(`${name}: requireRole sends to the sign-in, and the cookie stays`, { timeout: 5000 }, async () => {
       const { cookie, supabase } = await setup();
       const recorded = memoryStore([cookie]);
-      const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch, timeoutMs: 20 });
+      const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
       const redirect = (url: string): never => {
         throw new Error(url);
       };
-      await assert.rejects(requireRoleWith(client, "owner", { config: testConfig(), redirect }), /moilolon\.com\/login/);
+      await assert.rejects(timed(() => requireRoleWith(client, "owner", { config: testConfig(), redirect })), /moilolon\.com\/login/);
       assert.deepEqual(recorded.writes, []);
     });
   }
@@ -76,8 +76,8 @@ describe("a call Supabase never answers", () => {
     const cookie = sessionCookie(await signToken(key, { user_role: "owner" }, ""));
     const supabase = fakeSupabase({ user: hang });
     const recorded = memoryStore([cookie]);
-    const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch, timeoutMs: 20 });
-    assert.equal(await readSession(client), null);
+    const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
+    assert.equal((await timed(() => readSession(client))).value, null);
     assert.equal(supabase.calls.length, 1);
     assert.ok(supabase.calls[0]?.url.endsWith("/auth/v1/user"));
     assert.deepEqual(recorded.writes, []);
@@ -137,9 +137,8 @@ describe("a call Supabase never answers", () => {
       init?.signal?.addEventListener("abort", () => (asked ||= supabase.calls.length));
       return supabase.fetch(input, init);
     };
-    const deps = { fetch, timeoutMs: 200 };
-    const { client } = createSessionClient(testConfig(), { ...store, seen: async () => [cookies] }, deps);
-    const { error } = await client.auth.signOut();
+    const { client } = createSessionClient(testConfig(), { ...store, seen: async () => [cookies] }, { fetch });
+    const { value: { error } } = await timed(() => client.auth.signOut());
     assert.equal(error?.name, "AuthRetryableFetchError");
     assert.equal(asked, 4);
     assert.equal(supabase.calls.length, 4);

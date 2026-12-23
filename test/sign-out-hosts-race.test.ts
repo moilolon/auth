@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { check } from "./sign-out-harness.ts";
-import { browserWith, DASHBOARD, HOME, maySendAnOldCopy, people, placements, signOutOfBoth, versions, visit, type Placed } from "./sign-out-hosts-harness.ts";
+import { browserWith, DASHBOARD, HOME, maySendAnOldCopy, ownerOf, people, placements, signOutOfBoth, versions, visit, type Placed } from "./sign-out-hosts-harness.ts";
 
 for (const [whose, user] of Object.entries(people)) {
   describe(`two sessions of ${whose}, and two hosts asked for at the same time`, async () => {
@@ -26,7 +26,9 @@ for (const [whose, user] of Object.entries(people)) {
               answer.receive();
               who.push(answer.who);
             }
-            const wrong = [who.includes(undefined) && !maySendAnOldCopy(placed) ? `nobody: ${who}` : "", await signOutOfBoth(jar)];
+            const asked = [...(first === home ? [HOME, DASHBOARD] : [DASHBOARD, HOME]), HOME, DASHBOARD];
+            const isAnother = asked.some((host, i) => who[i] && who[i] !== (ownerOf(placed, host, placed.chunks ? chunks : whole) ?? who[i]));
+            const wrong = [isAnother && !maySendAnOldCopy(placed) ? `another person: ${who}` : "", who.includes(undefined) && !maySendAnOldCopy(placed) ? `nobody: ${who}` : "", await signOutOfBoth(jar)];
             add(placed.what, { wrong: wrong.filter(Boolean).join("; ") });
           }
         }));

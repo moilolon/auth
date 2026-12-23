@@ -40,6 +40,16 @@ export const maySendAnOldCopy = ({ places }: Placed): boolean =>
     return last !== last.toLowerCase() && places.some(([, version]) => version === last.toLowerCase());
   });
 
+/**
+ * Whose session a host reads when the last cookie it is sent is the one of its own, and there was one of
+ * the domain before (if not, the one another host writes later is the last one). It has to be the same
+ * person in every visit, whatever the other host does with the one of the domain.
+ */
+export function ownerOf({ places }: Placed, host: string, sessions: Versions): string | undefined {
+  const [place, version = ""] = places.findLast(([one]) => one === "" || one === host) ?? [];
+  return place === host && places.some(([one]) => one === "") ? sessions[version]?.user : undefined;
+}
+
 function permutations<T>(list: T[]): T[][] {
   return list.length < 2 ? [list] : list.flatMap((one, i) => permutations(list.toSpliced(i, 1)).map((rest) => [one, ...rest]));
 }

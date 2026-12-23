@@ -2,7 +2,7 @@
 // what they hold. When it does is in `client.ts`.
 import type { AuthConfig } from "./config.ts";
 import { cookieOptions, cookieRemoval, isKeptCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
-import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";
+import { distinct, isSame, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";
 
 /**
  * What all the kept cookies of a browser may take of its `Cookie` header, names included and
@@ -27,12 +27,15 @@ export interface ToKeep {
  * and the refresh token is enough to end it, so the ones that do not fit whole are kept short. When
  * not even that fits, `areAll` is false and a mark makes the next sign-out say so. `copy` is the
  * session the browser goes on with: it is the last one to get a place, and no mark says it has none.
+ * With `isTight`, the ones that were not whole are kept short: the browser still has all its session
+ * cookies, and the header has to have room for both.
  */
 export async function keeping(
   config: AuthConfig,
   sessions: ToKeep[],
   copy: StoredSession | undefined,
   lists: Cookie[][],
+  isTight = false,
 ): Promise<{ cookies: (Cookie & { options: object })[]; areAll: boolean }> {
   const url = config.supabaseUrl;
   const mark = { name: keptCookieName(NOT_ALL_KEPT, url), value: "1" };
@@ -54,7 +57,8 @@ export async function keeping(
   }
   for (const one of all) {
     const more = lengthOf(one.whole) - lengthOf(one.short);
-    if (!one.cookies || more > room) continue;
+    const isTooMuch = isTight && !had.some((other) => isSame(other, one.session));
+    if (!one.cookies || more > room || isTooMuch) continue;
     one.cookies = one.whole;
     room -= more;
   }
