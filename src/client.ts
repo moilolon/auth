@@ -40,6 +40,11 @@ export interface CookieStore {
    * ones here too.
    */
   seen?(): Promise<Cookie[][]>;
+  /**
+   * Whether only a sign-out removes the cookies of the host alone here, and not a session that is
+   * over or renewed: they may be of another session, which a sign-out has to find later.
+   */
+  keepsHostOnly?: boolean;
 }
 
 export interface ClientDeps {
@@ -270,31 +275,25 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const { skipRenewal = false, keysWithRenewal, onlyItsSession = false } = deps;
   const ofThisProject = (name: string) =>
     isSessionCookie(name, config.supabaseUrl) || isVerifierCookie(name, config.supabaseUrl);
-  // The names of the cookies this client removed, and has not written again.
-  const removed = new Set<string>();
   // Its removals are then the ones the sign-out writes at the end.
   let signingOut = false;
+  const isHostOnly = ({ options }: CookieToSet) => config.cookieDomain !== undefined && !options.domain;
   const getAll = () => readableCookies(store.getAll(), config.supabaseUrl);
   const client = createServerClient(config.supabaseUrl, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
       getAll,
       setAll: (cookies, headers) => {
-        const allowed = state.transientFailure || signingOut ? cookies.filter((cookie) => !isRemoval(cookie)) : cookies;
-        // supabase-js removes a session that is over more than once, with every chunk each time, and
+        // supabase-js removes a session it signs out several times, with every chunk each time, and
         // Next.js writes all the lines again for each one: with hundreds it takes seconds.
-        const toWrite = allowed.filter((cookie) => !isRemoval(cookie) || !removed.has(cookie.name));
+        const toWrite = (cookies as CookieToSet[]).filter((cookie) => !isRemoval(cookie) ||
+          !(state.transientFailure || signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
         if (toWrite.length === 0) return;
-        for (const cookie of toWrite) {
-          if (isRemoval(cookie)) removed.add(cookie.name);
-          else removed.delete(cookie.name);
-        }
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
-        const list = (toWrite as CookieToSet[]).map((cookie) => {
+        const list = toWrite.map((cookie) => {
           if (!isRemoval(cookie)) return cookie;
-          const hostOnly = config.cookieDomain !== undefined && !cookie.options.domain;
-          const name = hostOnly ? hostOnlyName(cookie.name) : cookie.name;
+          const name = isHostOnly(cookie) ? hostOnlyName(cookie.name) : cookie.name;
           return { ...cookie, name, options: { ...cookie.options, expires: new Date(0) } };
         });
         return store.setAll(list, headers);
@@ -324,7 +323,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     if (onlyItsSession || args[0]?.scope === "others") return signOut(...args);
     state.asked = state.ended = undefined; // Of an earlier sign-out of this client.
     signingOut = true;
-    const seen = async () => [getAll(), ...((await store.seen?.()) ?? [])];
+    const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
     const read = readStoredSession(getAll(), config.supabaseUrl);
     // supabase-js goes by the `expires_at` of the cookie. If it is not the `exp` of the token, it
     // may not renew when it has to, or see no session: then this one is also asked for apart.

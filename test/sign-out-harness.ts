@@ -1,6 +1,7 @@
 // The sign-outs of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`, `sign-out-chunks`,
-// `sign-out-forged` and `sign-out-malformed`: each one from a cookie jar with browser rules, through Next.js's own
-// `cookies()`. They are several files so that they run at the same time.
+// `sign-out-forged`, `sign-out-malformed` and `sign-out-visits`: each one from a cookie jar with
+// browser rules, through Next.js's own `cookies()`. They are several files so that they run at the
+// same time.
 import assert from "node:assert/strict";
 import { after, before, mock, type TestContext } from "node:test";
 import "next/dist/server/node-environment-baseline.js"; // First: the two storages need it.
@@ -77,9 +78,50 @@ export const supabase = await sessionsAtSupabase();
 const sameUser = await supabase.issue("same user elsewhere", "live");
 const otherUser = await supabase.issue("other user elsewhere", "live", { user: "someone-else" });
 
+const encode = (json: string) => `base64-${Buffer.from(json).toString("base64url")}`;
+const far = Math.floor(Date.now() / 1000) + 7200;
+const [live, old] = [await supabase.issue("planted", "live"), await supabase.issue("planted", "expired")];
+// An object that cannot be made a number or a text.
+export const NOTHING = '{"toString":1,"valueOf":1}';
+/** Cookies that are no session supabase-js can use, by what is wrong with them. */
+export const planted: Record<string, string> = {
+  "a user that is true": encode(`{"access_token":"${live.token}","refresh_token":"r","expires_at":${far},"user":true}`),
+  "a user that is a text": encode(`{"access_token":"${live.token}","refresh_token":"r","expires_at":${far},"user":"x"}`),
+  "a user that is a number": encode(`{"access_token":"${live.token}","refresh_token":"r","expires_at":${far},"user":1}`),
+  "an expiry that is an object": encode(`{"access_token":"${live.token}","refresh_token":"r","expires_at":${NOTHING}}`),
+  "an access token that is an object": encode(`{"access_token":${NOTHING},"refresh_token":"r","expires_at":${far}}`),
+  "a refresh token that is an object": encode(`{"access_token":"${old.token}","refresh_token":${NOTHING},"expires_at":1}`),
+  "an empty refresh token": encode(`{"access_token":"${old.token}","refresh_token":"","expires_at":1}`),
+  "a forged token whose expiry is an object": encode(
+    `{"access_token":"x.${Buffer.from(`{"exp":${NOTHING}}`).toString("base64url")}.x","refresh_token":"r","expires_at":${far},"user":true}`,
+  ),
+  "a null": encode("null"),
+  "a number": "5",
+  "a list": encode("[]"),
+  "no base64": "base64-!!!",
+  "no UTF-8": "base64-_w",
+  "a percent sign": "%",
+};
+
 /** The `Set-Cookie` lines of some cookies, of the host alone or with `DOMAIN`. */
 export const linesOf = (cookies: { name: string; value: string }[], place: string) =>
   cookies.map(({ name, value }) => `${name}=${value}; Path=/${place}`);
+
+export type Jar = ReturnType<typeof browserJar>;
+
+/** What an ordinary request does before anybody signs out: it reads who is visiting. */
+export const visits: Record<string, (jar: Jar) => Promise<void>> = {
+  "a page behind proxy.ts": async (jar) => {
+    const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header() } }));
+    jar.receive(answer.headers.getSetCookie());
+    // A page cannot write cookies: what `getSession` would write is lost.
+    await inRoute(forwarded(url, answer), async () => void (await getSession()));
+  },
+  "getSession in a route": async (jar) => {
+    const request = new NextRequest(url, { headers: { cookie: jar.header() } });
+    jar.receive(await inRoute(request, async () => void (await getSession())));
+  },
+};
 
 export interface SignOutOptions {
   /** `global` is what `signOut()` does by default. */
@@ -92,6 +134,8 @@ export interface SignOutOptions {
   again?: boolean;
   /** The `Cookie` header, instead of the one a browser that got `lines` sends. */
   header?: string;
+  /** What happens in the browser before the sign-out. Returns the sessions it still holds. */
+  before?: (jar: Jar) => Promise<HeldSession[]>;
 }
 
 /**
@@ -106,7 +150,7 @@ export async function signOut(
   sessions: HeldSession[],
   lines: string[],
   route: Route,
-  { scope = "local", failing = -1, status = 429, again = false, header }: SignOutOptions = {},
+  { scope = "local", failing = -1, status = 429, again = false, header, before }: SignOutOptions = {},
 ) {
   supabase.start([...sessions, sameUser, otherUser], again);
   let failed: string | undefined;
@@ -125,6 +169,7 @@ export async function signOut(
   };
   const jar = browserJar(HOST);
   jar.receive(lines);
+  if (before) sessions = await before(jar);
   let request = new NextRequest(url, { headers: { cookie: header ?? jar.header() } });
   if (route.proxy) {
     const answer = await updateSession(request);

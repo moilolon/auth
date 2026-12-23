@@ -1,7 +1,7 @@
 // The sessions a list of cookies holds. The browser may send two cookies of one name (of the host
 // alone and of the domain), whole or in chunks, and nothing in the header says which is which.
 import { MAX_CHUNK_SIZE, stringFromBase64URL } from "@supabase/ssr";
-import { sessionCookieName } from "./cookies.ts";
+import { isSessionCookie, sessionCookieName } from "./cookies.ts";
 
 export interface Cookie {
   name: string;
@@ -95,21 +95,22 @@ function storedValue(cookies: Cookie[], name: string): string {
 
 /**
  * The cookies as supabase-js can read them. It throws on some that are JSON but no session it wrote
- * (a `user` that is not an object, an `expires_at` that is not a number, an empty refresh token), in
- * every call and also where nobody can catch it: @supabase/ssr makes each client read the session as
- * soon as it exists. Any host of the domain can plant one, or a last chunk that makes one of the
- * real session. So of such a cookie only the two tokens are passed on, with the expiry the token
- * says; and without them, an empty object, which supabase-js takes for no session and removes.
+ * (a `user` that is not an object, an `expires_at` that is not a number, an empty refresh token),
+ * in every call and also where nobody can catch it: @supabase/ssr makes each client read the
+ * session as soon as it exists. Any host of the domain can plant one, or a last chunk that makes
+ * one of the real session. Others, such as `{}`, it takes for a broken session, and removes every
+ * cookie of the name: the real one's too. So what it could not use is replaced by a text that is no
+ * JSON, which it takes for no session and leaves alone. A sign-out finds what they hold with
+ * `storedSessions`.
  */
 export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[] {
   const name = sessionCookieName(supabaseUrl);
-  const value = storedValue(cookies, name);
-  if (value === "") return cookies;
-  const { access_token, refresh_token, expires_at, user } = parse(value);
-  const isText = typeof access_token === "string" && typeof refresh_token === "string" && refresh_token !== "";
-  if (isText && typeof expires_at === "number" && (!user || typeof user === "object")) return cookies;
-  const session = isText ? decode(value) : undefined;
-  return [...cookies.filter((cookie) => cookie.name !== name), { name, value: session ? cookieValueOf(session) : "{}" }];
+  const { access_token, refresh_token, expires_at, user } = parse(storedValue(cookies, name));
+  const isText = typeof access_token === "string" && typeof refresh_token === "string";
+  const isUser = !user || typeof user === "object";
+  if (isText && refresh_token !== "" && typeof expires_at === "number" && isUser) return cookies;
+  if (!cookies.some((cookie) => isSessionCookie(cookie.name, supabaseUrl))) return cookies;
+  return [...cookies.filter((cookie) => cookie.name !== name), { name, value: "no session" }];
 }
 
 /**
@@ -117,9 +118,10 @@ export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[
  * comes more than once in a list read each time. The order of the header does not say which chunks
  * go together (a cookie written again keeps its place), so each chunk of one name is tried with
  * each of the next, and what reads as a session is one. Every chunk but the last is as long as
- * @supabase/ssr makes them, so nothing follows a shorter one: many short ones cannot multiply. A mix of two sessions may read as one:
- * Supabase refuses its token, and the two are in the result as well. Chunks of different lists are
- * never put together: each list is what one place held at one time.
+ * @supabase/ssr makes them, so nothing follows a shorter one: many short ones cannot multiply. A
+ * mix of two sessions may read as one: Supabase refuses its token, and the two are in the result as
+ * well. Chunks of different lists are never put together: each list is what one place held at one
+ * time.
  */
 export function storedSessions(lists: Cookie[][], supabaseUrl: string): StoredSession[] {
   const name = sessionCookieName(supabaseUrl);

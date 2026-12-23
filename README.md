@@ -93,7 +93,7 @@ to leave a session out: a forged one cannot pass for the renewal of the real one
 returns none when Supabase says, by the code of its answer, that the session was already over, or
 when another of the calls ended it (one is enough for all the sessions of a person, unless the scope
 is `local`). It does not throw for what the cookies hold: what `supabase-js` throws is returned as
-the error, once every other session has its answer. In four cases the answer is not the whole truth:
+the error, once every other session has its answer. In five cases the answer is not the whole truth:
 
 - **Supabase refuses the sign-out itself** (a 401, 403 or 404, for example because the publishable
   key is wrong). `supabase-js` takes that for done: there is no error, and nothing was revoked.
@@ -101,6 +101,10 @@ the error, once every other session has its answer. In four cases the answer is 
   or the 403 of a hook of the project). `supabase-js` then drops the session before the sign-out
   runs. If the browser sent no other, the sign-out finds none and makes no call: there is no error,
   the cookies are removed, and the session is still valid at Supabase.
+- **A visit had already lost one of two sessions.** When the browser holds two, each page reads one.
+  If that one is renewed or is over, its cookies are written again or removed, and with them those of
+  the other that have the same names. A later sign-out does not find what it lost, so that session
+  stays valid at Supabase. A cookie the client cannot read is never a reason to remove anything.
 - **The browser sends more than nine sessions.** Only the one the client reads and eight more are
   revoked, and there is no error for the rest. A browser has two or three; ten real ones take more
   than 26 KB of cookies, so it takes somebody planting cookies on the domain, whose forged ones can

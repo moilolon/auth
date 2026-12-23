@@ -125,7 +125,7 @@ export interface FakeSupabaseOptions {
 
 export interface FakeSupabase {
   fetch: typeof fetch;
-  calls: { method: string; url: string }[];
+  calls: { method: string; url: string; body?: unknown }[];
 }
 
 /** A Supabase call that never answers, and ignores the abort signal. */
@@ -143,7 +143,8 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
   const calls: FakeSupabase["calls"] = [];
   const fake: typeof fetch = async (input, init) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    calls.push({ method: init?.method ?? "GET", url: url.href });
+    const body = typeof init?.body === "string" && init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ method: init?.method ?? "GET", url: url.href, body });
     if (url.pathname.endsWith("/.well-known/jwks.json")) {
       if (options.jwks) return options.jwks();
       return json(200, { keys: (options.keys ?? []).map((key) => key.jwk) });
@@ -155,7 +156,6 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
       return options.logout((new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", ""), url.searchParams.get("scope"));
     }
     if (url.pathname.endsWith("/auth/v1/token") && options.token) {
-      const body = typeof init?.body === "string" ? JSON.parse(init.body) : null;
       return options.token({ url, grant: url.searchParams.get("grant_type"), body });
     }
     throw new Error(`The test did not expect a request to ${url.href}`);
@@ -227,7 +227,8 @@ export async function sessionsAtSupabase() {
 
   async function tokens(id: string, exp: number, size: SessionSize, options: SessionOptions) {
     const { user = SOMEONE, hook } = options;
-    const refresh_token = `refresh${String(++count).padStart(5, "0")}`; // 12 characters, as a real one.
+    // 12 characters, as a real one.
+    const refresh_token = `refresh${String(++count).padStart(5, "0")}`;
     refreshes.set(refresh_token, { id, user, options });
     // What matters of the order is that `session_id` comes after `exp`, and what may make a token
     // long (`user_metadata`), between the two or, with a hook, after them.
@@ -350,6 +351,8 @@ export function browserJar(host: string) {
     },
     /** The `Cookie` header of the next request. */
     header: () => [...jar.values()].map(({ name, value }) => `${name}=${value}`).join("; "),
+    /** The value of each cookie, by its name, domain and path. */
+    entries: () => [...jar].map(([key, { value }]) => [key, value] as const),
     /** What it holds: name and domain. */
     names: () => [...jar.keys()].map((key) => key.split(" ").slice(0, 2).join(" ")),
   };

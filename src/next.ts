@@ -69,6 +69,7 @@ export async function createClient(): Promise<SupabaseClient> {
       }
     },
     seen: async () => [parseCookieHeader(incoming.get("cookie"))],
+    keepsHostOnly: true,
   };
   const skipRenewal = skipsRenewal(incoming);
   return createSessionClient(config, store, { skipRenewal }).client;

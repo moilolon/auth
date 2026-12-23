@@ -12,6 +12,7 @@ import { clearVerifiers, createRouteClient, updateSession } from "../src/next.ts
 import {
   browserJar,
   COOKIE_NAME,
+  cookiesOf,
   decodeCookie,
   fakeSupabase,
   json,
@@ -109,15 +110,18 @@ function browser(host: string, lines: string[]) {
   return jar.names();
 }
 
-// Next.js writes every line again for each cookie, so with hundreds of chunks (planted, they need
-// not be of a session) repeating the removals takes seconds.
+// Next.js writes every line again for each cookie, so with hundreds of chunks repeating the
+// removals takes seconds. The session is over: supabase-js removes no other.
 describe("the removals of a session with many chunks", () => {
-  const chunks = [{ name: COOKIE_NAME, value: "x" }, ...Array.from({ length: 50 }, (_, i) => ({ name: `${COOKIE_NAME}.${i}`, value: "a" }))];
+  const refused = () => json(400, { code: "refresh_token_not_found" });
+  const expired = async () => signToken(await makeKey(), { exp: Math.floor(Date.now() / 1000) - 60 });
   for (const call of ["getSession", "signOut"] as const) {
     it(`are written once by ${call}`, async () => {
       const config = testConfig({ AUTH_COOKIE_DOMAIN: ".moilolon.com" });
+      const chunks = cookiesOf(await expired(), { expires_at: 1, user: { text: "a".repeat(120_000) } });
+      assert.ok(chunks.length > 50);
       const { store, writes } = memoryStore(chunks);
-      const { client } = createSessionClient(config, store, { fetch: fakeSupabase().fetch });
+      const { client } = createSessionClient(config, store, { fetch: fakeSupabase({ token: refused }).fetch });
       await client.auth[call]();
       await new Promise((resolve) => setTimeout(resolve, 20)); // What the client reads by itself.
       const lines = writes.map(({ name, options }) => `${name};${options.domain ?? ""}`);
@@ -125,22 +129,24 @@ describe("the removals of a session with many chunks", () => {
     });
   }
 
-  for (const first of ["getSession", "signOut"] as const) {
-    it(`of ${first} are written again for a session written in between`, async () => {
-      // Already expired, or supabase-js would keep it when its renewal is refused.
-      const exp = Math.floor(Date.now() / 1000) - 60;
-      const tokens = decodeCookie(sessionCookie(await signToken(await makeKey(), { exp })).value);
-      const { store, writes } = memoryStore([{ name: COOKIE_NAME, value: "x" }]);
-      let good = true;
-      const token = () => (good ? json(200, tokens) : json(400, { code: "refresh_token_not_found" }));
-      const { client } = createSessionClient(testConfig(), store, { fetch: fakeSupabase({ token }).fetch });
-      await client.auth[first]();
-      await client.auth.refreshSession({ refresh_token: "r" });
-      good = false;
-      await client.auth.refreshSession({ refresh_token: "s" });
-      assert.deepEqual(writes.filter(({ name }) => name === COOKIE_NAME).map(({ value }) => value !== ""), [false, true, false]);
-    });
-  }
+  it("are written for a session that is over after a sign-out of the same client", async () => {
+    const accessToken = await expired();
+    const { store, writes } = memoryStore([sessionCookie(accessToken, { expires_at: 1 })]);
+    let good = false;
+    const token = () => (good ? json(200, decodeCookie(sessionCookie(accessToken).value)) : refused());
+    const { client } = createSessionClient(testConfig(), store, { fetch: fakeSupabase({ token }).fetch });
+    // Whether it wrote a session or removed it, however many times.
+    const written = () =>
+      [...new Set(writes.splice(0).filter(({ name }) => name === COOKIE_NAME).map(({ value }) => value !== ""))];
+    await client.auth.signOut();
+    assert.deepEqual(written(), [false]);
+    good = true;
+    await client.auth.refreshSession({ refresh_token: "r" });
+    assert.deepEqual(written(), [true]);
+    good = false;
+    await client.auth.refreshSession({ refresh_token: "s" });
+    assert.deepEqual(written(), [false]);
+  });
 });
 
 describe("two clients on one response", () => {
