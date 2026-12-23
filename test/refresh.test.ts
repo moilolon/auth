@@ -28,7 +28,7 @@ async function run(token: NonNullable<FakeSupabaseOptions["token"]>) {
 const clears = (writes: { name: string; value: string; options: Record<string, unknown> }[]) =>
   writes.filter((write) => write.name.startsWith(COOKIE_NAME) && (write.value === "" || write.options.maxAge === 0));
 
-describe("a refresh that fails but says nothing about the token leaves the session as it was", () => {
+describe("a refresh that fails but does not say that the session is over leaves it as it was", () => {
   it("429 over_request_rate_limit: the cookie is not cleared", async () => {
     const { session, recorded, state, refreshes } = await run(() =>
       json(429, { code: "over_request_rate_limit", message: "Request rate limit reached" }),
@@ -57,6 +57,26 @@ describe("a refresh that fails but says nothing about the token leaves the sessi
       assert.equal(refreshes, 1, "no retry: supabase-js would wait up to 30 s");
       assert.ok(Date.now() - started < 2000);
       assert.equal(state.transientFailure, true);
+      assert.deepEqual(recorded.writes, []);
+    });
+  }
+
+  // What `error.code` does not call the end of the session may be of a gateway or of a hook.
+  const refusals: [string, number, Record<string, unknown>][] = [
+    ["a 400 with no code", 400, { error: "invalid_grant", error_description: "Invalid Refresh Token" }],
+    ["a 401", 401, { message: "Invalid API key" }],
+    ["the 403 of a hook", 403, { code: "unknown", message: "This account may not sign in" }],
+    ["a 404", 404, { message: "no Route matched with those values" }],
+    ["a 408", 408, { code: "request_timeout", message: "Timed out" }],
+    ["a 422 hook_timeout", 422, { code: "hook_timeout", message: "Failed to reach hook" }],
+    ["a 200 with no session", 200, {}],
+  ];
+  for (const [name, status, body] of refusals) {
+    it(`${name}: the cookie is not cleared, with no retry`, async () => {
+      const { session, recorded, state, refreshes } = await run(() => json(status, body));
+      assert.equal(refreshes, 1);
+      assert.equal(state.transientFailure, true);
+      assert.equal(session, null);
       assert.deepEqual(recorded.writes, []);
     });
   }
@@ -100,8 +120,7 @@ describe("a token that Supabase declares invalid closes the session", () => {
   const invalid: [string, number, Record<string, unknown>][] = [
     ["refresh_token_not_found", 400, { code: "refresh_token_not_found", message: "Invalid Refresh Token: Refresh Token Not Found" }],
     ["refresh_token_already_used", 400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }],
-    ["invalid_grant", 400, { error: "invalid_grant", error_description: "Invalid Refresh Token" }],
-    ["a 401", 401, { message: "invalid token" }],
+    ["user_not_found", 403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }],
   ];
   for (const [name, status, body] of invalid) {
     it(`${name}: the cookie is cleared`, async () => {

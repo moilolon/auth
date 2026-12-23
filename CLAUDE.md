@@ -17,7 +17,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   are in the README (*What it includes*, *Configuration*): that table is the contract, and a
   change to it changes every site that installs the package.
 - The package holds no key and knows no table. It never clears a session because a renewal
-  failed on a rate limit (429) or on the network: only a token Supabase calls invalid does.
+  failed on a rate limit (429), on the network or on a refusal of something else (a hook, a
+  gateway): only Supabase saying, by its code, that the session is over does.
 - **Compiled, not sources.** It publishes `dist/` (JavaScript as ES modules, with `.d.ts`),
   built by `tsc` in `prepack`. Sources would make every site list it in `transpilePackages` and
   compile TypeScript from `node_modules`, and Node refuses to type-strip files there. Source
@@ -38,11 +39,15 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `next.ts` imports Next.js (`cookies()`, `headers()`, `redirect`, `NextResponse`) and binds the
   rest to a request.
 - **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
-  the session, and supabase-js drops it after a 429 (spike S2). The client wraps `fetch`: a
-  refresh that answers 429 or 5xx, or throws, is recorded, and from then on its cookie removals
-  are not written. A network error or 5xx is also turned into a final 429, because supabase-js
-  would otherwise retry for up to 30 s. A refresh Supabase rejects (400/401,
-  `refresh_token_not_found`…) still clears. **A sign-out always clears:** `createSessionClient`
+  the session, and supabase-js drops it after a 429 (spike S2) and after any other refusal. The
+  client wraps `fetch`: a refresh that fails is recorded, and from then on its cookie removals are
+  not written, unless Supabase says that the session is over, by the code of its answer (`OVER`:
+  `refresh_token_not_found`…; never by the status). A 401, a 404, a 408, a 422 `hook_timeout`, the
+  403 of a hook or a ban, or a 200 with no session, keep the cookie as a 429 does: the visitor is
+  unknown, not nobody. No header says it, so the page tries again. A network error, a 5xx or a 200
+  with no session is also turned into a final 429, because supabase-js would otherwise retry for up
+  to 30 s; the other refusals reach it as they came, for the error of `signOut`.
+  **A sign-out always clears:** `createSessionClient`
   wraps `client.auth.signOut`, so that whatever the sign-out did (with an expired token it
   refreshes first, and that refresh may get a 429, a 5xx or the network, with scope `global` or
   `local`), the session cookies (`sb-<ref>-auth-token` and its chunks, only of the project of
@@ -123,33 +128,79 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   short ones from using it up. A sign-out writes each removal once (`signingOut`), because Next.js
   writes every line again for each cookie and hundreds took seconds.
 - **A visit is not a sign-out.** A request that only reads who is visiting may write what the answer
-  to a renewal makes it write, and nothing else: a cookie removed there is a session no sign-out can
-  find later. A mix of chunks that is no JSON is no reason to remove them. Through `cookies()` it
-  does not remove those of the host alone either (`CookieStore.keepsHostOnly`), as they may be of
-  another session. `sign-out-visits` holds it. The limit, in the README: the renewal of one session,
-  or its end, writes over or removes the cookies of another with the same names, and all its chunks
-  when the one read is a single cookie.
+  to a renewal makes it write, and nothing else. A mix of chunks that is no JSON is no reason to
+  remove them. Through `cookies()` it does not remove those of the host alone either
+  (`CookieStore.keepsHostOnly`), as they may be of another session.
+- **A visit keeps the sessions it takes from the session cookies** (`kept` in `client.ts`). Writing a
+  renewed session, or removing one that is over, takes the cookies of the others: those of the same
+  names, and all their chunks when the one read is a single cookie. So the same write adds, for each
+  of the others, `sb-<ref>-auth-token-kept-<id>` (whole or in chunks, `keptCookieName`), with
+  `<access token>.<refresh token>`; the `<id>` is a hash of both, so whoever keeps the same one
+  writes the same cookie. Only a sign-out reads them (`keptSessions`), revokes them after the
+  current ones and removes them. It keeps them rather than revoking them because nothing says which
+  cookie of a name the browser loses (the other session may be the one it goes on with), because a
+  call that failed would lose them, and because it costs no call. Not kept: the one read, when the
+  answer was about it, and any that says it is of the session just renewed (it is that one, or has
+  none). Of what the browser sent, only the first client that writes in a response (`written`, by
+  `CookieStore.target`) keeps anything: later the sessions are kept, or signed out. A sign-in
+  (`RefreshState.signedIn`) keeps nothing. With the kept ones the session cookies never take more
+  than the browser sent, or than `MAX_KEPT_LENGTH`: Node.js takes 16 KB of headers. Whole cookies
+  always fit; of the mixes of many chunks some may not, those that differ in `expires_at` and `exp`
+  first, and then `…-kept-more` makes the next sign-out return an error.
+- **Which one is read.** When the browser sends two session cookies of one name, every client,
+  `proxy.ts` and the pages read the last one. So in a route that only reads through
+  `createRouteClient`, without `proxy.ts`, a good session sent first and one that is over sent last
+  are both removed (the good one is kept for the sign-out, but the visitor has none); in the
+  opposite order the good one stays.
 - **The error of a sign-out.** A failed call is an error unless Supabase says the session is over,
   by `error.code` (`OVER`; never by the status, which a hook, a ban or a gateway share), or another
   call ended it. What a call ended comes from the token Supabase accepted (`RefreshState.ended`):
   its `session_id` or, with the scope `global`, its `sub`, as that ends every session of the user.
   The session of a failed sign-out is the one of the token it was asked with
   (`RefreshState.asked`), not of the cookie: a mix may hold the refresh token of another session.
-  supabase-js itself takes for done a `session_not_found` and any 401, 403 or 404 to the sign-out.
-  The README has the limits that stay: more than eight other sessions (`MAX_OTHER_SESSIONS`), and an
-  error for a mix of chunks with everything revoked, when the access token is cut (over some 2,362
-  characters: what a first chunk of 3,180 holds), so that its claims cannot be read.
+  supabase-js itself takes for done any 401, 403 or 404 to the sign-out: `guardFetch` records it
+  (`RefreshState.refused`) and `signOut` returns it, with any scope, unless its code is one of `OVER`
+  or `bad_jwt`. A sign-out revokes the session it reads and `MAX_OTHER_SESSIONS` (eight) more, the
+  first found, all at once: when there were others it returns an error, unless what it did revoke
+  ended them too. A mix of chunks counts as any other, as nothing tells it from a session: two
+  sessions of two chunks make two at most, and of three chunks six, so two real ones never reach the
+  bound.
+- **The limits of a sign-out that stay.** The README lists none; keep them here, exact:
+    - **A `bad_jwt` to the sign-out is no error.** A forged cookie and a mix of chunks get it, and
+      have no session; but so does a good session whose access token Supabase no longer takes: it ran
+      out on the way (it can only when its renewal had just failed or was skipped, since one with
+      less than 90 seconds left is renewed first), or the clock of the site is behind by more than
+      that, or its signing key was revoked. Nothing in the answer tells them apart. That session
+      stays valid, and nothing says so.
+    - **An error although every session was revoked,** with two sessions in chunks and an access token
+      of more than some 2,362 characters (what a first chunk of 3,180 holds), so that a mix of the two
+      has a token whose claims are of neither: when the call for the mix fails (a 429, a 5xx, the
+      network, a refusal), or when an earlier visit had no room to keep every mix.
+    - **More than nine sessions:** the rest stay valid, and the cookies are removed all the same; the
+      error says it. Whoever can plant cookies on the domain can take the nine places, or plant a
+      `…-kept-more`, and so cause the error.
+    - **A sign-in over a session** (`exchangeCodeForSession` with the browser signed in) writes over
+      its cookies, and a later sign-out here does not find it, unless its scope is `global` and it is
+      of the same person. It is not a visit.
+    - **A visit still running when the sign-out ends** may write its cookies after it, renewed or
+      kept. What they hold was revoked.
+    - **A site with a version before this one** neither reads nor removes the kept cookies: its
+      sign-out leaves them, and the sessions they hold, until one of this version.
 - **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes
   the cookies of another one off the request. When the browser sent a session that is not the one it
-  read, it forwards the session cookies it drops or replaces, before the rest, and an empty one for
-  each it removes, so that a sign-out behind `proxy.ts` finds them and the page still reads the
-  last.
+  read, it forwards all it sent (nine at most, which is enough for the error) as kept cookies, and
+  an empty cookie for each name it removes, so that a sign-out behind `proxy.ts` finds them and
+  the page has the one renewed or none. It does not forward the chunks as they came: they would be
+  tried with those of the renewed session.
 - **Tests of a sign-out.** `sign-out-states` goes through every state of two sessions of one person
   in every kind of route, with the scope `local` so that each needs a call of its own;
   `sign-out-scopes` signs out of everywhere (`global`) from sessions of two people;
   `sign-out-failures` fails each call; `sign-out-chunks` cuts the chunks in each place that matters;
   `sign-out-forged` adds forged sessions, up to twelve; `sign-out-malformed` adds cookies that are
-  no session, and junk chunks; and `sign-out-visits` reads who is visiting before it signs out. They
+  no session, and junk chunks; `sign-out-many` has up to twelve sessions; `sign-out-refused` has the
+  renewal refused in a visit, or in `proxy.ts`; and `sign-out-visits` reads who is visiting before it
+  signs out, in four ways (`-proxy` and `-routes` from every state of two sessions, `-planted` beside
+  forged and broken cookies and with long tokens). `kept` has what a visit keeps. They
   share `sign-out-harness.ts`, which runs the route with Next.js's own `cookies()`, and the fake of
   `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims
   and codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each

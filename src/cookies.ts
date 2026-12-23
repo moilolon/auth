@@ -30,6 +30,21 @@ export function isSessionCookie(name: string, supabaseUrl: string): boolean {
 }
 
 /**
+ * Where a visit keeps a session it takes from the session cookies (`client.ts`), until a sign-out
+ * revokes it: a name of its own for each, whole or in chunks. supabase-js does not read it.
+ */
+export const keptCookieName = (id: string, supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-kept-${id}`;
+
+/** Says that a visit left a session out of those it kept. No `id` of a session is as short. */
+export const NOT_ALL_KEPT = "more";
+
+/** Whether it is one `keptCookieName` gives, or one of its chunks. */
+export function isKeptCookie(name: string, supabaseUrl: string): boolean {
+  const start = keptCookieName("", supabaseUrl);
+  return name.startsWith(start) && /^[\w-]+(\.\d+)?$/.test(name.slice(start.length));
+}
+
+/**
  * Whether it is a verifier of this project. Another project's, on a host that shares cookies
  * (`localhost` across ports), is not.
  */

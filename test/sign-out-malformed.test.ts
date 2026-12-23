@@ -12,7 +12,8 @@ type Cookies = { name: string; value: string }[];
 const whole = (value: string): Cookies => [{ name: COOKIE_NAME, value }];
 const header = (cookies: Cookies) => cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
 
-const reals = await Promise.all((["live", "expired"] as const).map((kind) => supabase.issue("real", kind)));
+const reals = await Promise.all((["live", "expired"] as const).flatMap((kind) =>
+  [0, 3000].map((size) => supabase.issue("real", kind, { size }))));
 
 describe("a sign-out beside a cookie supabase-js cannot read", () => {
   for (const route of routes) {
@@ -20,8 +21,9 @@ describe("a sign-out beside a cookie supabase-js cannot read", () => {
       for (const real of reals) {
         for (const [what, value] of Object.entries(planted)) {
           const both = [linesOf(real.cookies, ""), linesOf(whole(value), DOMAIN)];
-          add(`${real.kind}, then ${what}`, await signOut([real], both.flat(), route));
-          add(`${what}, then ${real.kind}`, await signOut([real], both.toReversed().flat(), route));
+          const held = `${real.kind}, ${real.cookies.length} cookies`;
+          add(`${held}, then ${what}`, await signOut([real], both.flat(), route));
+          add(`${what}, then ${held}`, await signOut([real], both.toReversed().flat(), route));
         }
       }
     }));
@@ -54,7 +56,7 @@ describe("a sign-out from a session among chunks of nothing", () => {
     it(route.name, (t) => check(t, "states", async (add) => {
       for (const real of reals) {
         for (const n of [65, 130]) {
-          add(`${real.kind}, ${n}`, await signOut([real], [], route, { header: header([...real.cookies, ...whole("x"), ...chain(n)]) }));
+          add(`${real.kind}, ${real.cookies.length} cookies, ${n}`, await signOut([real], [], route, { header: header([...real.cookies, ...whole("x"), ...chain(n)]) }));
         }
       }
     }));

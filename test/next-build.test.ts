@@ -454,4 +454,24 @@ async function signsOut(t: TestContext) {
       });
     }
   }
+  // `/api/who` has `proxy.ts` and `/api/direct` writes through `cookies()`: the two only read.
+  for (const page of ["/api/who", "/api/direct"]) {
+    for (const renews of [true, false]) {
+      await t.test(`a sign-out revokes the session ${page} took when it ${renews ? "renewed" : "removed"} another`, async (t) => {
+        const a = await session(3600, true, domain, user);
+        const b = await session(-60, renews, domain);
+        const jar = browserJar("www.example.com");
+        jar.receive([...a.chunks, b.line]);
+        const headers = () => ({ headers: { cookie: jar.header() } });
+        const response = await fetch(`http://localhost:${port}${page}`, headers());
+        jar.receive(response.headers.getSetCookie());
+        assert.equal(jar.names().filter((one) => /-kept-[0-9a-f]{16} /.test(one)).length, 1);
+        revoked.length = 0;
+        const answer = await fetch(`http://localhost:${port}/api/sign-out`, { method: "POST", ...headers() });
+        jar.receive(answer.headers.getSetCookie());
+        assert.deepEqual([...revoked].sort(), [...(renews ? [`${b.id} renewed`] : []), a.id].sort());
+        assert.deepEqual(jar.names().filter((one) => one.startsWith(name)), []);
+      });
+    }
+  }
 }

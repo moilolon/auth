@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 /** Signs out from a browser that sends those cookies. */
-async function signOut(cookies: { name: string; value: string }[], scope?: "local") {
+async function signOut(cookies: { name: string; value: string }[], scope?: "global" | "local" | "others") {
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
   return createRouteClient(request, NextResponse.json(null)).auth.signOut(scope && { scope });
@@ -84,8 +84,7 @@ describe("a sign-out whose renewal is refused", () => {
     assert.equal((await client.auth.signOut()).error?.status, 429);
   });
 
-  it("says nothing when proxy.ts was refused the renewal: there is no session left to find", async (t) => {
-    // The README says so. supabase-js takes any refusal for the end of the session.
+  it("revokes the session when proxy.ts was refused the renewal for a reason that is not the session", async (t) => {
     const supabase = await sessionsAtSupabase();
     const session = await supabase.issue("a", "expired");
     const url = "https://moilolon.com/logout";
@@ -94,23 +93,49 @@ describe("a sign-out whose renewal is refused", () => {
       t.mock.method(globalThis, "fetch", async () => json(status, { message: "Refused" }));
       const cookie = session.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
       const request = forwarded(url, await updateSession(new NextRequest(url, { headers: { cookie } })));
-      const fetch = t.mock.method(globalThis, "fetch", supabase.fetch);
+      t.mock.method(globalThis, "fetch", supabase.fetch);
       assert.equal((await createRouteClient(request, NextResponse.json(null)).auth.signOut()).error, null);
-      assert.equal(fetch.mock.callCount(), 0);
-      assert.deepEqual([...supabase.valid.keys()], ["a"]);
+      assert.deepEqual(supabase.revoked, ["a"]);
     }
   });
 
-  it("says nothing when it is the sign-out that is refused: supabase-js takes it for done", async (t) => {
-    // The README says so: with a publishable key that is refused, nothing is revoked.
-    const supabase = await sessionsAtSupabase();
-    const session = await supabase.issue("a", "live");
-    for (const status of [401, 403, 404]) {
-      supabase.start([session]);
-      t.mock.method(globalThis, "fetch", async () => json(status, { message: "Invalid API key" }));
-      assert.equal((await signOut(session.cookies)).error, null);
-      assert.deepEqual([...supabase.valid.keys()], ["a"]);
+});
+
+describe("a sign-out that is itself refused, which supabase-js takes for done", () => {
+  // [status, body, whether there is an error]
+  const answers: [number, Record<string, unknown>, boolean][] = [
+    [401, { message: "Invalid API key" }, true],
+    [403, { message: "Forbidden" }, true],
+    [404, { message: "no Route matched with those values" }, true],
+    [403, { code: "user_banned", message: "User is banned" }, true],
+    [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, false],
+    [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, false],
+    // The limit in CLAUDE.md: what a forged cookie gets is also what a good session would.
+    [403, { code: "bad_jwt", message: "invalid JWT" }, false],
+  ];
+  for (const [status, body, told] of answers) {
+    for (const scope of ["global", "local", "others"] as const) {
+      it(`${told ? "says so" : "says nothing"}: ${status} ${body.code ?? "without a code"} (${scope})`, async (t) => {
+        const supabase = await sessionsAtSupabase();
+        const session = await supabase.issue("a", "live");
+        t.mock.method(globalThis, "fetch", async () => json(status, body));
+        const { error } = await signOut(session.cookies, scope);
+        assert.deepEqual(error && [error.name, error.status, error.message], told ? ["AuthApiError", status, body.message] : null);
+      });
     }
+  }
+
+  it("says so for one of two sessions, and nothing the next time, when it is not", async (t) => {
+    const key = await makeKey();
+    const [a, b] = [await signToken(key, { session_id: "a", sub: "a" }), await signToken(key, { session_id: "b", sub: "b" })];
+    let refused = true;
+    const logout = (token: string) => (refused && token === a ? json(401, { message: "No" }) : new Response(null, { status: 204 }));
+    t.mock.method(globalThis, "fetch", fakeSupabase({ logout }).fetch);
+    const cookie = [a, b].map((token) => `${COOKIE_NAME}=${sessionCookie(token).value}`).join("; ");
+    const { auth } = createRouteClient(new NextRequest("https://moilolon.com/logout", { headers: { cookie } }), NextResponse.json(null));
+    assert.equal((await auth.signOut()).error?.status, 401);
+    refused = false;
+    assert.equal((await auth.signOut()).error, null);
   });
 });
 

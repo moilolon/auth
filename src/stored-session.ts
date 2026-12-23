@@ -1,7 +1,7 @@
 // The sessions a list of cookies holds. The browser may send two cookies of one name (of the host
 // alone and of the domain), whole or in chunks, and nothing in the header says which is which.
-import { MAX_CHUNK_SIZE, stringFromBase64URL } from "@supabase/ssr";
-import { isSessionCookie, sessionCookieName } from "./cookies.ts";
+import { createChunks, MAX_CHUNK_SIZE, stringFromBase64URL } from "@supabase/ssr";
+import { isKeptCookie, isSessionCookie, keptCookieName, sessionCookieName } from "./cookies.ts";
 
 export interface Cookie {
   name: string;
@@ -67,6 +67,28 @@ function decode(value: string): StoredSession | undefined {
 }
 
 /**
+ * What a kept cookie holds: the two tokens, with a dot between. An access token has three parts, so
+ * the refresh token is all that follows them. No JSON nor base64, as it goes in every request.
+ */
+export const keptValueOf = ({ accessToken, refreshToken }: StoredSession): string => `${accessToken}.${refreshToken}`;
+
+/** The cookies that keep a session: one, or chunks. */
+export async function keptCookiesOf(session: StoredSession, supabaseUrl: string): Promise<Cookie[]> {
+  const value = keptValueOf(session);
+  // The name says nothing of the tokens, and is the same for whoever keeps the same session.
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const id = [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return createChunks(keptCookieName(id, supabaseUrl), value);
+}
+
+function decodeKept(value: string): StoredSession | undefined {
+  const parts = value.split(".");
+  const accessToken = parts.slice(0, 3).join(".");
+  if (!TOKEN.test(accessToken)) return undefined;
+  return { accessToken, refreshToken: parts.slice(3).join("."), ...claimsOf(accessToken) };
+}
+
+/**
  * What a cookie with only this session holds. The expiry is the one of the token: a mix of chunks
  * may have the two tokens of a session and the `expires_at` of nobody.
  */
@@ -114,7 +136,7 @@ export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[
 }
 
 /**
- * Every session the lists hold, each pair of tokens once: a whole cookie, chunks, and a name that
+ * Every session the session cookies of the lists hold, each pair of tokens once: a whole cookie, chunks, and a name that
  * comes more than once in a list read each time. The order of the header does not say which chunks
  * go together (a cookie written again keeps its place), so each chunk of one name is tried with
  * each of the next, and what reads as a session is one. Every chunk but the last is as long as
@@ -123,11 +145,20 @@ export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[
  * well. Chunks of different lists are never put together: each list is what one place held at one
  * time.
  */
-export function storedSessions(lists: Cookie[][], supabaseUrl: string): StoredSession[] {
-  const name = sessionCookieName(supabaseUrl);
+export const storedSessions = (lists: Cookie[][], supabaseUrl: string): StoredSession[] =>
+  sessionsNamed(sessionCookieName(supabaseUrl), lists, decode);
+
+/** The sessions a visit has kept in the lists. */
+export function keptSessions(lists: Cookie[][], supabaseUrl: string): StoredSession[] {
+  const names = lists.flat().map(({ name }) => name).filter((name) => isKeptCookie(name, supabaseUrl));
+  const wholes = new Set(names.map((name) => name.replace(/\.\d+$/, "")));
+  return [...wholes].flatMap((name) => sessionsNamed(name, lists, decodeKept));
+}
+
+function sessionsNamed(name: string, lists: Cookie[][], read: typeof decode): StoredSession[] {
   const found: StoredSession[] = [];
   const add = (value: string): void => {
-    const session = decode(value);
+    const session = read(value);
     if (session && !found.some((one) => isSame(one, session))) found.push(session);
   };
   for (const cookies of lists) {

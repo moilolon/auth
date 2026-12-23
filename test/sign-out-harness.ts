@@ -1,9 +1,9 @@
 // The sign-outs of `sign-out-states`, `sign-out-scopes`, `sign-out-failures`, `sign-out-chunks`,
-// `sign-out-forged`, `sign-out-malformed` and `sign-out-visits`: each one from a cookie jar with
-// browser rules, through Next.js's own `cookies()`. They are several files so that they run at the
-// same time.
+// `sign-out-forged`, `sign-out-malformed`, `sign-out-visits` and
+// the ones that go on its name, `sign-out-many` and `sign-out-refused`: each one from a cookie jar with browser rules, through
+// Next.js's own `cookies()`. They are several files so that they run at the same time.
 import assert from "node:assert/strict";
-import { after, before, mock, type TestContext } from "node:test";
+import { after, before, describe, it, mock, type TestContext } from "node:test";
 import "next/dist/server/node-environment-baseline.js"; // First: the two storages need it.
 import { workAsyncStorage } from "next/dist/server/app-render/work-async-storage.external.js";
 import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-async-storage.external.js";
@@ -109,6 +109,9 @@ export const linesOf = (cookies: { name: string; value: string }[], place: strin
 
 export type Jar = ReturnType<typeof browserJar>;
 
+const readsWithRoute = (request: NextRequest) => async (response: NextResponse) =>
+  void (await createRouteClient(request, response).auth.getSession());
+
 /** What an ordinary request does before anybody signs out: it reads who is visiting. */
 export const visits: Record<string, (jar: Jar) => Promise<void>> = {
   "a page behind proxy.ts": async (jar) => {
@@ -121,7 +124,32 @@ export const visits: Record<string, (jar: Jar) => Promise<void>> = {
     const request = new NextRequest(url, { headers: { cookie: jar.header() } });
     jar.receive(await inRoute(request, async () => void (await getSession())));
   },
+  "createRouteClient in a route": async (jar) => {
+    const request = new NextRequest(url, { headers: { cookie: jar.header() } });
+    jar.receive(await inRoute(request, readsWithRoute(request)));
+  },
+  "both clients in a route behind proxy.ts": async (jar) => {
+    const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header() } }));
+    jar.receive(answer.headers.getSetCookie());
+    const request = forwarded(url, answer);
+    jar.receive(await inRoute(request, async (response) => {
+      await getSession();
+      await readsWithRoute(request)(response);
+    }));
+  },
 };
+
+/** Runs something while Supabase answers every renewal like this. */
+export async function whileRefusing(refusal: () => Response, run: () => Promise<void>): Promise<void> {
+  const fetch = globalThis.fetch;
+  globalThis.fetch = async (input, init) =>
+    String(input).includes("/auth/v1/token") ? refusal() : fetch(input, init);
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+}
 
 export interface SignOutOptions {
   /** `global` is what `signOut()` does by default. */
@@ -134,8 +162,10 @@ export interface SignOutOptions {
   again?: boolean;
   /** The `Cookie` header, instead of the one a browser that got `lines` sends. */
   header?: string;
-  /** What happens in the browser before the sign-out. Returns the sessions it still holds. */
-  before?: (jar: Jar) => Promise<HeldSession[]>;
+  /** What happens in the browser before the sign-out. */
+  before?: (jar: Jar) => Promise<void>;
+  /** What Supabase answers to the renewal `proxy.ts` asks for in the request that signs out. */
+  refusal?: () => Response;
 }
 
 /**
@@ -150,7 +180,7 @@ export async function signOut(
   sessions: HeldSession[],
   lines: string[],
   route: Route,
-  { scope = "local", failing = -1, status = 429, again = false, header, before }: SignOutOptions = {},
+  { scope = "local", failing = -1, status = 429, again = false, header, before, refusal }: SignOutOptions = {},
 ) {
   supabase.start([...sessions, sameUser, otherUser], again);
   let failed: string | undefined;
@@ -169,15 +199,18 @@ export async function signOut(
   };
   const jar = browserJar(HOST);
   jar.receive(lines);
-  if (before) sessions = await before(jar);
+  await before?.(jar);
   let request = new NextRequest(url, { headers: { cookie: header ?? jar.header() } });
   if (route.proxy) {
-    const answer = await updateSession(request);
-    jar.receive(answer.headers.getSetCookie());
-    request = forwarded(url, answer);
+    const proxy = async () => {
+      const answer = await updateSession(request);
+      jar.receive(answer.headers.getSetCookie());
+      request = forwarded(url, answer);
+    };
+    await (refusal ? whileRefusing(refusal, proxy) : proxy());
   }
   inProxy = false;
-  let error: { status?: number } | null = null;
+  let error: { status?: number; message: string } | null = null;
   jar.receive(await inRoute(request, async (response) => {
     if (route.first === "jar") await getSession();
     if (route.first === "route") await createRouteClient(request, response).auth.getSession();
@@ -199,7 +232,7 @@ export async function signOut(
     ...(valid.some((id) => id !== failed) ? [`still valid: ${valid}`] : []),
     ...(supabase.valid.has(sameUser.id) === ended ? [`the same user elsewhere: ${ended ? "still valid" : "ended"}`] : []),
     ...(supabase.valid.has(otherUser.id) ? [] : ["ended the session of another user"]),
-    ...((error !== null) !== Boolean(open) ? [`error ${(error as { status?: number } | null)?.status ?? null}`] : []),
+    ...((error !== null) !== Boolean(open) ? [`error ${(error as Error | null)?.message ?? null}`] : []),
   ];
   return { wrong: wrong.join("; "), failed: failed !== undefined, calls, valid };
 }
@@ -208,6 +241,39 @@ export interface Case {
   what: string;
   sessions: HeldSession[];
   lines: string[];
+}
+
+// The sign-out itself is of other files: here, the two places its request may come from.
+export const signOuts = routes.filter(({ name }) => name.startsWith("createRouteClient, "));
+
+/**
+ * Visits, signs out, and says what was wrong of either: a visit asks for nothing but what it reads,
+ * and changes a cookie only after a renewal.
+ */
+export async function visitAndSignOut(
+  { sessions, lines }: Pick<Case, "sessions" | "lines">,
+  how: string,
+  times: number,
+  route: Route = signOuts[0]!,
+): Promise<{ wrong: string }> {
+  const wrong: string[] = [];
+  const before = async (jar: Jar) => {
+    for (let i = 0; i < times; i++) {
+      const [had, calls] = [jar.entries(), supabase.calls.length];
+      await visits[how]!(jar);
+      const now = new Map(jar.entries());
+      const changed = had.filter(([key, value]) => now.get(key) !== value).map(([key]) => key);
+      const made = supabase.calls.slice(calls).map(({ url }) => url);
+      const renewed = made.some((url) => url.includes("/auth/v1/token"));
+      if (made.some((url) => url.includes("/auth/v1/logout"))) wrong.push("signed out");
+      if (!renewed && (changed.length > 0 || now.size !== had.length)) wrong.push(`changed with no renewal: ${changed}`);
+      // Through `cookies()` nothing says that the one of the host alone is of the session read.
+      const ofHost = changed.filter((key) => !key.includes(" ."));
+      if (how === "getSession in a route" && ofHost.length > 0) wrong.push(`changed of the host: ${ofHost}`);
+    }
+  };
+  const result = await signOut(sessions, lines, route, { before });
+  return { wrong: [...wrong, result.wrong].filter(Boolean).join("; ") };
 }
 
 /**
@@ -245,6 +311,26 @@ export async function check(
   t.diagnostic(`${count} ${what}, ${all.length} wrong`);
   assert.ok(count > 0);
   assert.deepEqual(all, []);
+}
+
+/**
+ * Signs out after each of those visits, from every state of two sessions of one person. For the
+ * files `sign-out-visits-proxy` and `sign-out-visits-routes`.
+ */
+export function describeVisits(hows: string[]): void {
+  for (const how of hows) {
+    describe(`a sign-out after ${how}`, async () => {
+      const shapes = { whole: {}, chunks: { size: 3000 }, "three chunks": { size: 5000 } };
+      const cases = await everyPair(["live", "expired", "dead"], shapes);
+      for (const times of [1, 3]) {
+        it(`from every state of two sessions, visited ${times} times`, (t) => check(t, "states", async (add) => {
+          for (const one of cases) {
+            for (const route of signOuts) add(`${one.what}, ${route.name}`, await visitAndSignOut(one, how, times, route));
+          }
+        }));
+      }
+    });
+  }
 }
 
 /** Every order that keeps what each one has in its own. */

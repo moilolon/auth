@@ -48,15 +48,16 @@ describe("a sign-out from a session among many forged ones", () => {
               for (const at of new Set([0, n >> 1, n - 1, n])) {
                 const cookies = [...planted.slice(0, at), session.cookies, ...planted.slice(at, n)];
                 const result = await signOut([session], [], route, { header: header(cookies) });
-                // The limit: eight are revoked besides the one supabase-js reads, the first ones.
-                if (n > 8 && at >= 8 && result.wrong === "still valid: real") beyond++;
+                // Eight are revoked besides the one supabase-js reads, the first ones: of the rest,
+                // it says that there were more.
+                if (n > 8 && at >= 8 && result.wrong.startsWith("still valid: real; error The browser holds more")) beyond++;
                 else add(`${what} after ${at} of ${n} forged ${shape}`, result);
               }
             }
           }
         }
       });
-      t.diagnostic(`${beyond} more with the session after the first eight of nine or more, still valid`);
+      t.diagnostic(`${beyond} more with the session after the first eight of nine or more, and an error that says so`);
       assert.ok(beyond > 0);
     });
   }
