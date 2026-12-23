@@ -296,6 +296,16 @@ describe("the cookie that keeps a session", () => {
     assert.equal(supabase.valid.size, 0);
   });
 
+  // The header has to have room for both until the next renewal.
+  it("has only the refresh token while two long session cookies stay, as nothing says which is of the domain", async () => {
+    const [long, other] = [await supabase.issue("a", "expired", { size: 3500 }), await supabase.issue("b", "live", { size: 3500, user: SOMEONE_ELSE })];
+    for (const [sent, isShort] of [[long.cookies, true], [[ofDomain(long)], false]] as const) {
+      const { kept, writes } = await visit([...other.cookies, ...sent], { known: [long, other] });
+      assert.deepEqual(keptSessions([kept], SUPABASE_URL).map(({ accessToken }) => accessToken === ""), [isShort, isShort]);
+      assert.equal(writes.some(({ name }) => name.endsWith(" ")), !isShort);
+    }
+  });
+
   it("stays in the limit with the ones kept before, and when some do not fit the next sign-out says so", async () => {
     const many = await Promise.all(Array.from({ length: 40 }, (_, i) => supabase.issue(`${i}`.padStart(36, "0"), "live", { user: `${i}`.padStart(36, "1") })));
     const { kept } = await visit([...many, a]);
