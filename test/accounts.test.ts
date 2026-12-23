@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { check, DOMAIN, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
 import { browserWith, DASHBOARD, HOME, signOutOfBoth, versions, visit as visitHost } from "./sign-out-hosts-harness.ts";
-import { browserJar, COOKIE_NAME, json, SOMEONE, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { browserJar, COOKIE_NAME, forge, json, SOMEONE, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -67,6 +67,18 @@ describe("two people, each in the cookie of its own host", () => {
     assert.deepEqual([who[HOME], who[DASHBOARD]], [[SOMEONE, SOMEONE, undefined, Q], [Q, Q, Q, Q]]);
     assert.ok(!jar.names().includes(`${COOKIE_NAME}-person ${HOME}`), String(jar.names()));
     assert.equal(await signOutOfBoth(jar), "");
+  });
+
+  it("a forged cookie of the domain, read before the others, does not make the host change person", async () => {
+    // Whole, so it is read before the chunks of the two real ones.
+    const [a, b] = [await supabase.issue("a", "live", { size: 3000 }), await supabase.issue("b", "live", { size: 3000, user: Q, life: 3500 })];
+    for (const [first, last, who] of [[a, b, Q], [b, a, SOMEONE]] as const) {
+      supabase.start([a, b], "families");
+      globalThis.fetch = supabase.fetch;
+      const jar = browserJar(HOME);
+      jar.receive([...linesOf(first.cookies, DOMAIN), ...linesOf(last.cookies, ""), ...linesOf(forge(a, -60), DOMAIN)]);
+      assert.deepEqual((await visits(jar, [HOME], 4))[HOME], [who, who, who, who]);
+    }
   });
 
   // Whoever can write it can write a session, which does more.

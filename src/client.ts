@@ -648,19 +648,25 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }
     const kept = read === last ? cookies : giving(read!);
     const newer = both.filter(({ id, exp = 0 }) => id && id === read?.id && exp > (read.exp ?? 0));
-    // The newer one may be of this host alone. Then the others have the older one, and may send it at the
-    // same time: Supabase takes the refresh token before the last one, but not the one before that. So
-    // when both copies need a renewal the older is sent, and every host gets the same session.
-    const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !one.isOfDomain && isNextOf(one, read);
-    let chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, by(1 / 2));
-    if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, by(1 / 2)))) return kept;
     // When the last cookie has none, the chunks sent may be of two people. Then only the session every host
     // has will do: another would be written for the domain, and the hosts that read that one would change
     // accounts.
     const isOfTwo = new Set(good.map(({ user }) => user)).size > 1;
     const others = good.filter((one) => one.id && !signedOut.includes(one.id) && !(read && isSame(one, read)) && (read || !isOfTwo || one.isOfDomain));
     // Not in a sign-out, which asks for all of them.
-    if (!chosen && others.length > 0 && !signingOut && (!read || (await isForged(read, by(PATIENCE))))) chosen = await firstSigned(others, by(PATIENCE));
+    if (others.length > 0 && !signingOut && (!read || (await isForged(read, by(PATIENCE))))) {
+      // The one the browser would show without the forged one, or the choice might change with each renewal.
+      const under = read && lastIn((all.at(-1) ?? []).filter(({ value }) => !read.text?.includes(value)));
+      const copies = both.filter(({ id }) => id && id === under?.id);
+      const other = (await firstSigned(copies, by(PATIENCE))) ?? (await firstSigned(others, by(PATIENCE)));
+      return other ? giving(other) : kept;
+    }
+    // The newer one may be of this host alone. Then the others have the older one, and may send it at the
+    // same time: Supabase takes the refresh token before the last one, but not the one before that. So
+    // when both copies need a renewal the older is sent, and every host gets the same session.
+    const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !one.isOfDomain && isNextOf(one, read);
+    const chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, by(1 / 2));
+    if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, by(1 / 2)))) return kept;
     return chosen ? giving(chosen) : kept;
   }
   // Whose the cookie of the host alone is, when its chunks are mixed with those of somebody else's for the
@@ -750,6 +756,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }
     return undefined;
   }
+  // The session of the last cookie of each name, which is the one everybody reads.
+  const lastIn = (cookies: Cookie[]) => readStoredSession([...new Map(cookies.map((cookie) => [cookie.name, cookie])).values()], url);
   const signedOutIn = (all: Cookie[][]) =>
     all.flat().filter(({ name }) => name === signedOutCookieName(url)).flatMap(({ value }) => value.split("."));
   const personIn = (all: Cookie[][]) => all.flat().findLast(({ name, value }) => name === personCookieName(url) && isId(value))?.value;
@@ -809,7 +817,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // Which of two cookies of one name the browser sent last, by what it sent: the one of the domain says
     // so, once this version has written it, and then the other one is of the host alone.
     const sent = all.at(-1) ?? [];
-    const sentLast = readStoredSession([...new Map(sent.map((cookie) => [cookie.name, cookie])).values()], url);
+    const sentLast = lastIn(sent);
     const ofDomain = storedSessions([sent], url).filter((one) => one.isOfDomain && isAsGiven(one));
     const isOwnLast = !(sentLast ?? read)?.isOfDomain && ofDomain.length > 0;
     const person = personIn(all);
