@@ -127,7 +127,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   find later. A mix of chunks that is no JSON is no reason to remove them. Through `cookies()` it
   does not remove those of the host alone either (`CookieStore.keepsHostOnly`), as they may be of
   another session. `sign-out-visits` holds it. The limit, in the README: the renewal of one session,
-  or its end, writes over or removes the cookies of another with the same names.
+  or its end, writes over or removes the cookies of another with the same names, and all its chunks
+  when the one read is a single cookie.
 - **The error of a sign-out.** A failed call is an error unless Supabase says the session is over,
   by `error.code` (`OVER`; never by the status, which a hook, a ban or a gateway share), or another
   call ended it. What a call ended comes from the token Supabase accepted (`RefreshState.ended`):

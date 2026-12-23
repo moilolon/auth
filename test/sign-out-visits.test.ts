@@ -60,6 +60,19 @@ async function visitAndSignOut(
   return { wrong: [...wrong, result.wrong].filter(Boolean).join("; "), lost };
 }
 
+it("getSession in a route removes the cookie of the domain of a session that is over, and no other", async () => {
+  const over = await supabase.issue("a", "dead");
+  let left: string[] = [];
+  const before = async (jar: Jar) => {
+    await visits["getSession in a route"]!(jar);
+    left = jar.names();
+    return [];
+  };
+  const lines = [...linesOf(over.cookies, ""), ...linesOf(over.cookies, DOMAIN)];
+  await signOut([over], lines, signOuts[0]!, { before });
+  assert.deepEqual(left, [`${COOKIE_NAME} moilolon.com`]);
+});
+
 for (const how of Object.keys(visits)) {
   describe(`a sign-out after ${how}`, async () => {
     const shapes = { whole: {}, chunks: { size: 3000 }, "three chunks": { size: 5000 } };

@@ -102,9 +102,10 @@ the error, once every other session has its answer. In five cases the answer is 
   runs. If the browser sent no other, the sign-out finds none and makes no call: there is no error,
   the cookies are removed, and the session is still valid at Supabase.
 - **A visit had already lost one of two sessions.** When the browser holds two, each page reads one.
-  If that one is renewed or is over, its cookies are written again or removed, and with them those of
-  the other that have the same names. A later sign-out does not find what it lost, so that session
-  stays valid at Supabase. A cookie the client cannot read is never a reason to remove anything.
+  If that one is renewed or is over, its cookies are written again or removed, and the other's may go
+  with them: those of the same names, and all its chunks when the one read is a single cookie. A
+  later sign-out does not find what it lost, so that session stays valid at Supabase. A cookie the
+  client cannot read is never a reason to remove anything.
 - **The browser sends more than nine sessions.** Only the one the client reads and eight more are
   revoked, and there is no error for the rest. A browser has two or three; ten real ones take more
   than 26 KB of cookies, so it takes somebody planting cookies on the domain, whose forged ones can
@@ -115,7 +116,9 @@ the error, once every other session has its answer. In five cases the answer is 
   sessions were revoked.
 
 When the browser sends two session cookies of one name, every client, `proxy.ts` and the pages read
-the last one.
+the last one. So in a route that only reads through `createRouteClient`, without `proxy.ts`, a good
+session sent first and one that is over sent last are both removed; in the opposite order the good
+one stays.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the
