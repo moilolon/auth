@@ -172,11 +172,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           sign-out and a renewal that finds it of no use remove it here, and one for the domain, which this
           package never writes, goes too.
         - **A planted one** only chooses among the sessions the browser has, by an id it has to know. It
-          does no more than a planted session cookie: alone it may make a host show another session of
-          the browser, also after a sign-in in another host when its second is in the future. With a planted
-          kept cookie of that id whose token Supabase did not sign, while nothing says so (the keys take more
-          than 250 ms, or its `kid` is not published), that one is read, its renewal is refused and the
-          visitor is nobody.
+          does no more than a planted session cookie: alone it may make a host show another session of the
+          browser, also after a sign-in in another host when its second is in the future. With a planted
+          kept cookie of that id whose token Supabase did not sign, while nothing says so (the keys take
+          more than 250 ms, or its `kid` is not published), that one is read, its renewal is refused and
+          the visitor is nobody from then on, until they sign in, as with a forged session cookie in
+          0.1.7.
     - **When the last one is no session,** or Supabase did not sign its token (`isForged`: a `kid` the
       project no longer publishes, or none, or a secret (HS256), proves nothing, so the token is renewed
       or, if still good, asked about; a process with no keys asks for them first, so that the visitor is
