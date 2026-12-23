@@ -85,11 +85,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
       its token is still good, with no other call (`goOnWithNewest`). Of two timers that run out at once
-      either may be the first, so each one says that the time is over (`by`). A page behind `proxy.ts`
-      costs 5 s at worst too: when a call of the proxy runs out of time (not on an instant network error,
-      a 429 or a 5xx: the page tries again) and it verifies nobody, it forwards `UNREACHABLE_HEADER`
-      (`next.ts`, `x-moilolon-auth-unreachable`), and `getSession` and `requireRole` answer no session
-      without calling Supabase. The header only denies; never put a session, user or role in one.
+      either may be the first, so each one says that the time is over (`by`), and a process that was busy
+      may find it gone before any timer runs, so the end of the call says it too (`sharing`). A page
+      behind `proxy.ts` costs 5 s at worst too: when a call of the proxy runs out of time (not on an
+      instant network error, a 429 or a 5xx: the page tries again) and it verifies nobody, it forwards
+      `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and `getSession` and `requireRole`
+      answer no session without calling Supabase. The header only denies; never put a session, user or
+      role in one.
 - **A renewal that hangs on a still-valid token** forwards `SKIP_RENEWAL_HEADER` instead
   (`next.ts`, `x-moilolon-auth-skip-renewal`). `createClient` and `createRouteClient` read it and
   pass `ClientDeps.skipRenewal`, with which `guardFetch` answers the refresh itself, as one that
