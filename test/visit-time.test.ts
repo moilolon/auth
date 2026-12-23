@@ -117,11 +117,23 @@ for (const [how, visit] of Object.entries(visits)) {
 
 describe("a sign-out, whatever is slow", () => {
   const twelve = async () => all(...(await Promise.all(Array.from({ length: 12 }, (_, i) => issue(`${i}`, i % 2 ? "live" : "expired")))));
-  const states: Record<string, () => Promise<Sent>> = { ...good, "twelve sessions": twelve };
+  // A forged one that says to be the newer copy of the one read: without the keys nothing says which is.
+  const beside = (kind: "live" | "expired") => async (): Promise<Sent> => {
+    const a = await issue("a", kind);
+    return { cookies: [...forge(a, 7200), ...a.cookies], known: [a] };
+  };
+  const states: Record<string, () => Promise<Sent>> = {
+    ...good,
+    "an older copy, and the newest of the domain": doubtful["an older copy, and the newest of the domain"]!,
+    "a forged newer copy and the good one": beside("live"),
+    "a forged newer copy and the good one, expired": beside("expired"),
+    "twelve sessions": twelve,
+  };
   for (const [what, make] of Object.entries(states)) {
     // Two limits: the renewal it may need, and what ends the sessions.
     it(`${what}: it takes ${2 * AUTH_TIMEOUT_MS} ms at most, removes the cookies, and ends the session if each answer comes in time`, async () => {
       const wrong: string[] = [];
+      let withKeys = 0;
       for (const token of DELAYS) for (const logout of DELAYS) for (const jwks of [0, 2600, HANGS]) {
         const { value: { error, left }, took } = await slowly(make, { token, logout, jwks }, async (cookies) => {
           const { client, writes } = clientWith(cookies, { fetch: globalThis.fetch });
@@ -130,6 +142,9 @@ describe("a sign-out, whatever is slow", () => {
         });
         const name = `renewal ${token}, sign-out ${logout}, keys ${jwks}`;
         if (took > 2 * AUTH_TIMEOUT_MS) wrong.push(`${name}: ${took} ms`);
+        // The keys make it wait only when there are more sessions than it asks for without looking.
+        if (jwks === 0) withKeys = took;
+        else if (logout === 0 && make !== twelve && took > withKeys + 250) wrong.push(`${name}: ${took} ms, and ${withKeys} with the keys`);
         if (left !== "") wrong.push(`${name}: the cookie stays`);
         if (supabase.valid.size > 0 && !error) wrong.push(`${name}: ${[...supabase.valid.keys()]} valid, and no error`);
         if (what === "an expired one" && Math.max(token, logout) < AUTH_TIMEOUT_MS && (error || supabase.valid.size > 0)) wrong.push(`${name}: ${error}`);

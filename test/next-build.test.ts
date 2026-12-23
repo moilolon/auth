@@ -133,8 +133,8 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     assert.deepEqual(result.response.headers.getSetCookie(), []);
   }
-  // The renewal and the keys both hang: with `proxy.ts` the two calls share one time limit and the
-  // page adds none, or the sign-out's; without it they are one after the other.
+  // The renewal and the keys both hang: the two calls share one time limit, with `proxy.ts` or without
+  // it. With it the page adds none, or the sign-out's.
   const expiring = await signToken(key, { user_role: "owner", exp: Math.floor(Date.now() / 1000) + 60 });
   const both = {
     cookie: `sb-127-auth-token=${sessionCookie(expiring, { expires_at: Math.floor(Date.now() / 1000) + 60 }).value}`,
@@ -148,7 +148,7 @@ async function unreachable(t: TestContext) {
   const visits: [string, number, typeof both, string?][] = [
     ["/api/who", 1, both],
     ["/api/who", 1, expired],
-    ["/api/direct", 2, both],
+    ["/api/direct", 1, both],
     [signOut, 2, both, "POST"],
     [signOut, 2, expired, "POST"],
   ];
@@ -176,15 +176,15 @@ async function unreachable(t: TestContext) {
     const result = await get(path, visitor, method);
     const token = visitor === expired ? "expired" : "near expiry";
     t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}, ${token}: ${result.ms} ms`);
-    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100 && result.ms < (limits + 1) * 5_000, `${path}: ${result.ms} ms`);
     assert.equal(result.body, null);
     const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
     assert.equal(removed, method === "POST");
   })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
   // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
-  // and the keys in the one with `proxy.ts`: twice, as it also has to know which one to read.
-  assert.equal(asked.length, 12 + 8, asked.join(" "));
+  // and the keys in the one with `proxy.ts`: once, also to know which one to read.
+  assert.equal(asked.length, 12 + 7, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
@@ -282,7 +282,7 @@ async function renewalHangs(t: TestContext) {
     assert.equal(result.status, 200, log);
     assert.equal(result.body?.role, "owner", log);
     assert.equal(result.renewals, limits, log);
-    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100 && result.ms < (limits + 1) * 5_000, `${path}: ${result.ms} ms`);
     // The data is asked for with the token the visitor came with, and the cookie stays.
     if (path.endsWith("data")) {
       assert.deepEqual(result.body?.rows, [{ id: 1 }]);

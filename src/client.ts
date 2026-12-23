@@ -665,8 +665,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // same time: Supabase takes the refresh token before the last one, but not the one before that. So
     // when both copies need a renewal the older is sent, and every host gets the same session.
     const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !one.isOfDomain && isNextOf(one, read);
-    const chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, by(1 / 2));
-    if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, by(1 / 2)))) return kept;
+    // A sign-out does not wait for the keys: it asks for the others too, so a forged one hides none.
+    const known = by(signingOut ? PATIENCE : 1 / 2);
+    const chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, known, signingOut);
+    if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, known))) return kept;
     return chosen ? giving(chosen) : kept;
   }
   // Whose the cookie of the host alone is, when its chunks are mixed with those of somebody else's for the
