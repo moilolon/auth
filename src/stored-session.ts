@@ -18,6 +18,8 @@ export interface TokenClaims {
   id?: string;
   /** The claim `sub`: whose session it is. */
   user?: string;
+  /** How long the token is good for since it was issued, in seconds. */
+  life?: number;
 }
 
 /**
@@ -36,11 +38,16 @@ export interface StoredSession extends TokenClaims {
    */
   isMix?: boolean;
   /**
-   * One cookie has both tokens, so whoever wrote it had the two. Chunks of two sessions, or a chunk
-   * somebody planted before the real next one, may put together the tokens of different ones.
+   * Its access token is cut in two chunks, so it may be the start of one and the end of another. When
+   * another session has the same refresh token, that one is enough to end what this one may be.
    */
-  isOfOnePiece?: boolean;
+  isSpliced?: boolean;
+  /** The text of the session cookie, whole. A kept one has none. */
+  text?: string;
 }
+
+/** The session of a kept cookie with no room for the access token: it is renewed before any use. */
+const isShort = ({ accessToken }: StoredSession) => accessToken === "";
 
 // How many characters of one list are tried, for a header made to be expensive: some 50 ms. One of
 // 16 KB, the most Node.js takes, does not reach it.
@@ -52,10 +59,14 @@ const TOKEN = /^[\w-]+\.[\w-]+\.[\w-]+$/;
 
 const numberOf = (value: unknown) => (typeof value === "number" ? value : undefined);
 
+/** A `session_id` or a `sub` as Supabase gives them, a UUID, and nothing that needs an escape. */
+export const isId = (value: unknown): value is string => typeof value === "string" && /^[\w-]{1,64}$/.test(value);
+
 export function claimsOf(accessToken: string): TokenClaims {
   try {
-    const { exp, session_id: id, sub: user } = JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? ""));
-    return { exp: numberOf(exp), id, user };
+    const { exp, iat, session_id: id, sub: user } = JSON.parse(stringFromBase64URL(accessToken.split(".")[1] ?? ""));
+    const [end, start] = [numberOf(exp), numberOf(iat)];
+    return { exp: end, id, user, life: end && start ? end - start : undefined };
   } catch {
     return {};
   }
@@ -74,18 +85,23 @@ function decode(value: string): StoredSession | undefined {
   const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt } = parse(value);
   if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
   if (!TOKEN.test(accessToken)) return undefined;
-  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken) };
+  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), text: value };
 }
 
 /**
  * What a kept cookie holds: the two tokens, with a dot between. An access token has three parts, so
- * the refresh token is all that follows them. No JSON nor base64, as it goes in every request.
+ * the refresh token is all that follows them. No JSON nor base64, as it goes in every request. When
+ * there is no room for an access token, `..<session_id>.<sub>.<refresh token>`: a renewal gives
+ * another one, and the two ids say what it is of, as those of the token do.
  */
-export const keptValueOf = ({ accessToken, refreshToken }: StoredSession): string => `${accessToken}.${refreshToken}`;
+function keptValueOf({ accessToken, refreshToken, id, user }: StoredSession, short: boolean): string {
+  if (!short) return `${accessToken}.${refreshToken}`;
+  return ["", "", isId(id) ? id : "", isId(user) ? user : "", refreshToken].join(".");
+}
 
-/** The cookies that keep a session: one, or chunks. */
-export async function keptCookiesOf(session: StoredSession, supabaseUrl: string): Promise<Cookie[]> {
-  const value = keptValueOf(session);
+/** The cookies that keep a session, one or chunks, whole or `short`. */
+export async function keptCookiesOf(session: StoredSession, supabaseUrl: string, short = isShort(session)): Promise<Cookie[]> {
+  const value = keptValueOf(session, short);
   // The name says nothing of the tokens, and is the same for whoever keeps the same session.
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   const id = [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -94,6 +110,10 @@ export async function keptCookiesOf(session: StoredSession, supabaseUrl: string)
 
 function decodeKept(value: string): StoredSession | undefined {
   const parts = value.split(".");
+  if (value.startsWith("..") && parts.length > 4) {
+    const [id, user] = [parts[2], parts[3]].map((one) => one || undefined);
+    return { accessToken: "", refreshToken: parts.slice(4).join("."), id, user };
+  }
   const accessToken = parts.slice(0, 3).join(".");
   if (!TOKEN.test(accessToken)) return undefined;
   return { accessToken, refreshToken: parts.slice(3).join("."), ...claimsOf(accessToken) };
@@ -101,10 +121,16 @@ function decodeKept(value: string): StoredSession | undefined {
 
 /**
  * What a cookie with only this session holds. The expiry is the one of the token: a mix of chunks
- * may have the two tokens of a session and the `expires_at` of nobody.
+ * may have the two tokens of a session and the `expires_at` of nobody. Without one, it has run out.
  */
-export const cookieValueOf = ({ accessToken, refreshToken, exp }: StoredSession): string =>
+export const cookieValueOf = ({ accessToken, refreshToken, exp = 1 }: StoredSession): string =>
   JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, token_type: "bearer", expires_at: exp });
+
+/** The `user` of a session cookie, as it says. */
+export function userOf({ text = "" }: StoredSession): object | undefined {
+  const { user } = parse(text);
+  return typeof user === "object" && user !== null ? user : undefined;
+}
 
 /** Whether both are the same session with the same tokens. */
 export const isSame = (a: StoredSession, b: StoredSession): boolean =>
@@ -138,17 +164,21 @@ function storedValue(cookies: Cookie[], name: string): string {
  */
 export function readableCookies(cookies: Cookie[], supabaseUrl: string): Cookie[] {
   const name = sessionCookieName(supabaseUrl);
-  const { access_token, refresh_token, expires_at, user } = parse(storedValue(cookies, name));
-  const isText = typeof access_token === "string" && typeof refresh_token === "string";
-  const isUser = !user || typeof user === "object";
-  if (isText && refresh_token !== "" && typeof expires_at === "number" && isUser) return cookies;
+  if (isReadable(storedValue(cookies, name))) return cookies;
   if (!cookies.some((cookie) => isSessionCookie(cookie.name, supabaseUrl))) return cookies;
   return [...cookies.filter((cookie) => cookie.name !== name), { name, value: "no session" }];
 }
 
+/** Whether supabase-js can use what a session cookie holds. */
+export function isReadable(text: string): boolean {
+  const { access_token, refresh_token, expires_at, user } = parse(text);
+  const isText = typeof access_token === "string" && typeof refresh_token === "string";
+  return isText && refresh_token !== "" && typeof expires_at === "number" && (!user || typeof user === "object");
+}
+
 /**
- * Every session the session cookies of the lists hold, each pair of tokens once: a whole cookie, chunks, and a name that
- * comes more than once in a list read each time. The order of the header does not say which chunks
+ * Every session the session cookies of the lists hold, each pair of tokens once: a whole cookie,
+ * chunks, and a name that comes more than once in a list read each time. The order of the header does not say which chunks
  * go together (a cookie written again keeps its place), so each chunk of one name is tried with
  * each of the next, and what reads as a session is one. Every chunk but the last is as long as
  * @supabase/ssr makes them, so nothing follows a shorter one: many short ones cannot multiply. A
@@ -163,13 +193,37 @@ export const storedSessions = (lists: Cookie[][], supabaseUrl: string): StoredSe
 export const keptSessions = (lists: Cookie[][], supabaseUrl: string): StoredSession[] =>
   keptNames(lists, supabaseUrl).flatMap((name) => sessionsNamed(name, lists, decodeKept));
 
-/** The names of the cookies, chunks too, that keep nothing but the session with this `session_id`. */
-export function keptNamesOf(id: string, lists: Cookie[][], supabaseUrl: string): string[] {
+/**
+ * The names of the cookies, chunks too, that keep nothing but sessions of which `is` says yes.
+ */
+export function keptNamesOf(is: (session: StoredSession) => boolean, lists: Cookie[][], supabaseUrl: string): string[] {
   const own = keptNames(lists, supabaseUrl).filter((name) => {
     const sessions = sessionsNamed(name, lists, decodeKept);
-    return sessions.length > 0 && sessions.every((session) => session.id === id);
+    return sessions.length > 0 && sessions.every(is);
   });
   return [...new Set(lists.flat().map(({ name }) => name))].filter((name) => own.includes(withoutChunk(name)));
+}
+
+// First the ones that are as Supabase gave them, as chunks of two sessions may not be, and of those the
+// newest.
+const byWorth = (a: StoredSession, b: StoredSession) =>
+  Number(isShort(a)) - Number(isShort(b)) || Number(a.isSpliced ?? false) - Number(b.isSpliced ?? false) ||
+  Number(Boolean(a.text) && a.expiresAt !== a.exp) - Number(Boolean(b.text) && b.expiresAt !== b.exp) || (b.exp ?? 0) - (a.exp ?? 0);
+
+/**
+ * The sessions without the ones that add nothing to the rest or to `known`, the best first: the same
+ * tokens again, and a mix that others explain (`isMix`). Nor an access token that is cut in two chunks
+ * when another session has its refresh token: of all that share the end, where that token is, one at
+ * most is a session, and the refresh token is enough to end it.
+ */
+export function distinct(sessions: StoredSession[], known: StoredSession[] = []): StoredSession[] {
+  const all = [...known];
+  for (const one of sessions.filter(({ isMix }) => !isMix).toSorted(byWorth)) {
+    const isKnown = all.some((other) => other.refreshToken === one.refreshToken &&
+      (one.isSpliced || isShort(one) || other.accessToken === one.accessToken));
+    if (!isKnown) all.push(one);
+  }
+  return all.slice(known.length);
 }
 
 const withoutChunk = (name: string) => name.replace(/\.\d+$/, "");
@@ -200,7 +254,9 @@ function sessionsNamed(name: string, lists: Cookie[][], read: typeof decode): St
         const value = all.join("");
         tried += value.length;
         if (tried > MAX_TRIED) break; // Of this list: the session may be in the next one.
-        add(value, all);
+        // The start of a kept one reads as a session with part of its refresh token.
+        const isStart = read === decodeKept && chunk.length === MAX_CHUNK_SIZE && values(`${name}.${i + 1}`).length > 0;
+        if (!isStart) add(value, all);
         if (chunk.length === MAX_CHUNK_SIZE) unfinished.push(all);
       }
       starts = unfinished;
@@ -210,31 +266,28 @@ function sessionsNamed(name: string, lists: Cookie[][], read: typeof decode): St
     for (const { session, chunks } of ofList) {
       const isMix = chunks.length > 1 && !isAsGiven(session) &&
         chunks.every((chunk, i) => given.some((one) => one.chunks[i] === chunk));
-      const isOfOnePiece = chunks.length <= 1 || hasBoth(chunks[0] ?? "", session);
+      const isSpliced = chunks.length > 1 && !textOf(chunks[0] ?? "").includes(session.accessToken);
       const same = found.find((one) => isSame(one, session));
-      if (!same) found.push({ ...session, isMix, isOfOnePiece });
+      if (!same) found.push({ ...session, isMix, isSpliced });
       else {
         same.isMix &&= isMix;
-        same.isOfOnePiece ||= isOfOnePiece;
+        same.isSpliced &&= isSpliced;
       }
     }
   }
   return found;
 }
 
-// Whether the first chunk of a session has its two tokens. The chunk may end in the middle of a
-// character, so it is read as bytes: the tokens are plain letters.
-function hasBoth(chunk: string, { accessToken, refreshToken }: StoredSession): boolean {
-  let text = chunk;
-  if (chunk.startsWith("base64-")) {
-    const encoded = chunk.slice("base64-".length).replaceAll("-", "+").replaceAll("_", "/");
-    try {
-      text = atob(encoded.slice(0, encoded.length - (encoded.length % 4)));
-    } catch {
-      return false;
-    }
+// What the first chunk of a session says. It may end in the middle of a character, so it is read as
+// bytes: the tokens are plain letters.
+function textOf(chunk: string): string {
+  if (!chunk.startsWith("base64-")) return chunk;
+  const encoded = chunk.slice("base64-".length).replaceAll("-", "+").replaceAll("_", "/");
+  try {
+    return atob(encoded.slice(0, encoded.length - (encoded.length % 4)));
+  } catch {
+    return "";
   }
-  return text.includes(`"${accessToken}"`) && text.includes(`"${refreshToken}"`);
 }
 
 function* pairs<T>(starts: T[], chunks: string[]): Generator<[start: T, chunk: string]> {

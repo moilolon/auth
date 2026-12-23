@@ -39,7 +39,7 @@ for (const how of Object.keys(visits)) {
           for (const [place, other] of [["", DOMAIN], [DOMAIN, ""]] as const) {
             const all = both(linesOf(real.cookies, place), linesOf([{ name: COOKIE_NAME, value }], other));
             for (const [i, lines] of all.entries()) {
-              const result = await visitAndSignOut({ sessions: [real], lines }, how, 1, signOuts[0], true);
+              const result = await visitAndSignOut({ sessions: [real], lines }, how, 1, signOuts[0]);
               add(`${real.kind}, ${real.cookies.length} cookies, ${what}, ${i}`, result);
             }
           }
@@ -58,7 +58,7 @@ for (const how of Object.keys(visits)) {
               for (const [i, lines] of both(linesOf(real.cookies, place), linesOf(forged, other)).entries()) {
                 for (const times of [1, 2]) {
                   const what = `${real.kind}, ${real.cookies.length} cookies, ${place || "host"}, forged ${size}, life ${life}, ${i}`;
-                  add(`${what}, ${times} times`, await visitAndSignOut({ sessions: [real], lines }, how, times, signOuts[times - 1], true));
+                  add(`${what}, ${times} times`, await visitAndSignOut({ sessions: [real], lines }, how, times, signOuts[times - 1]));
                 }
               }
             }
@@ -79,7 +79,7 @@ for (const how of Object.keys(visits)) {
               .filter((order) => order.length === parts.length && !isWrittenOver(order, olderPlace === other)).map((order) => order.map((n) => parts[n]!)).entries()) {
               for (const times of [1, 2]) {
                 const what = `chunk ${n}, ${one.kind} of the ${place ? "domain" : "host"}, an older one ${olderPlace ?? "nowhere"}, ${i}, ${times} times`;
-                add(what, await visitAndSignOut({ sessions: [one], lines: lines.flat() }, how, times, signOuts[times - 1], true, "families"));
+                add(what, await visitAndSignOut({ sessions: [one], lines: lines.flat() }, how, times, signOuts[times - 1], "families"));
               }
             }
           }
@@ -93,7 +93,7 @@ for (const how of Object.keys(visits)) {
       const cases = await everyPair(["live", "expired", "dead"], { whole: {}, "long token": { size: 400, pad: 1500 }, longer: { size: 3000, pad: 2000 } });
       await check(t, "states", async (add) => {
         for (const [i, one] of cases.entries()) {
-          add(one.what, await visitAndSignOut(one, how, 1, signOuts[(i >> 1) % 2], true));
+          add(one.what, await visitAndSignOut(one, how, 1, signOuts[(i >> 1) % 2]));
         }
       });
     });

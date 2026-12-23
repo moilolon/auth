@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server.js";
-import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch } from "../src/client.ts";
+import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch, newRefreshState } from "../src/client.ts";
 import { updateSession } from "../src/next.ts";
 import { readSession, requireRoleWith } from "../src/session.ts";
 import { fakeSupabase, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
@@ -60,7 +60,7 @@ describe("a call Supabase never answers", () => {
   it(`has ${AUTH_TIMEOUT_MS} ms by default`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let failure: unknown;
-    const guarded = guardFetch(hang, { transientFailure: false });
+    const guarded = guardFetch(hang, newRefreshState());
     const call = guarded(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`).catch((error) => (failure = error));
     t.mock.timers.tick(AUTH_TIMEOUT_MS - 1);
     await new Promise((resolve) => setImmediate(resolve));
@@ -98,7 +98,7 @@ describe("a call Supabase never answers", () => {
         return hang();
       };
       const settle = () => (settled = true);
-      void guardFetch(base, { transientFailure: false })(`${SUPABASE_URL}${path}`, { method }).then(settle, settle);
+      void guardFetch(base, newRefreshState())(`${SUPABASE_URL}${path}`, { method }).then(settle, settle);
       t.mock.timers.tick(AUTH_TIMEOUT_MS * 10);
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(settled, false);
@@ -118,7 +118,7 @@ describe("a call Supabase never answers", () => {
         signal = init?.signal;
         return ending();
       };
-      const guarded = guardFetch(base, { transientFailure: false });
+      const guarded = guardFetch(base, newRefreshState());
       await guarded(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`).catch(() => undefined);
       t.mock.timers.tick(AUTH_TIMEOUT_MS);
       // A timer still running would have aborted the call by now.
@@ -143,7 +143,8 @@ describe("a call Supabase never answers", () => {
     assert.equal(error?.name, "AuthRetryableFetchError");
     assert.equal(asked, 4);
     assert.equal(supabase.calls.length, 4);
-    assert.ok(writes.length > 0 && writes.every(({ value }) => value === ""));
+    const session = writes.filter(({ name }) => !name.endsWith("-signed-out"));
+    assert.ok(session.length > 0 && session.every(({ value }) => value === ""));
   });
 
   it("covers a real fetch whose body never ends", { timeout: 5000 }, async () => {
@@ -155,7 +156,7 @@ describe("a call Supabase never answers", () => {
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
     try {
-      const guarded = guardFetch(fetch, { transientFailure: false }, 100);
+      const guarded = guardFetch(fetch, newRefreshState(), 100);
       await assert.rejects(guarded(`http://127.0.0.1:${port}/auth/v1/.well-known/jwks.json`), { name: "TimeoutError" });
     } finally {
       for (const socket of sockets) socket.destroy();

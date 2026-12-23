@@ -39,7 +39,6 @@ describe("a sign-out from a session among many forged ones", () => {
     cookies.flat().map(({ name, value }) => `${name}=${value}`).join("; ");
   for (const route of routes.filter(({ first }) => !first)) {
     it(route.name, async (t) => {
-      let beyond = 0;
       await check(t, "states", async (add) => {
         for (const { what, session } of reals) {
           for (const [shape, size] of shapes) {
@@ -47,18 +46,15 @@ describe("a sign-out from a session among many forged ones", () => {
             for (const n of [2, 5, 8, 9, 12]) {
               for (const at of new Set([0, n >> 1, n - 1, n])) {
                 const cookies = [...planted.slice(0, at), session.cookies, ...planted.slice(at, n)];
-                const result = await signOut([session], [], route, { header: header(cookies) });
-                // Eight are revoked besides the one supabase-js reads, the first ones: of the rest,
-                // it says that there were more.
-                if (n > 8 && at >= 8 && result.wrong.startsWith("still valid: real; error The browser holds more")) beyond++;
-                else add(`${what} after ${at} of ${n} forged ${shape}`, result);
+                const { wrong, valid } = await signOut([session], [], route, { header: header(cookies) });
+                // Of more than eight nobody signed it asks for eight, and says that there were more.
+                const isTold = n > 8 && wrong === "error The browser holds more sessions than one sign-out revokes: some may still be valid";
+                add(`${what} after ${at} of ${n} forged ${shape}`, { wrong: isTold && valid.length === 0 ? "" : wrong });
               }
             }
           }
         }
       });
-      t.diagnostic(`${beyond} more with the session after the first eight of nine or more, and an error that says so`);
-      assert.ok(beyond > 0);
     });
   }
 });

@@ -153,12 +153,13 @@ describe("two clients on one response", () => {
   // As in a real token: the renewed session has the id of the one the request brought.
   const session_id = "22222222-2222-4222-8222-222222222222";
   const renewed = async (size: number) => {
+    const exp = Math.floor(Date.now() / 1000) + 3600;
     const session = {
-      access_token: await signToken(await makeKey(), { session_id }),
+      access_token: await signToken(await makeKey(), { session_id, exp }),
       refresh_token: "refresh-token-2",
       token_type: "bearer",
       expires_in: 3600,
-      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      expires_at: exp,
       user: user(size),
     };
     return () => json(200, session);

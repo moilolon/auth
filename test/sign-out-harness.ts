@@ -11,10 +11,10 @@ import { workUnitAsyncStorage } from "next/dist/server/app-render/work-unit-asyn
 import { createRequestStoreForAPI } from "next/dist/server/async-storage/request-store.js";
 import { appendMutableCookies } from "next/dist/server/web/spec-extension/adapters/request-cookies.js";
 import { NextRequest, NextResponse } from "next/server.js";
-import { lengthOf, MAX_KEPT_LENGTH } from "../src/client.ts";
 import { isKeptCookie, isSessionCookie } from "../src/cookies.ts";
+import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
 import { createClient, createRouteClient, getSession, updateSession } from "../src/next.ts";
-import { keptSessions, readStoredSession, storedSessions, type Cookie } from "../src/stored-session.ts";
+import { keptSessions, readStoredSession, storedSessions, type Cookie, type StoredSession } from "../src/stored-session.ts";
 import {
   browserJar,
   COOKIE_NAME,
@@ -48,7 +48,7 @@ after(() => {
 
 // Runs a route handler as Next.js does, and returns the `Set-Cookie` lines it sends: those of the
 // response merged with what was written through `cookies()`.
-async function inRoute(request: NextRequest, handler: (response: NextResponse) => Promise<void>): Promise<string[]> {
+export async function inRoute(request: NextRequest, handler: (response: NextResponse) => Promise<void>): Promise<string[]> {
   const store = createRequestStoreForAPI(request, request.nextUrl, undefined as never, undefined, undefined as never, undefined);
   const response = NextResponse.json(null);
   await workAsyncStorage.run({ route: "/logout" } as never, () => workUnitAsyncStorage.run(store, () => handler(response)));
@@ -114,37 +114,45 @@ export const linesOf = (cookies: { name: string; value: string }[], place: strin
 export type Jar = ReturnType<typeof browserJar>;
 
 const readsWithRoute = (request: NextRequest) => async (response: NextResponse) =>
-  void (await createRouteClient(request, response).auth.getSession());
+  (await createRouteClient(request, response).auth.getClaims()).data?.claims.sub;
 
-/** What an ordinary request does before anybody signs out: it reads who is visiting. */
-export const visits: Record<string, (jar: Jar) => Promise<void>> = {
+/** What an ordinary request does before anybody signs out: it reads who is visiting, and says it. */
+export const visits: Record<string, (jar: Jar) => Promise<string | undefined>> = {
   "a page behind proxy.ts": async (jar) => {
     const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header() } }));
     jar.receive(answer.headers.getSetCookie());
     // A page cannot write cookies: what `getSession` would write is lost.
-    await inRoute(forwarded(url, answer), async () => void (await getSession()));
+    let who: string | undefined;
+    await inRoute(forwarded(url, answer), async () => void (who = (await getSession())?.userId));
+    return who;
   },
   "getSession in a route": async (jar) => {
     const request = new NextRequest(url, { headers: { cookie: jar.header() } });
-    jar.receive(await inRoute(request, async () => void (await getSession())));
+    let who: string | undefined;
+    jar.receive(await inRoute(request, async () => void (who = (await getSession())?.userId)));
+    return who;
   },
   "createRouteClient in a route": async (jar) => {
     const request = new NextRequest(url, { headers: { cookie: jar.header() } });
-    jar.receive(await inRoute(request, readsWithRoute(request)));
+    let who: string | undefined;
+    jar.receive(await inRoute(request, async (response) => void (who = await readsWithRoute(request)(response))));
+    return who;
   },
   "both clients in a route behind proxy.ts": async (jar) => {
     const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header() } }));
     jar.receive(answer.headers.getSetCookie());
     const request = forwarded(url, answer);
+    const who: (string | undefined)[] = [];
     jar.receive(await inRoute(request, async (response) => {
-      await getSession();
-      await readsWithRoute(request)(response);
+      who.push((await getSession())?.userId);
+      who.push(await readsWithRoute(request)(response));
     }));
+    return who[0] === who[1] ? who[0] : `${who}`;
   },
 };
 
 /** Runs something while Supabase answers every renewal like this. */
-export async function whileRefusing(refusal: () => Response, run: () => Promise<void>): Promise<void> {
+export async function whileRefusing(refusal: () => Response, run: () => Promise<unknown>): Promise<void> {
   const fetch = globalThis.fetch;
   globalThis.fetch = async (input, init) =>
     String(input).includes("/auth/v1/token") ? refusal() : fetch(input, init);
@@ -268,51 +276,59 @@ const isKept = ({ name }: Cookie) => isKeptCookie(name, SUPABASE_URL);
 /**
  * Makes one of `visits` and says what was wrong of it:
  * - with no renewal it changes nothing, and with one session it asks for nothing more;
- * - the visitor goes on with the session that was read, unless it was over, and it is still valid;
- * - it ends no session when the one read was over or forged, none it leaves in the browser and none of
- *   somebody else, and every valid one it did not end is still there;
- * - the kept cookies fit in their limit, none is of a session that is over (but with `mayKeepDead`)
- *   and none is of one the session cookies hold as well (but with `mayHoldTwice`).
+ * - it ends only sessions of the person who goes on, never one with a greater id than the one that
+ *   stays, and none that it leaves in the browser;
+ * - the visitor goes on with the session that was read or, when it was over or Supabase never gave it,
+ *   with another one of the same person, if the browser had one;
+ * - every session that is still valid is in the browser, in the session cookies or kept;
+ * - the kept cookies fit in their limit, none is of a session that is over and has a good token, and they have the session of the session cookies only when the
+ *   visit found others (or with `mayHoldTwice`).
  */
-export async function watch(jar: Jar, how: string, { mayKeepDead = false, mayHoldTwice = false } = {}): Promise<Watched> {
+export async function watch(jar: Jar, how: string, { mayHoldTwice = false } = {}): Promise<Watched> {
   const wrong: string[] = [];
   const cookies = () => jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value }));
-  // By the token, as a forged one may say it is of any.
-  const idOf = ({ accessToken = "" } = {}) => supabase.idOf(accessToken) ?? "";
-  const current = (all: Cookie[]) => idOf(readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL));
+  // By the token, as a forged one may say it is of any. A short one has none, and its refresh token says.
+  const idOf = (one: Partial<StoredSession> = {}) => supabase.idOf(one.accessToken) ?? (one.accessToken ? "" : supabase.ofRefresh(one.refreshToken)) ?? "";
+  const current = (all: Cookie[]) => readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL);
   const [had, all, before, valid] = [jar.entries(), cookies(), jar.header().length, new Map(supabase.valid)];
   const [calls, revoked] = [supabase.calls.length, supabase.revoked.length];
-  await visits[how]!(jar);
+  const held = storedSessions([all.filter(isSession)], SUPABASE_URL);
+  const read = current(all);
+  const isGood = (one?: StoredSession) => valid.has(idOf(one)) && !supabase.isSpent(one?.refreshToken);
+  const others = [...held, ...keptSessions([all], SUPABASE_URL)].filter((one) =>
+    one.accessToken && isGood(one) && supabase.isPair(one) && valid.get(idOf(one)) === read?.user);
+  const who = await visits[how]!(jar);
   const paths = supabase.calls.slice(calls).map(({ url }) => new URL(url).pathname.replace("/auth/v1/", ""));
   const count = (path: string) => paths.filter((one) => one === path).length;
   const made = { renewals: count("token"), signOuts: count("logout"), users: count("user") };
-  const ended = supabase.revoked.slice(revoked);
   const after = cookies();
   const now = new Map(jar.entries());
   const changed = had.filter(([key, value]) => now.get(key) !== value).map(([key]) => key);
   if (made.renewals === 0 && (changed.length > 0 || now.size !== had.length || paths.some((path) => !path.includes("jwks")))) {
-    wrong.push(`with no renewal, changed ${changed} and called ${paths}`);
+    // One that is over may give way to one that is good, with no call.
+    if (!(read && !isGood(read))) wrong.push(`with no renewal, changed ${changed} and called ${paths}`);
   }
-  const held = storedSessions([all.filter(isSession)], SUPABASE_URL);
-  const ids = new Set(held.map(idOf));
-  const [was, is] = [current(all), current(after)];
-  const isGood = valid.has(was) && !supabase.isSpent(readStoredSession(all.filter(isSession).toReversed(), SUPABASE_URL)?.refreshToken);
-  if ((held.length < 2 || (ids.size < 2 && isGood)) && made.signOuts + made.users > 0) wrong.push(`called ${paths} for one session`);
-  // Each of the two clients of a visit may ask for each of the others: twice, with its renewal.
-  if (made.signOuts + made.users > 2 * held.length || made.renewals > 2 * (held.length + 1)) wrong.push(`called ${paths}`);
-  if (isGood && (is !== was || !supabase.valid.has(was))) wrong.push(`${was} was reading, ${is || "nobody"} goes on`);
+  const ended = supabase.revoked.slice(revoked);
+  if (held.length < 2 && made.signOuts + made.users > 0) wrong.push(`called ${paths} for one session`);
+  if (made.signOuts + made.users > 2 * held.length) wrong.push(`called ${paths}`);
+  if (made.renewals > 2 * (held.length + 1)) wrong.push(`called ${paths}`);
+  const [was, is] = [idOf(read), idOf(current(after))];
+  if (isGood(read) && (is !== was || !supabase.valid.has(was) || who !== valid.get(was))) wrong.push(`${was} was reading, ${is || "nobody"} goes on as ${who}`);
+  if (read && !isGood(read) && others.length > 0) {
+    // With no renewal nothing is written, and the last cookie is still the one that is not read.
+    const isOne = made.renewals === 0 || others.some((one) => idOf(one) === is);
+    if (who !== read.user || !isOne) wrong.push(`${is || "nobody"} goes on as ${who}, and not ${others.map(idOf)}`);
+  }
   const [stored, kept] = [storedSessions([after.filter(isSession)], SUPABASE_URL), keptSessions([after], SUPABASE_URL)];
   const left = [...stored, ...kept].map(idOf);
-  if (ended.some((id) => left.includes(id))) wrong.push(`ended ${ended} and left it`);
-  if (ended.length > 0 && !valid.has(was)) wrong.push(`ended ${ended} for a session that was over`);
-  if (ended.some((id) => valid.get(id) !== valid.get(was))) wrong.push(`ended ${ended}, of somebody else`);
-  const lost = [...ids].filter((id) => supabase.valid.has(id) && !left.includes(id));
+  const lost = [...new Set(held.map(idOf))].filter((id) => supabase.valid.has(id) && !left.includes(id));
   if (lost.length > 0) wrong.push(`lost ${lost}`);
+  if (ended.some((id) => left.includes(id) || id >= is || valid.get(id) !== valid.get(is))) wrong.push(`ended ${ended}, and ${is || "nobody"} goes on`);
+  const dead = kept.filter((one) => one.accessToken && one.exp! * 1000 > Date.now() && supabase.isPair(one) && !supabase.valid.has(idOf(one)));
+  if (dead.length > 0 && !mayHoldTwice) wrong.push(`kept ${dead.map(idOf)}, over`);
   if (lengthOf(after.filter(isKept)) > MAX_KEPT_LENGTH) wrong.push("kept too much");
-  const dead = kept.filter((one) => !supabase.valid.has(idOf(one)));
-  if (dead.length > 0 && !mayKeepDead) wrong.push(`kept ${dead.map(({ id }) => id)}, over`);
   const twice = kept.filter(({ id }) => stored.some((one) => one.id === id && !one.isMix));
-  if (twice.length > 0 && !mayHoldTwice) wrong.push(`holds ${twice.map(({ id }) => id)} twice`);
+  if (twice.length > 0 && new Set(held.map(idOf)).size < 2 && made.renewals > 0 && !mayHoldTwice) wrong.push(`holds ${twice.map(({ id }) => id)} twice`);
   return { wrong, calls: made, header: [before, jar.header().length] };
 }
 
@@ -325,13 +341,12 @@ export async function visitAndSignOut(
   how: string,
   times: number,
   route: Route = signOuts[0]!,
-  mayKeepDead = leavesHostOnly(how),
   again?: SignOutOptions["again"],
 ): Promise<{ wrong: string }> {
   const wrong: string[] = [];
   const before = async (jar: Jar) => {
     for (let i = 0; i < times; i++) {
-      wrong.push(...(await watch(jar, how, { mayKeepDead, mayHoldTwice: leavesHostOnly(how) })).wrong);
+      wrong.push(...(await watch(jar, how, { mayHoldTwice: leavesHostOnly(how) })).wrong);
     }
   };
   const result = await signOut(sessions, lines, route, { before, again });
@@ -362,33 +377,23 @@ export const RENEWALS = 20;
 
 /**
  * Makes a visit an hour, each of which renews the session, and signs out: says what was wrong and how
- * the header went. `Date` has to be a mock. With `fails`, that is what Supabase answers in the visits
- * to a sign-out and about a user. `mayAdd` is what the header may take over what the browser sent.
+ * the header went. `Date` has to be a mock. `mayAdd` is what the header may take over what the browser
+ * sent.
  */
 export async function renewals(
   { sessions, lines }: Pick<Case, "sessions" | "lines">,
   how: string,
   i: number,
-  mayKeepDead: boolean,
-  fails?: () => Response,
-  mayAdd = leavesHostOnly(how) ? MAX_KEPT_LENGTH : 0,
+  mayAdd = MAX_KEPT_LENGTH,
 ) {
   const wrong: string[] = [];
   const sizes: number[] = [];
-  let [signedOut, asked] = [0, 0];
   const start = Date.now();
   const before = async (jar: Jar) => {
     for (let n = 0; n < RENEWALS; n++) {
-      const working = globalThis.fetch;
-      if (fails) {
-        globalThis.fetch = async (input, init) => (/\/(logout|user)/.test(String(input)) ? fails() : working(input, init));
-      }
-      const { wrong: ofVisit, calls, header } = await watch(jar, how, { mayKeepDead: mayKeepDead || leavesHostOnly(how), mayHoldTwice: leavesHostOnly(how) });
-      globalThis.fetch = working;
+      const { wrong: ofVisit, header } = await watch(jar, how, { mayHoldTwice: leavesHostOnly(how) });
       if (n === 0) sizes.push(header[0]);
       sizes.push(header[1]);
-      signedOut += calls.signOuts;
-      asked += calls.users;
       if (ofVisit.length > 0) wrong.push(`visit ${n}: ${ofVisit}`);
       mock.timers.tick(3700_000);
     }
@@ -399,9 +404,10 @@ export async function renewals(
   // The tokens keep their length here, so the renewed session does not grow. What is kept took more in
   // the session cookies it came in, except where those stay.
   if (Math.max(...rest) > sent + mayAdd) wrong.push(`grew: ${sizes}`);
-  // Once each session has been renewed, no visit adds a character. The first may only be of a live one.
+  // Once each session has been renewed, no visit adds a character. The first may only be of a live one,
+  // and what the second keeps of the session that stays is gone with the third.
   if (rest.slice(2).some((size, n) => size > rest[n + 1]!)) wrong.push(`rises: ${sizes}`);
-  return { wrong: [...wrong, result.wrong].filter(Boolean).join("; "), sizes, signedOut, asked };
+  return { wrong: [...wrong, result.wrong].filter(Boolean).join("; "), sizes };
 }
 
 /** Runs the cases, and says how many there were and which went wrong. */

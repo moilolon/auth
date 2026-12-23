@@ -38,6 +38,13 @@ export const keptCookieName = (id: string, supabaseUrl: string): string => `${se
 /** Says that a visit left a session out of those it kept. No `id` of a session is as short. */
 export const NOT_ALL_KEPT = "more";
 
+/**
+ * What a sign-out leaves for as long as an access token lasts: the `session_id` of each session it
+ * signed out, and no token. A visit that was still running may write its cookies after the sign-out,
+ * and its token would be good until it runs out.
+ */
+export const signedOutCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-signed-out`;
+
 /** Whether it is one `keptCookieName` gives, or one of its chunks. */
 export function isKeptCookie(name: string, supabaseUrl: string): boolean {
   const start = keptCookieName("", supabaseUrl);

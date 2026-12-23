@@ -116,7 +116,7 @@ export interface FakeSupabaseOptions {
    * What `/auth/v1/user` answers (supabase-js asks it to check a token it cannot verify itself).
    * Default: 401.
    */
-  user?: () => Response | Promise<Response>;
+  user?: (token: string) => Response | Promise<Response>;
   /** What `/auth/v1/logout` answers. Default: no route. */
   logout?: (token: string, scope: string | null) => Response | Promise<Response>;
   /** What `/auth/v1/token` answers; a function, or a ready `Response` factory. */
@@ -149,11 +149,12 @@ export function fakeSupabase(options: FakeSupabaseOptions = {}): FakeSupabase {
       if (options.jwks) return options.jwks();
       return json(200, { keys: (options.keys ?? []).map((key) => key.jwk) });
     }
+    const token = (new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", "");
     if (url.pathname.endsWith("/auth/v1/user")) {
-      return options.user ? options.user() : json(401, { code: "bad_jwt", message: "invalid JWT" });
+      return options.user ? options.user(token) : json(401, { code: "bad_jwt", message: "invalid JWT" });
     }
     if (url.pathname.endsWith("/auth/v1/logout") && options.logout) {
-      return options.logout((new Headers(init?.headers).get("authorization") ?? "").replace("Bearer ", ""), url.searchParams.get("scope"));
+      return options.logout(token, url.searchParams.get("scope"));
     }
     if (url.pathname.endsWith("/auth/v1/token") && options.token) {
       return options.token({ url, grant: url.searchParams.get("grant_type"), body });
@@ -273,6 +274,11 @@ export async function sessionsAtSupabase() {
       spent.add(refresh_token);
       return json(200, await tokens(id, now() + 3600, options.after ?? options, options));
     },
+    user: (token) => {
+      const { id = "", user = "", exp = 0 } = issued.get(token) ?? {};
+      if (exp <= now()) return json(403, { code: "bad_jwt", message: "invalid JWT" });
+      return valid.has(id) ? json(200, { id: user }) : json(403, { code: "session_not_found", message: "Not found" });
+    },
     logout: (token, scope) => {
       const { id = "", user = "", exp = 0 } = issued.get(token) ?? {};
       if (exp <= now()) return json(403, { code: "bad_jwt", message: "invalid JWT" });
@@ -301,7 +307,8 @@ export async function sessionsAtSupabase() {
       reuse = again === true;
       families = again === "families";
       active.clear();
-      for (const { id, token } of sessions) active.set(id, { refresh: issued.get(token)?.refresh ?? "" });
+      // Of two versions of one, the last is the one in use and the other the one it came from.
+      for (const { id, token } of sessions) active.set(id, { refresh: issued.get(token)?.refresh ?? "", parent: active.get(id)?.refresh });
       for (const { id, kind, user } of sessions) if (kind === "live" || kind === "expired") valid.set(id, user);
     },
     /** The session a call to renew or to sign out is about, if its token is one it issued. */
@@ -311,6 +318,11 @@ export async function sessionsAtSupabase() {
     },
     /** The session an access token is of, if it issued it. */
     idOf: (accessToken = ""): string | undefined => issued.get(accessToken)?.id,
+    /** The session a refresh token is of, if it issued it. */
+    ofRefresh: (refreshToken = ""): string | undefined => refreshes.get(refreshToken)?.id,
+    /** Whether both tokens are of one session, as it issued them. */
+    isPair: ({ accessToken, refreshToken }: { accessToken: string; refreshToken: string }): boolean =>
+      issued.get(accessToken)?.id === refreshes.get(refreshToken)?.id,
     /** Whether a refresh token was used, when that makes it no good. */
     isSpent(refreshToken = "") {
       const { refresh, parent } = active.get(refreshes.get(refreshToken)?.id ?? "") ?? {};
@@ -353,12 +365,13 @@ export const nameOf = (line: string) => line.slice(0, line.indexOf("=")).trim();
 /**
  * The cookies of a browser that visits `host` (RFC 6265, 5.2 to 5.4): one per name, domain and
  * path, the one of the host alone apart from the one of a domain, and a cookie written again keeps
- * its place. The paths are all `/` here.
+ * its place. The paths are all `/` here, and the domains `host`. What another host under it answers
+ * or is asked is given with its name.
  */
 export function browserJar(host: string) {
   const jar = new Map<string, { name: string; value: string }>();
   return {
-    receive(lines: string[]) {
+    receive(lines: string[], from = host) {
       for (const line of lines) {
         const [pair = "", ...attributes] = line.split(";");
         const at = pair.indexOf("=");
@@ -369,19 +382,25 @@ export function browserJar(host: string) {
         }));
         const domain = all.get("domain")?.replace(/^\./, "").toLowerCase();
         // A domain that is not the host's own or a parent of it: the browser ignores the line.
-        if (domain && host !== domain && !host.endsWith(`.${domain}`)) continue;
-        const key = `${name} ${domain ? `.${domain}` : host} ${all.get("path")}`;
+        if (domain && from !== domain && !from.endsWith(`.${domain}`)) continue;
+        const key = `${name} ${domain ? `.${domain}` : from} ${all.get("path")}`;
         // `Max-Age` wins over `Expires`.
         const gone = all.has("max-age") ? Number(all.get("max-age")) <= 0 : Date.parse(all.get("expires") ?? "") <= Date.now();
         if (gone) jar.delete(key);
         else jar.set(key, { name, value });
       }
     },
-    /** The `Cookie` header of the next request. */
-    header: () => [...jar.values()].map(({ name, value }) => `${name}=${value}`).join("; "),
+    /** The `Cookie` header of the next request, to `host` or to another one under its domain. */
+    header: (to = host) => [...jar]
+      .filter(([key]) => {
+        const place = key.split(" ")[1]!;
+        return place === to || (place.startsWith(".") && `.${to}`.endsWith(place));
+      })
+      .map(([, { name, value }]) => `${name}=${value}`).join("; "),
     /** The value of each cookie, by its name, domain and path. */
     entries: () => [...jar].map(([key, { value }]) => [key, value] as const),
-    /** What it holds: name and domain. */
-    names: () => [...jar.keys()].map((key) => key.split(" ").slice(0, 2).join(" ")),
+    /** What it holds: name and domain. Not the ids a sign-out leaves, which are of no use to anybody. */
+    names: () => [...jar.keys()].map((key) => key.split(" ").slice(0, 2).join(" "))
+      .filter((name) => !name.includes("-auth-token-signed-out ")),
   };
 }

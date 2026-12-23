@@ -40,7 +40,7 @@ describe("a sign-out whose renewal is refused", () => {
   // [status, body, whether the session is over]
   const answers: [number, Record<string, unknown>, boolean][] = [
     [400, { code: "refresh_token_not_found", message: "Invalid Refresh Token: Refresh Token Not Found" }, true],
-    [400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }, true],
+    [400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }, false],
     [400, { code: "session_expired", message: "Invalid Refresh Token: Session Expired" }, true],
     [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, true],
     [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, true],
@@ -110,8 +110,6 @@ describe("a sign-out that is itself refused, which supabase-js takes for done", 
     [403, { code: "user_banned", message: "User is banned" }, true],
     [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, false],
     [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, false],
-    // The limit in CLAUDE.md: what a forged cookie gets is also what a good session would.
-    [403, { code: "bad_jwt", message: "invalid JWT" }, false],
   ];
   for (const [status, body, told] of answers) {
     for (const scope of ["global", "local", "others"] as const) {
@@ -121,6 +119,37 @@ describe("a sign-out that is itself refused, which supabase-js takes for done", 
         t.mock.method(globalThis, "fetch", async () => json(status, body));
         const { error } = await signOut(session.cookies, scope);
         assert.deepEqual(error && [error.name, error.status, error.message], told ? ["AuthApiError", status, body.message] : null);
+      });
+    }
+  }
+
+  // A forged cookie and a mix of chunks get this, and so does a good session whose token Supabase no
+  // longer takes: it ran out on the way or by another clock, or its key was revoked. Its refresh token
+  // says which. [what the renewal gets, the sign-out with its token, the error, whether it is revoked]
+  const renewals: [string, () => Response | undefined, number, string | undefined, boolean][] = [
+    ["is renewed and revoked", () => undefined, 204, undefined, true],
+    ["is renewed, and the new token is refused as well", () => undefined, 403, "invalid JWT", false],
+    ["is over", () => json(400, { code: "refresh_token_not_found", message: "Not Found" }), 204, undefined, false],
+    ["had its refresh token used", () => json(400, { code: "refresh_token_already_used", message: "Already Used" }), 204, "Already Used", false],
+    ["may be valid, as the renewal gets a 429", () => json(429, { code: "over_request_rate_limit", message: "Too many" }), 204, "Too many", false],
+    ["may be valid, as the renewal gets a 5xx", () => json(500, { message: "Down" }), 204, "Down", false],
+  ];
+  for (const scope of ["global", "local", "others"] as const) {
+    for (const [what, renewal, again, message, isRevoked] of renewals) {
+      it(`${message ? "says so" : "says nothing"}: bad_jwt, and the session ${what} (${scope})`, async (t) => {
+        const supabase = await sessionsAtSupabase();
+        const session = await supabase.issue("a", "live");
+        supabase.start([session]);
+        let signOuts = 0;
+        t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+          const url = String(args[0]);
+          if (url.includes("/auth/v1/logout") && (signOuts++ === 0 || again === 403)) return json(403, { code: "bad_jwt", message: "invalid JWT" });
+          return (url.includes("/auth/v1/token") ? renewal() : undefined) ?? supabase.fetch(...args);
+        });
+        const { error } = await signOut(session.cookies, scope);
+        assert.equal(error?.message, message);
+        assert.deepEqual(supabase.revoked, isRevoked && scope !== "others" ? ["a"] : []);
+        assert.ok(signOuts <= 2);
       });
     }
   }

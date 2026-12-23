@@ -71,7 +71,7 @@ describe("a sign-out behind a proxy.ts whose renewal is refused", () => {
   }
 });
 
-it("a visit whose renewal says that the session is over removes it, as before", async () => {
+it("a visit whose renewal says that the session is over removes it, and keeps it for a sign-out if its token may be good", async () => {
   const session = await supabase.issue("a", "expired");
   const lines = session.cookies.map(({ name, value }) => `${name}=${value}; Path=/; Domain=.moilolon.com`);
   const codes = ["refresh_token_not_found", "refresh_token_already_used", "session_expired", "session_not_found", "user_not_found"];
@@ -85,7 +85,9 @@ it("a visit whose renewal says that the session is over removes it, as before", 
           left = jar.names();
         };
         await signOut([session], lines, signOuts[0]!, { before });
-        assert.deepEqual(left, [], `${code}, ${how}`);
+        // Of a refresh token that was used Supabase does not say that the session is over.
+        const kept = left.filter((name) => name.startsWith(`${COOKIE_NAME}-kept-`));
+        assert.deepEqual([left.length, kept.length], code === "refresh_token_already_used" ? [1, 1] : [0, 0], `${code}, ${how}: ${left}`);
       }
     }
   }

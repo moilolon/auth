@@ -33,7 +33,7 @@ describe("the cookies updateSession forwards after a renewal", () => {
   const cases: [string, "session" | "junk" | undefined][] = [
     ["the renewed one, when it was the only session", undefined],
     ["the renewed one, when the other cookie of its name held no session", "junk"],
-    ["the renewed one, and each one the browser sent in a cookie of its own, when it sent two", "session"],
+    ["the renewed one, and the other one in a cookie of its own, when it sent two", "session"],
   ];
   for (const [what, first] of cases) {
     it(what, async () => {
@@ -55,10 +55,11 @@ describe("the cookies updateSession forwards after a renewal", () => {
       assert.deepEqual(values.map((value) => decodeCookie(value).refresh_token), ["refresh-token-2"]);
       const kept = pairs.filter((pair) => pair.startsWith(`${COOKIE_NAME}-kept-`)).map((pair) => pair.split("=")[1]);
       const pairOf = (value: string) => [decodeCookie(value).access_token, decodeCookie(value).refresh_token].join(".");
-      assert.deepEqual(kept, first === "session" ? [pairOf(other ?? ""), pairOf(read)] : []);
-      // The browser gets the one it would lose, and only that one.
+      const both = first === "session" ? [pairOf(other ?? ""), `${access_token}.refresh-token-2`] : [];
+      assert.deepEqual(kept, both);
+      // The browser gets the one it would lose, and what a visit to another host may write over.
       const set = setCookies(response).filter((line) => line.startsWith(`${COOKIE_NAME}-kept-`));
-      assert.deepEqual(set.map((line) => line.split(/[=;]/)[1]), first === "session" ? [pairOf(other ?? "")] : []);
+      assert.deepEqual(set.map((line) => line.split(/[=;]/)[1]), both);
       assert.deepEqual(pairs.filter((pair) => pair.startsWith("theme=")), ["theme=a%3Bb"]);
     });
   }

@@ -179,8 +179,8 @@ async function unreachable(t: TestContext) {
   })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
   // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
-  // and the keys in the one with `proxy.ts`.
-  assert.equal(asked.length, 12 + 7, asked.join(" "));
+  // and the keys in the one with `proxy.ts`: twice, as it also has to know which one to read.
+  assert.equal(asked.length, 12 + 8, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
@@ -387,7 +387,7 @@ async function signsOut(t: TestContext) {
   // For each name, one removal of the cookie of the host alone and one of the cookie of the domain.
   const assertBoth = (lines: string[], names: string[]) => {
     assert.deepEqual(left, []);
-    const ofSession = lines.filter((line) => line.startsWith(name));
+    const ofSession = lines.filter((line) => line.startsWith(name) && !line.startsWith(`${name}-signed-out=`));
     assert.deepEqual([...new Set(ofSession.map(nameOf))].sort(), names);
     for (const one of names) {
       const removals = ofSession.filter((line) => nameOf(line) === one);
@@ -464,7 +464,7 @@ async function signsOut(t: TestContext) {
   // `/api/who` has `proxy.ts` and `/api/direct` writes through `cookies()`: the two only read.
   for (const page of ["/api/who", "/api/direct"]) {
     for (const renews of [true, false]) {
-      const what = renews ? "ends the other session when it renews one, before the sign-out" : "keeps the other session when it removes one, for the sign-out";
+      const what = renews ? "ends the other session when it renews one, and keeps a copy of that one" : "goes on with the other session of that person when the one it reads is over";
       await t.test(`${page} ${what}`, async (t) => {
         const a = await session(3600, true, domain, user);
         const b = await session(-60, renews, domain);
@@ -474,7 +474,7 @@ async function signsOut(t: TestContext) {
         const headers = () => ({ headers: { cookie: jar.header() } });
         const response = await fetch(`http://localhost:${port}${page}`, headers());
         jar.receive(response.headers.getSetCookie());
-        assert.equal(jar.names().filter((one) => /-kept-[0-9a-f]{16} /.test(one)).length, renews ? 0 : 1);
+        assert.equal(jar.names().filter((one) => /-kept-[0-9a-f]{16} /.test(one)).length, renews ? 1 : 2);
         assert.deepEqual(revoked.splice(0), renews ? [a.id] : []);
         const answer = await fetch(`http://localhost:${port}/api/sign-out`, { method: "POST", ...headers() });
         jar.receive(answer.headers.getSetCookie());
