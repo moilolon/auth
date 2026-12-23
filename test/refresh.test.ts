@@ -92,6 +92,7 @@ describe("a refresh that fails but says nothing about the token leaves the sessi
     const written = second.writes.find((write) => write.name === COOKIE_NAME);
     assert.ok(written);
     assert.equal(decodeCookie(written.value).refresh_token, "refresh-token-2");
+    assert.equal(written.options.expires, undefined); // Only a removal has one.
   });
 });
 
@@ -163,15 +164,16 @@ describe("a token that Supabase declares invalid closes the session", () => {
       await client.auth.signOut();
       const removals = clears(recorded.writes);
       assert.ok(removals.length > 0);
-      // @supabase/ssr writes a host-only removal first; the one that applies is the last per name.
-      const last = [...new Map(removals.map((write) => [write.name, write])).values()];
-      for (const write of last) {
-        assert.equal(write.options.domain, domain);
+      for (const write of removals) {
+        // The one of the host alone has a space after its name.
+        assert.equal(write.options.domain, write.name.endsWith(" ") ? undefined : domain);
         assert.equal(write.options.path, "/");
         assert.equal(write.options.sameSite, "lax");
         assert.equal(write.options.httpOnly, true);
         assert.equal(write.options.secure, true);
       }
+      const names = [...new Set(removals.map(({ name }) => name))].sort();
+      assert.deepEqual(names, domain ? [COOKIE_NAME, `${COOKIE_NAME} `] : [COOKIE_NAME]);
     });
   }
 

@@ -27,6 +27,37 @@ async function expiredRequest(path = "/messages", headers: Record<string, string
 
 const setCookies = (response: Response) => response.headers.getSetCookie();
 
+describe("the cookies updateSession forwards after a renewal", () => {
+  // Another cookie that comes twice is not of a session: the last stays, as it was encoded.
+  const others = "theme=light; theme=a%3Bb";
+  const cases: [string, "session" | "junk" | undefined][] = [
+    ["the renewed one, when it was the only session", undefined],
+    ["the renewed one, when the other cookie of its name held no session", "junk"],
+    ["those the browser sent and then the renewed one, when it sent two sessions", "session"],
+  ];
+  for (const [what, first] of cases) {
+    it(what, async () => {
+      const key = await makeKey();
+      const exp = expiredAt();
+      const read = sessionCookie(await signToken(key, { exp, session_id: "read" })).value;
+      const other = first === "session" ? sessionCookie(await signToken(key, { session_id: "other" })).value : first;
+      const access_token = await signToken(key, { session_id: "read" });
+      const supabase = fakeSupabase({
+        keys: [key],
+        token: () => json(200, { ...decodeCookie(sessionCookie(access_token).value), refresh_token: "refresh-token-2" }),
+      });
+      const cookie = [others, ...(other ? [`${COOKIE_NAME}=${other}`] : []), `${COOKIE_NAME}=${read}`].join("; ");
+      const request = new NextRequest("https://dashboard.moilolon.com/messages", { headers: { cookie } });
+      const response = await updateSession(request, { fetch: supabase.fetch });
+      const pairs = response.headers.get("x-middleware-request-cookie")?.split("; ") ?? [];
+      const values = pairs.filter((pair) => pair.startsWith(`${COOKIE_NAME}=`)).map((pair) => pair.slice(COOKIE_NAME.length + 1));
+      assert.equal(decodeCookie(values.pop() ?? "").refresh_token, "refresh-token-2");
+      assert.deepEqual(values, first === "session" ? [other, read] : []);
+      assert.deepEqual(pairs.filter((pair) => pair.startsWith("theme=")), ["theme=a%3Bb"]);
+    });
+  }
+});
+
 describe("updateSession", () => {
   it("renews an expired token: the cookie on the response, the same one on the request, and the cache headers", async () => {
     const { key, request } = await expiredRequest();

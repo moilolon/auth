@@ -8,7 +8,8 @@ import { fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToke
 
 const now = () => Math.floor(Date.now() / 1000);
 
-// `lifetime` is the seconds the token has left; `signer` signs it, by default the key Supabase serves.
+// `lifetime` is the seconds the token has left; `signer` signs it, by default the key Supabase
+// serves.
 async function page(lifetime: number, options: FakeSupabaseOptions = {}, signer?: TestKey) {
   const key = await makeKey();
   const exp = now() + lifetime;
@@ -46,6 +47,18 @@ describe("a client that skips the renewal", { timeout: 4000 }, () => {
     assert.equal(paths().length, 1);
     assert.deepEqual(recorded.writes, []);
   });
+
+  // As a sign-out behind a proxy Supabase did not answer: a planted cookie may have anything there.
+  for (const expires_at of [now() + 60, { toString: 1, valueOf: 1 }]) {
+    it(`skips it by the expiry of the token when the cookie says ${JSON.stringify(expires_at)}`, async () => {
+      const token = await signToken(await makeKey(), { exp: now() + 60 });
+      const { store } = memoryStore([sessionCookie(token, { expires_at })]);
+      const supabase = fakeSupabase({ token: hang, logout: () => new Response(null, { status: 204 }) });
+      const { client } = createSessionClient(testConfig(), store, { fetch: supabase.fetch, skipRenewal: "unexpired" });
+      assert.equal((await client.auth.signOut()).error, null);
+      assert.ok(supabase.calls.every(({ url }) => url.includes("/auth/v1/logout")));
+    });
+  }
 
   it("sends no renewal from getSession, getUser or refreshSession", async () => {
     const user = { id: "11111111-1111-4111-8111-111111111111" };

@@ -10,18 +10,22 @@ import { cookies, headers } from "next/headers.js";
 import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
-import { readConfig, type AuthConfig } from "./config.ts";
-import { cookieRemoval, hostOnlyRemovals, isVerifierCookie } from "./cookies.ts";
+import { readConfig } from "./config.ts";
+import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie } from "./cookies.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
+import { isSame, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
 
-/** The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as `?next=`. */
+/**
+ * The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as
+ * `?next=`.
+ */
 export const NEXT_HEADER = "x-moilolon-next";
 
 /**
  * The request header `updateSession` sets when Supabase did not answer in time and it could not
- * verify the visitor, so that the page does not wait for it again. It can only deny: it carries no session, and
- * `getSession` and `requireRole` answer «no session» when they see it.
+ * verify the visitor, so that the page does not wait for it again. It can only deny: it carries no
+ * session, and `getSession` and `requireRole` answer «no session» when they see it.
  */
 export const UNREACHABLE_HEADER = "x-moilolon-auth-unreachable";
 
@@ -41,47 +45,33 @@ function skipsRenewal(incoming: Pick<Headers, "has">): ClientDeps["skipRenewal"]
   return incoming.has(UNREACHABLE_HEADER) ? "unexpired" : false;
 }
 
-// Whether it removes the cookie of the host alone while the package's cookies have a domain.
-const isHostOnlyRemoval = (value: string, domain: unknown, config: AuthConfig) =>
-  value === "" && !domain && config.cookieDomain !== undefined;
-
-// Writes the cookies on a response. `response.cookies` keeps one cookie per key, and rewrites every
-// `Set-Cookie` from them on each write, so a removal of the host-only cookie goes under a key of
-// its own, with the real name in the options, or the one with the domain would replace it. It is
-// left out when the name is already on the response: it would come last there, and where Next.js
-// merges by name (a route that also writes through `cookies()`) the last one is the one it keeps.
-function writeCookies(response: NextResponse, list: Iterable<CookieToSet>, config: AuthConfig): void {
-  for (const { name, value, options } of list) {
-    if (!isHostOnlyRemoval(value, options.domain, config)) response.cookies.set(name, value, options);
-    else if (!response.cookies.has(name)) response.cookies.set(`${name}!host-only`, value, { ...options, name });
-  }
+function writeCookies(response: NextResponse, list: Iterable<CookieToSet>): void {
+  for (const { name, value, options } of list) response.cookies.set(name, value, options);
 }
 
 /**
  * The Supabase client for server components, server actions and route handlers that only read
  * the session. In a server component the cookies cannot be written; the `proxy.ts` of the site
- * renews the token before the page runs, so a write that is refused is ignored. To sign out, use
- * `createRouteClient`: `cookies()` keeps one cookie per name, so here a sign-out cannot also remove
- * a cookie of the host alone when there is an `AUTH_COOKIE_DOMAIN`.
+ * renews the token before the page runs, so a write that is refused is ignored. To sign out in
+ * a route, use `createRouteClient`: this one does not see what is written on the response.
  */
 export async function createClient(): Promise<SupabaseClient> {
   const config = readConfig();
   const jar = await cookies();
+  const incoming = await headers();
   const store: CookieStore = {
     getAll: () => jar.getAll(),
     setAll: (list) => {
       try {
-        for (const { name, value, options } of list) {
-          // It would hide the session from the client, and the removal with the domain replaces it.
-          if (isHostOnlyRemoval(value, options.domain, config)) continue;
-          jar.set(name, value, options);
-        }
+        for (const { name, value, options } of list) jar.set(name, value, options);
       } catch {
         // A server component: see above.
       }
     },
+    seen: async () => [parseCookieHeader(incoming.get("cookie"))],
+    keepsHostOnly: true,
   };
-  const skipRenewal = skipsRenewal(await headers());
+  const skipRenewal = skipsRenewal(incoming);
   return createSessionClient(config, store, { skipRenewal }).client;
 }
 
@@ -93,31 +83,27 @@ export async function createClient(): Promise<SupabaseClient> {
  */
 export function createRouteClient(request: NextRequest | Request, response: NextResponse): SupabaseClient {
   const config = readConfig();
+  const sent = parseCookieHeader(request.headers.get("cookie"));
   const store: CookieStore = {
     // As the browser will have them: another client of this route may have written on the response.
     getAll: () => {
       const now = new Map<string, string>();
-      for (const { name, value } of parseCookieHeader(request.headers.get("cookie"))) {
-        // Sent twice (with the domain and of the host alone), supabase-js reads the first.
-        if (!now.has(name)) now.set(name, value);
-      }
-      for (const { name, value, domain } of response.cookies.getAll()) {
-        if (value !== "") now.set(name, value);
-        else if (!isHostOnlyRemoval(value, domain, config)) now.delete(name);
-      }
-      return [...now].map(([name, value]) => ({ name, value }));
+      // Of a name sent twice (with the domain and of the host alone), the last one, which is what
+      // `proxy.ts` and `cookies()` read.
+      for (const { name, value } of [...sent, ...response.cookies.getAll()]) now.set(name, value);
+      return [...now].filter(([, value]) => value !== "").map(([name, value]) => ({ name, value }));
     },
     setAll: (list, extraHeaders) => {
-      writeCookies(response, list, config);
+      writeCookies(response, list);
       for (const [key, value] of Object.entries(extraHeaders)) response.headers.set(key, value);
     },
-    // What `getSession` or `createClient` renewed before in this route: Next.js adds it to the
-    // response at the end, except for the names the response already has.
-    alsoWritten: async () => {
+    // `cookies()` has what `getSession`, `requireRole` or `createClient` renewed before in this
+    // route: Next.js adds it to the response at the end, except for the names it already has.
+    seen: async () => {
       try {
-        return (await cookies()).getAll().map(({ name }) => name);
+        return [(await cookies()).getAll(), sent];
       } catch {
-        return []; // Not inside a request of Next.js.
+        return [sent]; // Not inside a request of Next.js.
       }
     },
   };
@@ -136,10 +122,10 @@ export function clearVerifiers(request: NextRequest | Request, response: NextRes
   const names = parseCookieHeader(request.headers.get("cookie"))
     .map(({ name }) => name)
     .filter((name) => isVerifierCookie(name, config.supabaseUrl));
-  writeCookies(response, [...hostOnlyRemovals(names, config), ...names.map((name) => cookieRemoval(name, config))], config);
+  writeCookies(response, [...hostOnlyRemovals(names, config), ...names.map((name) => cookieRemoval(name, config))]);
 }
 
-function parseCookieHeader(header: string | null): { name: string; value: string }[] {
+function parseCookieHeader(header: string | null): Cookie[] {
   if (!header) return [];
   return header
     .split(";")
@@ -180,19 +166,36 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   const config = readConfig();
   const written = new Map<string, CookieToSet>();
   const writtenHeaders: Record<string, string> = {};
+  // `request.cookies` keeps the last cookie of each name, and renewing or removing the session it
+  // reads also removes the cookies of another one stored in another way (one whole, one in chunks).
+  // A sign-out in the page has to know of every session the browser sent, so when there was one
+  // that is not the one read here, the session cookies it sent go on, before the rest: `cookies()`
+  // and the clients read the last of a name, which is the renewed one or, for one removed here, an
+  // empty one.
+  const sent = parseCookieHeader(request.headers.get("cookie")).filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
+  const forwardedCookies = () => {
+    const read = readStoredSession([...sent].reverse(), config.supabaseUrl);
+    const others = storedSessions([sent], config.supabaseUrl).some((session) => !read || !isSame(session, read));
+    const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
+    const pair = ({ name, value }: Cookie) => `${name}=${encodeURIComponent(value)}`;
+    return [
+      ...(others ? sent : []).map(pair),
+      ...request.cookies.getAll().map(pair),
+      ...removed.map((name) => pair({ name, value: "" })),
+    ].join("; ");
+  };
   const store: CookieStore = {
     getAll: () => request.cookies.getAll(),
     setAll: (list: CookieToSet[], extraHeaders) => {
       for (const cookie of list) {
         if (cookie.value === "") request.cookies.delete(cookie.name);
         else request.cookies.set(cookie.name, cookie.value);
-        const hostOnly = isHostOnlyRemoval(cookie.value, cookie.options.domain, config);
-        written.set(hostOnly ? `${cookie.name}!host-only` : cookie.name, cookie);
+        written.set(cookie.name, cookie);
       }
       Object.assign(writtenHeaders, extraHeaders);
-      requestHeaders.set("cookie", request.headers.get("cookie") ?? "");
+      requestHeaders.set("cookie", forwardedCookies());
       response = NextResponse.next({ request: { headers: requestHeaders } });
-      writeCookies(response, written.values(), config);
+      writeCookies(response, written.values());
       for (const [key, value] of Object.entries(writtenHeaders)) response.headers.set(key, value);
     },
   };
@@ -210,7 +213,8 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // the token for itself, and is only told not to wait for that renewal again.
   if (state.timedOut) {
     requestHeaders.set(verified ? SKIP_RENEWAL_HEADER : UNREACHABLE_HEADER, "1");
-    // The request headers Next.js forwards are written on the response; the cookies already there stay.
+    // The request headers Next.js forwards are written on the response; the cookies already there
+    // stay.
     const forwarded = NextResponse.next({ request: { headers: requestHeaders } });
     forwarded.headers.forEach((value, key) => response.headers.set(key, value));
   }
@@ -225,8 +229,8 @@ export async function getSession(): Promise<Session | null> {
 
 /**
  * The session, if it has the role; for a page or a route. No session redirects to the sign-in
- * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`, which must be an absolute URL);
- * a session without the role redirects to the «no access» page.
+ * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`, which
+ * must be an absolute URL); a session without the role redirects to the «no access» page.
  */
 export async function requireRole(role: string, options: { next?: string } = {}): Promise<Session> {
   const config = readConfig();

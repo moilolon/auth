@@ -68,23 +68,57 @@ when the token had expired and Supabase is busy or unreachable. What it
 clears depends on the client:
 
 - **`createRouteClient`**, the one to sign out with: the session cookies the visitor sent, the ones
-  already written on the response or through Next.js's `cookies()`, and, with `AUTH_COOKIE_DOMAIN`,
-  also those of the same name that belong to the site's own host, from before the domain was set.
-- **`createClient`**: only the ones the visitor sent and the ones written through `cookies()`. A
-  session another client wrote on the response stays, and the visitor is still signed in; so does a
-  cookie of the host alone.
+  already written on the response and the ones written through Next.js's `cookies()`.
+- **`createClient`**: the ones the visitor sent and the ones written through `cookies()`. A session
+  another client wrote on the response stays, and the visitor is still signed in.
 
-Known limits of a sign-out:
+With `AUTH_COOKIE_DOMAIN`, both also remove the cookies of the same names that belong to the site's
+own host, from before the domain was set. Each name then gets two `Set-Cookie` lines, and the one of
+the host alone has a space after the name (`sb-<ref>-auth-token =`). Next.js keeps one line per name
+when it merges the cookies of a route, so without the space one of the two would be lost. For the
+browser it is the same name: RFC 6265, section 5.2, tells it to remove the whitespace around it.
+Chrome, Edge and Brave were tried and remove both cookies. For the others there is the web platform
+test [`cookies/name/name.html`](https://wpt.fyi/results/cookies/name/name.html), which sets `test =3`
+and expects `test=3` (results of December 2026): Firefox 162 passes it. Safari 27.3 fails every case
+of that file, because cookies of other tests are still there, but the cookie it reports for this one
+is `test=3`, without the space. It is not verified on a device with Safari.
 
-- The cookie of the host alone also stays when its name was already on the response, or when the
-  route writes anything through `cookies()`: Next.js then sends one cookie per name.
-- When the browser holds two session cookies of one name (of the host alone and of the domain),
-  `createRouteClient` reads the first and `proxy.ts` the last. If the first is a dead session, the
-  sign-out removes the cookies but does not revoke the live one, which stays valid at Supabase.
-- `createRouteClient` does not see a session renewed through `cookies()` in the same route
-  (`getSession`, `requireRole`, `createClient`). If Supabase takes each refresh token only once, the
-  cookies are removed but the renewed session stays valid at Supabase. Sign out with the client that
-  renewed, or, as home does, with a `createRouteClient` that is the only client of the route.
+A sign-out revokes at Supabase every session it finds in those same places, not only the one the
+client reads: the two of a browser that holds a cookie of the host alone and another of the domain,
+and one renewed earlier in the same route (`getSession`, `requireRole`, `createClient`). It revokes
+them all at once, so they share the time limit below. What a cookie says of itself is never a reason
+to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive.
+
+`signOut()` returns an error when a call failed and its session may still be valid at Supabase. It
+returns none when Supabase says, by the code of its answer, that the session was already over, or
+when another of the calls ended it (one is enough for all the sessions of a person, unless the scope
+is `local`). It does not throw for what the cookies hold: what `supabase-js` throws is returned as
+the error, once every other session has its answer. In five cases the answer is not the whole truth:
+
+- **Supabase refuses the sign-out itself** (a 401, 403 or 404, for example because the publishable
+  key is wrong). `supabase-js` takes that for done: there is no error, and nothing was revoked.
+- **Supabase refuses the renewal in `proxy.ts`, for a reason other than the session** (a 401, a 404,
+  or the 403 of a hook of the project). `supabase-js` then drops the session before the sign-out
+  runs. If the browser sent no other, the sign-out finds none and makes no call: there is no error,
+  the cookies are removed, and the session is still valid at Supabase.
+- **A visit had already lost one of two sessions.** When the browser holds two, each page reads one.
+  If that one is renewed or is over, its cookies are written again or removed, and the other's may go
+  with them: those of the same names, and all its chunks when the one read is a single cookie. A
+  later sign-out does not find what it lost, so that session stays valid at Supabase. A cookie the
+  client cannot read is never a reason to remove anything.
+- **The browser sends more than nine sessions.** Only the one the client reads and eight more are
+  revoked, and there is no error for the rest. A browser has two or three; ten real ones take more
+  than 26 KB of cookies, so it takes somebody planting cookies on the domain, whose forged ones can
+  be shorter. The mixes of the next point count among the eight.
+- **Two sessions in chunks, one with an access token of more than some 2,362 characters**, much
+  longer than usual. Nothing says which chunks go together, so a mix of the two may be asked for as
+  well. If Supabase is busy or unreachable just for that call, there may be an error although both
+  sessions were revoked.
+
+When the browser sends two session cookies of one name, every client, `proxy.ts` and the pages read
+the last one. So in a route that only reads through `createRouteClient`, without `proxy.ts`, a good
+session sent first and one that is over sent last are both removed; in the opposite order the good
+one stays.
 
 Supabase has 5 seconds to answer each call that verifies a visitor (the signing keys, the renewal
 of the token and the check of a token that cannot be verified with those keys). After that the

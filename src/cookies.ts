@@ -48,13 +48,25 @@ export function cookieRemoval(name: string, config: Pick<AuthConfig, "cookieDoma
 }
 
 /**
+ * The name under which the removal of the cookie of the host alone is written: the same one and a
+ * space. Next.js keeps one cookie per name, in `response.cookies`, in `cookies()` and when it
+ * merges both, and that removal and the one with the domain have to reach the browser together. The
+ * space makes them two names for Next.js and one for the browser: RFC 6265, section 5.2, has it
+ * remove the whitespace around the name of a `Set-Cookie`. Tried in Chrome, Edge and Brave. The
+ * case `test =3` of the web platform test `cookies/name/name.html` passes in Firefox 162; Safari
+ * 27.3 fails that whole file for cookies left by other tests, but reports this one as `test=3`. Not
+ * verified on a device with Safari. It is only good for a removal, never for a value.
+ */
+export const hostOnlyName = (name: string): string => `${name} `;
+
+/**
  * With `AUTH_COOKIE_DOMAIN`, what removes the cookie of the same name that belongs to the host
  * alone (written before the domain was set): for the browser it is another cookie. None without a
  * domain, where `cookieRemoval` is already that one.
  */
 export function hostOnlyRemovals(names: string[], config: Pick<AuthConfig, "cookieDomain" | "secureCookies">) {
   if (!config.cookieDomain) return [];
-  return names.map((name) => cookieRemoval(name, { ...config, cookieDomain: undefined }));
+  return names.map((name) => cookieRemoval(hostOnlyName(name), { ...config, cookieDomain: undefined }));
 }
 
 /**

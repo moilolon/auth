@@ -5,7 +5,9 @@
 const AUTH_ROUTES = ["/login", "/auth/:path*", "/logout", "/api/session"];
 
 export interface MatcherOptions {
-  /** Add the sign-in routes and `/api/session`. Default `true`; a site without them passes `false`. */
+  /**
+   * Add the sign-in routes and `/api/session`. Default `true`; a site without them passes `false`.
+   */
   authRoutes?: boolean;
 }
 

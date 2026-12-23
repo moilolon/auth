@@ -126,6 +126,26 @@ describe("a call Supabase never answers", () => {
     });
   }
 
+  it("a sign-out from several sessions: all the calls at once, and an error", { timeout: 5000 }, async () => {
+    const key = await makeKey();
+    const cookies = await Promise.all([1, 2, 3, 4].map(async (n) => sessionCookie(await signToken(key, { session_id: `${n}` }))));
+    const supabase = fakeSupabase({ logout: hang });
+    const { store, writes } = memoryStore(cookies.slice(0, 1));
+    // How many calls there were when the first one ran out of time: all, or they wait in turn.
+    let asked = 0;
+    const fetch: typeof globalThis.fetch = (input, init) => {
+      init?.signal?.addEventListener("abort", () => (asked ||= supabase.calls.length));
+      return supabase.fetch(input, init);
+    };
+    const deps = { fetch, timeoutMs: 200 };
+    const { client } = createSessionClient(testConfig(), { ...store, seen: async () => [cookies] }, deps);
+    const { error } = await client.auth.signOut();
+    assert.equal(error?.name, "AuthRetryableFetchError");
+    assert.equal(asked, 4);
+    assert.equal(supabase.calls.length, 4);
+    assert.ok(writes.length > 0 && writes.every(({ value }) => value === ""));
+  });
+
   it("covers a real fetch whose body never ends", { timeout: 5000 }, async () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {

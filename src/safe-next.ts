@@ -1,13 +1,18 @@
 import { parseAllowedHosts } from "./config.ts";
 
 export interface SafeNextOptions {
-  /** Exact hosts (`name` or `name:port`). Defaults to `AUTH_ALLOWED_HOSTS`, then the production list. */
+  /**
+   * Exact hosts (`name` or `name:port`). Defaults to `AUTH_ALLOWED_HOSTS`, then the production
+   * list.
+   */
   allowedHosts?: readonly string[];
 }
 
 const PLACEHOLDER = "http://relative.invalid";
 
-/** The hosts the sign-in may send a visitor back to: `AUTH_ALLOWED_HOSTS`, or the production list. */
+/**
+ * The hosts the sign-in may send a visitor back to: `AUTH_ALLOWED_HOSTS`, or the production list.
+ */
 export function allowedHosts(env: Record<string, string | undefined> = process.env): string[] {
   return parseAllowedHosts(env.AUTH_ALLOWED_HOSTS);
 }
@@ -35,7 +40,8 @@ export function safeNext(url: string | null | undefined, options: SafeNextOption
     }
     if (parsed.origin !== PLACEHOLDER) return null;
     const result = parsed.pathname + parsed.search + parsed.hash;
-    // Removing dot segments can leave `//host` (`/.//evil.com`): check what comes out, not what went in.
+    // Removing dot segments can leave `//host` (`/.//evil.com`): check what comes out, not what
+    // went in.
     if (result.startsWith("//") || result.startsWith("/\\")) return null;
     return result;
   }

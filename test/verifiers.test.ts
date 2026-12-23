@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { createSessionClient } from "../src/client.ts";
 import { clearVerifiers, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, nameOf, sessionCookie, signToken, SUPABASE_URL, testConfig } from "./helpers.ts";
 
 const VERIFIERS = [
   `${COOKIE_NAME}-code-verifier`,
@@ -39,9 +39,9 @@ for (const domain of [".moilolon.com", undefined]) {
       const lines = response.headers.getSetCookie();
       // With a domain, one more removal for the cookie of the host alone.
       const hostOnly = domain ? lines.filter((line) => !/Domain=/i.test(line)) : [];
-      if (domain) assert.deepEqual(hostOnly.map((line) => line.split("=")[0]).sort(), [...VERIFIERS].sort());
+      if (domain) assert.deepEqual(hostOnly.map(nameOf).sort(), [...VERIFIERS].sort());
       const rest = lines.filter((line) => !hostOnly.includes(line));
-      assert.deepEqual(rest.map((line) => line.split("=")[0]).sort(), [...VERIFIERS].sort());
+      assert.deepEqual(rest.map(nameOf).sort(), [...VERIFIERS].sort());
       for (const line of rest) {
         assert.match(line, /Max-Age=0|Expires=Thu, 01 Jan 1970/i);
         assert.match(line, /Path=\/(;|$)/i);
@@ -72,9 +72,9 @@ for (const domain of [".moilolon.com", undefined]) {
       const response = await updateSession(visit, { fetch: rejected.fetch });
       const lines = response.headers.getSetCookie();
       const hostOnly = domain ? lines.filter((line) => !/Domain=/i.test(line)) : [];
-      if (domain) assert.deepEqual(hostOnly.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
+      if (domain) assert.deepEqual(hostOnly.map(nameOf).sort(), [COOKIE_NAME, ...verifiers].sort());
       const rest = lines.filter((line) => !hostOnly.includes(line));
-      assert.deepEqual(rest.map((line) => line.split("=")[0]).sort(), [COOKIE_NAME, ...verifiers].sort());
+      assert.deepEqual(rest.map(nameOf).sort(), [COOKIE_NAME, ...verifiers].sort());
       for (const line of rest) {
         assert.match(line, /^[^=]+=;.*Max-Age=0/i);
         assert.match(line, /HttpOnly/i);

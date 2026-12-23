@@ -2,9 +2,28 @@
 // than the request brought (one cookie, or chunks), and none may be left behind.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
+import {
+  appendMutableCookies,
+  MutableRequestCookiesAdapter,
+} from "next/dist/server/web/spec-extension/adapters/request-cookies.js";
 import { NextRequest, NextResponse } from "next/server.js";
+import { createSessionClient } from "../src/client.ts";
 import { clearVerifiers, createRouteClient, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
+import {
+  browserJar,
+  COOKIE_NAME,
+  cookiesOf,
+  decodeCookie,
+  fakeSupabase,
+  json,
+  makeKey,
+  memoryStore,
+  nameOf,
+  sessionCookie,
+  signToken,
+  SUPABASE_URL,
+  testConfig,
+} from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -19,7 +38,6 @@ afterEach(() => {
 const CHUNK = 3180; // @supabase/ssr's
 const OTHER = ["sb-otherref-auth-token", `${COOKIE_NAME}-of-mine`, "moilolon-next"];
 const user = (size: number) => ({ id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: "x".repeat(size) } });
-const nameOf = (line: string) => line.slice(0, line.indexOf("="));
 
 // Signs out with an expired session of `before` characters that is renewed into one of `after`,
 // and a sign-out call that answers 500. Returns what the browser is told and what it had.
@@ -71,9 +89,8 @@ describe("a sign-out Supabase answers with a 500, after renewing the token", () 
           const hostOnly = lines.filter((line) => !/Domain=/i.test(line));
           assert.equal(withDomain.length + hostOnly.length, lines.length);
           assert.deepEqual((domain ? withDomain : hostOnly).map(nameOf).sort(), [COOKIE_NAME, ...chunks]);
-          // The browser may have got the ones it sends as the host's own, from before the
-          // domain was set.
-          if (domain) assert.deepEqual(hostOnly.map(nameOf).sort(), [...brought].sort());
+          // The browser may have any of them as the host's own, from before the domain was set.
+          if (domain) assert.deepEqual(hostOnly.map(nameOf).sort(), [COOKIE_NAME, ...chunks]);
         });
       }
     }
@@ -88,23 +105,56 @@ describe("a sign-out Supabase answers with a 500, after renewing the token", () 
 
 // What a browser on `host` keeps after applying the lines in order: cookies by name and domain.
 function browser(host: string, lines: string[]) {
-  const jar = new Map<string, string>();
-  for (const line of lines) {
-    const [pair = "", ...attributes] = line.split("; ");
-    const name = nameOf(pair);
-    const value = pair.slice(name.length + 1);
-    const domain = attributes.find((one) => /^domain=/i.test(one))?.slice(7) ?? host;
-    const gone = attributes.some((one) => /^max-age=0$/i.test(one) || /^expires=.* 1970 /i.test(one));
-    if (gone) jar.delete(`${name} ${domain}`);
-    else jar.set(`${name} ${domain}`, value);
-  }
-  return [...jar.keys()];
+  const jar = browserJar(host);
+  jar.receive(lines);
+  return jar.names();
 }
 
+// Next.js writes every line again for each cookie, so with hundreds of chunks repeating the
+// removals takes seconds. The session is over: supabase-js removes no other.
+describe("the removals of a session with many chunks", () => {
+  const refused = () => json(400, { code: "refresh_token_not_found" });
+  const expired = async () => signToken(await makeKey(), { exp: Math.floor(Date.now() / 1000) - 60 });
+  for (const call of ["getSession", "signOut"] as const) {
+    it(`are written once by ${call}`, async () => {
+      const config = testConfig({ AUTH_COOKIE_DOMAIN: ".moilolon.com" });
+      const chunks = cookiesOf(await expired(), { expires_at: 1, user: { text: "a".repeat(120_000) } });
+      assert.ok(chunks.length > 50);
+      const { store, writes } = memoryStore(chunks);
+      const { client } = createSessionClient(config, store, { fetch: fakeSupabase({ token: refused }).fetch });
+      await client.auth[call]();
+      await new Promise((resolve) => setTimeout(resolve, 20)); // What the client reads by itself.
+      const lines = writes.map(({ name, options }) => `${name};${options.domain ?? ""}`);
+      assert.deepEqual(lines.toSorted(), chunks.flatMap(({ name }) => [`${name} ;`, `${name};.moilolon.com`]).toSorted());
+    });
+  }
+
+  it("are written for a session that is over after a sign-out of the same client", async () => {
+    const accessToken = await expired();
+    const { store, writes } = memoryStore([sessionCookie(accessToken, { expires_at: 1 })]);
+    let good = false;
+    const token = () => (good ? json(200, decodeCookie(sessionCookie(accessToken).value)) : refused());
+    const { client } = createSessionClient(testConfig(), store, { fetch: fakeSupabase({ token }).fetch });
+    // Whether it wrote a session or removed it, however many times.
+    const written = () =>
+      [...new Set(writes.splice(0).filter(({ name }) => name === COOKIE_NAME).map(({ value }) => value !== ""))];
+    await client.auth.signOut();
+    assert.deepEqual(written(), [false]);
+    good = true;
+    await client.auth.refreshSession({ refresh_token: "r" });
+    assert.deepEqual(written(), [true]);
+    good = false;
+    await client.auth.refreshSession({ refresh_token: "s" });
+    assert.deepEqual(written(), [false]);
+  });
+});
+
 describe("two clients on one response", () => {
+  // As in a real token: the renewed session has the id of the one the request brought.
+  const session_id = "22222222-2222-4222-8222-222222222222";
   const renewed = async (size: number) => {
     const session = {
-      access_token: await signToken(await makeKey()),
+      access_token: await signToken(await makeKey(), { session_id }),
       refresh_token: "refresh-token-2",
       token_type: "bearer",
       expires_in: 3600,
@@ -115,7 +165,7 @@ describe("two clients on one response", () => {
   };
   const expired = async (size: number) => {
     const exp = Math.floor(Date.now() / 1000) - 60;
-    return sessionCookie(await signToken(await makeKey(), { exp }), { expires_at: exp, user: user(size) });
+    return sessionCookie(await signToken(await makeKey(), { exp, session_id }), { expires_at: exp, user: user(size) });
   };
 
   for (const domain of [".moilolon.com", undefined]) {
@@ -132,9 +182,10 @@ describe("two clients on one response", () => {
         assert.ok(response.cookies.get(`${COOKIE_NAME}.0`)?.value);
         await createRouteClient(request, response).auth.signOut();
         assert.deepEqual(browser("moilolon.com", response.headers.getSetCookie()), []);
-        // The second client goes on with the renewed session: one renewal, not two.
-        const paths = supabase.calls.map(({ url }) => new URL(url).pathname);
-        assert.deepEqual(paths, ["/auth/v1/token", "/auth/v1/logout"]);
+        // The second client goes on with the renewed session. What it was before is asked for too:
+        // that it is the same one is only what its token says.
+        const [renewal, end] = ["/auth/v1/token", "/auth/v1/logout"];
+        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), [renewal, end, renewal, end]);
       });
     }
   }
@@ -144,12 +195,10 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
   const verifier = `${COOKIE_NAME}-code-verifier`;
   const valid = async () => sessionCookie(await signToken(await makeKey())).value;
   const visit = (cookie: string) => new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
-  // Each removal of the host alone goes before the one with the domain: the last one of a name is
-  // the one that stays if Next.js merges them.
   function assertBoth(lines: string[], names: string[]) {
     for (const name of names) {
       const domains = lines.filter((line) => nameOf(line) === name).map((line) => /Domain=/i.test(line));
-      assert.deepEqual(domains, [false, true], name);
+      assert.deepEqual(domains.sort(), [false, true], name);
     }
     assert.deepEqual(browser("moilolon.com", lines), []);
   }
@@ -172,6 +221,25 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     assert.deepEqual([...new Set(lines.map(nameOf))].sort(), [COOKIE_NAME, verifier, "marker"].sort());
   });
 
+  // What the space after the name is for (`hostOnlyName`): without it, one of the two is lost here.
+  it("both removals survive the merge Next.js does when the route writes through cookies()", async (t) => {
+    const supabase = fakeSupabase({ logout: () => new Response(null, { status: 204 }) });
+    t.mock.method(globalThis, "fetch", supabase.fetch);
+    const response = NextResponse.json(null);
+    const request = visit(`${COOKIE_NAME}=${await valid()}`);
+    await createRouteClient(request, response).auth.signOut();
+    // Next.js's own code: the `cookies()` of a route, and what it does with it at the end.
+    const jar = MutableRequestCookiesAdapter.wrap(request.cookies);
+    jar.set("other", "1");
+    const merged = new Headers(response.headers);
+    assert.equal(appendMutableCookies(merged, jar), true);
+    const lines = merged.getSetCookie();
+    assert.ok(lines.some((line) => line.startsWith("other=1")));
+    const removals = lines.filter((line) => nameOf(line) === COOKIE_NAME);
+    assert.equal(removals.length, 2);
+    assertBoth(removals, [COOKIE_NAME]);
+  });
+
   it("clearVerifiers removes it too", () => {
     const response = NextResponse.json(null);
     clearVerifiers(visit(`${COOKIE_NAME}=x; ${verifier}=x`), response);
@@ -188,12 +256,34 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     assertBoth(response.headers.getSetCookie(), [COOKIE_NAME, verifier]);
   });
 
-  it("reads the first when the browser sends the two, as supabase-js does", async (t) => {
+  it("both removals of a renewal Supabase refuses survive that merge, and a session renewed has no past expiry", async (t) => {
+    const exp = Math.floor(Date.now() / 1000) - 60;
+    const { value } = sessionCookie(await signToken(await makeKey(), { exp }));
+    const renewed = decodeCookie(await valid());
+    for (const [answer, over] of [[json(400, { code: "refresh_token_not_found" }), true], [json(200, renewed), false]] as const) {
+      t.mock.method(globalThis, "fetch", fakeSupabase({ token: () => answer }).fetch);
+      const response = NextResponse.json(null);
+      const request = visit(`${COOKIE_NAME}=${value}`);
+      await createRouteClient(request, response).auth.getSession();
+      const jar = MutableRequestCookiesAdapter.wrap(request.cookies);
+      jar.set("other", "1");
+      const merged = new Headers(response.headers);
+      appendMutableCookies(merged, jar);
+      const lines = merged.getSetCookie().filter((line) => nameOf(line) === COOKIE_NAME);
+      const [removals, written] = [lines.filter((line) => /^[^=]+=;/.test(line)), lines.filter((line) => !/^[^=]+=;/.test(line))];
+      for (const line of removals) assert.match(line, /Expires=Thu, 01 Jan 1970/);
+      for (const line of written) assert.doesNotMatch(line, /1970/);
+      assert.equal(written.length, over ? 0 : 1);
+      if (over) assertBoth(lines, [COOKIE_NAME]);
+    }
+  });
+
+  it("reads the last when the browser sends the two, as `proxy.ts` and `cookies()` do", async (t) => {
     t.mock.method(globalThis, "fetch", fakeSupabase().fetch);
     const [first, second] = [await valid(), await valid()];
     const request = visit(`${COOKIE_NAME}=${first}; ${COOKIE_NAME}=${second}`);
     const { data } = await createRouteClient(request, NextResponse.json(null)).auth.getSession();
-    assert.equal(data.session?.access_token, decodeCookie(first).access_token);
+    assert.equal(data.session?.access_token, decodeCookie(second).access_token);
   });
 
   it("a session written after its removal stays", async (t) => {
