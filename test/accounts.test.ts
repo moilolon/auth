@@ -230,6 +230,23 @@ describe("the id a host leaves of its own session, once somebody signs out and o
     assert.equal(await signOutOfBoth(jar), "");
   });
 
+  // By that clock the new session has run out, so supabase-js renews it at once, in the same request.
+  it("is of no use once somebody signs in on a host hours ahead, though the renewal of the other ends after it", async () => {
+    for (const ahead of [HOUR / 1000, 7200, 86400]) {
+      const jar = await browser();
+      const renewal = visitHost(jar, HOME);
+      const session = await supabase.issue("c", "live", { user: "r" });
+      await withClock(ahead, () => signIn(jar, DASHBOARD, session));
+      mock.timers.tick(3000);
+      (await renewal()).receive();
+      for (let i = 0; i < 4; i++) {
+        assert.equal(await who(jar, HOME), "r", `${ahead} s ahead, visit ${i}`);
+        mock.timers.tick(HOUR / 2);
+      }
+      assert.equal(await signOutOfBoth(jar), "");
+    }
+  });
+
   // Chunks of the two hosts mix, and those of the dashboard alone may be more or fewer than the ones of the domain.
   it("is of no use once somebody signs in, whatever the sizes of the cookies", async (t) => check(t, "states", async (add) => {
     for (const own of [0, 2500, 5200]) for (const before of [0, 2500, 5200]) for (const size of [0, 2500, 5200]) for (const isOwnLast of [true, false]) {

@@ -990,12 +990,15 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const isAnother = now !== undefined && (read?.id !== now.id || (last && !(read && isSame(last, read))));
       // Nor when the browser has an older copy of it, which would stay in this host for good.
       const hasOlder = isLosing && stored.some((one) => isOfNow(one) && !(read && isSame(one, read)));
-      if (dropped.length === 0 && !isAnother && !hasOlder) return [...removals, ...whose];
+      // supabase-js may write the session of a sign-in again in the same request: as it was, or renewed at once,
+      // where the clock of the host is ahead. The visits that make the copy necessary are still running then.
+      const isCopied = isLosing && state.signedIn !== undefined && keptSessions(all, url).some(isOfNow);
+      if (dropped.length === 0 && !isAnother && !hasOlder && !isCopied) return [...removals, ...whose];
       // A visit to another host at the same time does not see the cookie of this host alone, and may
       // write its own answer over the one of the domain, which is now the only one with the session
       // the browser goes on with. So that one is kept too, where nobody else writes: a sign-out finds
       // it, and its next renewal removes it.
-      const copy = isLosing && dropped.length > 0 ? now : undefined;
+      const copy = isCopied || (isLosing && dropped.length > 0) ? now : undefined;
       const rest = all.map((cookies) => cookies.filter(({ name }) => !stale.includes(name)));
       const { cookies: kept, areAll } = await keeping(config, others.map((session) => ({ session, maxAge: maxAgeOf(session) })), copy, rest, !isHostKnown && lengthOf(sent.filter(isSession)) > ROOM_FOR_BOTH);
       // The browser is left with one session in the session cookies: one of the host alone that is read
@@ -1078,13 +1081,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     writing = writing ? writing.then(run, run) : run();
     return writing;
   }
-  // Whether this client has written them all as they are to be written.
-  let hasWritten = false;
-  function isWritten(list: CookieToSet[]): boolean {
-    if (!hasWritten) return false;
-    const now = new Map(store.getAll().map(({ name, value }) => [name, value]));
-    return list.every((cookie) => (isRemoval(cookie) ? !now.get(cookie.name.trimEnd()) : now.get(cookie.name) === cookie.value));
-  }
   const client = createServerClient(url, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
@@ -1102,13 +1098,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
           const name = isHostOnly(cookie) ? hostOnlyName(cookie.name) : cookie.name;
           return { ...cookie, name, options: { ...cookie.options, expires: new Date(0) } };
         });
-        // The write before did it all, and the copy it left of this session would pass for a leftover.
-        if (isWritten(list)) return;
         if (isApart && !state.signedIn && !signingOut) return void (await write(await ofHostAlone(list), headers));
         const settle = await settling(list);
         // Somebody may sign in meanwhile, and what is then written is of the session before.
         if (isOutdated(list) || !(await write(list, headers))) return;
-        hasWritten = true;
         const more = await settle();
         // By now the session of a sign-in may have been renewed, as when the clock of the host is an hour ahead,
         // and that write come first. It no longer saw the ones this one took the cookies of: they are kept all
