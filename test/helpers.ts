@@ -1,5 +1,7 @@
 // Fakes for the tests: a Supabase that signs tokens with a key made here, and cookies in memory.
 // Nothing touches the network.
+import { writeSync } from "node:fs";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { after, before, mock } from "node:test";
 import { stringToBase64URL } from "@supabase/ssr";
 import { NextRequest, type NextResponse } from "next/server.js";
@@ -195,12 +197,29 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
 /**
  * Stops every clock of the file but for the ticks of a test: `Date`, the timers and the one the time limit of
  * the calls goes by. On a busy machine the limit may run out while nothing waits for an answer. It
- * hides no wait: a call that did would never end, and the test fails for that. How long a visit or a
- * sign-out takes is in `visit-time`, `timeout` and `kept`, with `timed`.
+ * hides no wait: a call that did would never end, and the test fails for that (`idle`). How long a visit or
+ * a sign-out takes is in `visit-time`, `timeout` and `kept`, with `timed`.
  */
 export function standStill(): void {
-  before(stop);
-  after(() => start?.());
+  let watch: NodeJS.Timeout | undefined;
+  before(() => {
+    stop();
+    watch = setInterval(idle, 30_000);
+  });
+  after(() => {
+    clearInterval(watch);
+    start?.();
+  });
+}
+// Node.js waits for ever for a test that waits for nothing. This ends the file, which then fails, after half a
+// minute in which it had next to nothing to do: with work left it has, however busy the machine is.
+let loop = nodePerformance.eventLoopUtilization();
+function idle(): void {
+  const { active } = loop;
+  loop = nodePerformance.eventLoopUtilization();
+  if (loop.active - active > 300) return;
+  writeSync(2, "A test waits for something that never ends, with the clocks stopped.\n");
+  process.exit(1);
 }
 // Lets the clocks go on again, while they stand still: `timed` has one of its own.
 let start: (() => void) | undefined;
