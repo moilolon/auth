@@ -41,7 +41,7 @@ describe("the cookies updateSession forwards after a renewal", () => {
     it(what, async () => {
       const key = await makeKey();
       const exp = expiredAt();
-      const read = sessionCookie(await signToken(key, { exp, session_id: "read" })).value;
+      const read = sessionCookie(await signToken(key, { exp, session_id: "read" }), { of_domain: true }).value;
       const token = await signToken(key, { session_id: "other" });
       const other = first === "session" ? sessionCookie(token).value : first;
       const access_token = await signToken(key, { session_id: "read" });

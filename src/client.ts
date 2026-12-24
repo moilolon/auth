@@ -1014,16 +1014,18 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // A sign-in always leaves one: what may write over it is a visit or a sign-in still running, maybe of a
       // host with a cookie of its own, and nothing here says that there is any.
       const isCopied = isLosing && state.signedIn !== undefined;
+      // Nor did the other hosts see one that was not for the domain, so what they are writing keeps nothing of it.
+      const isMoved = isLosing && now?.id !== undefined && !stored.some((one) => isOfNow(one) && one.isOfDomain);
       // @supabase/ssr writes only the chunks that change. Somebody may have signed in meanwhile, and the browser would
       // have some of each: so all are written.
       const unchanged = cookies.filter(({ name }) => !list.some((cookie) => cookie.name === name))
         .map((cookie) => ({ ...cookie, options: { ...cookieOptions(config) } }));
-      if (dropped.length === 0 && !isAnother && !hasOlder && !isCopied) return [...removals, ...whose, ...unchanged];
+      if (dropped.length === 0 && !isAnother && !hasOlder && !isCopied && !isMoved) return [...removals, ...whose, ...unchanged];
       // A visit to another host at the same time does not see the cookie of this host alone, and may
       // write its own answer over the one of the domain, which is now the only one with the session
       // the browser goes on with. So that one is kept too, where nobody else writes: a sign-out finds
       // it, and its next renewal removes it.
-      const copy = isCopied || (isLosing && dropped.length > 0) ? now : undefined;
+      const copy = isCopied || (isLosing && dropped.length > 0) || isMoved ? now : undefined;
       const rest = all.map((cookies) => cookies.filter(({ name }) => !stale.includes(name)));
       // Twice, as another host may have one of its own as long, which nobody sees here.
       const beside = isHostKnown ? 2 * lengthOf(cookies) : lengthWithBoth(sent.filter(isSession), cookies);

@@ -80,17 +80,19 @@ describe("a visit that takes the cookies of another session", () => {
     const older = await supabase.issue("a", "expired", { ago: 4000 });
     // But for an older copy, once a mark says which cookie is of the domain: that one goes, or it would
     // stay in the cookie of this host alone.
-    const cases = [[[a], [COOKIE_NAME]], [[older, a], [COOKIE_NAME]], [[older, ofDomain(a)], [COOKIE_NAME, `${COOKIE_NAME} `]]] as const;
-    for (const [sent, written] of cases) {
-      const { paths, writes } = await visit([...sent], { known: [older, a] });
-      assert.deepEqual([paths, writes.map(({ name }) => name)], [["token"], written]);
+    const cases = [[[ofDomain(a)], [COOKIE_NAME], 0], [[older, ofDomain(a)], [COOKIE_NAME, `${COOKIE_NAME} `], 0], [[a], [COOKIE_NAME], 1], [[older, a], [COOKIE_NAME], 1]] as const;
+    for (const [sent, written, copies] of cases) {
+      const { paths, writes, kept } = await visit([...sent], { known: [older, a] });
+      assert.deepEqual([paths, writes.filter(({ name }) => !name.startsWith(KEPT)).map(({ name }) => name)], [["token"], written]);
+      // The first time it is written for the domain the other hosts may not know of it yet.
+      assert.deepEqual(idsOf(kept), copies ? ["a"] : []);
     }
   });
 
   it("removes the copy it kept once it is not the newest, and writes another one only beside another session", async () => {
     const older = await supabase.issue("a", "expired", { ago: 4000 });
     const copy = await keptCookiesOf(storedSessions([older.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
-    const { writes } = await visit([...copy, a], { known: [older, a] });
+    const { writes } = await visit([...copy, ofDomain(a)], { known: [older, a] });
     assert.deepEqual(writes.filter(({ name }) => name.startsWith(KEPT)).map(({ name, value }) => [name, value]), [[copy[0]?.name, ""]]);
   });
 
@@ -288,7 +290,7 @@ describe("the cookie that keeps a session", () => {
     // Written again when its session cookie is lost, as another host may be removing it, and not when it is not.
     const next = await visit([...b.cookies, ...kept, ...a.cookies], { known: [a, b] });
     assert.deepEqual(idsOf(next.kept).toSorted(), ["a", "b"]);
-    const later = await visit([...kept, ...a.cookies], { known: [a, b] });
+    const later = await visit([...kept, ofDomain(a)], { known: [a, b] });
     assert.deepEqual(idsOf(later.kept), []);
   });
 

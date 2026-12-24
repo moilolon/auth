@@ -72,8 +72,9 @@ describe("a call Supabase never answers", () => {
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(failure, undefined);
     t.mock.timers.tick(1);
-    await call;
-    assert.equal((failure as unknown as Error).name, "TimeoutError");
+    // Not for the call alone: with a longer limit nothing would end it, nor this file.
+    await Promise.race([call, new Promise((resolve) => setImmediate(resolve))]);
+    assert.equal((failure as unknown as Error | undefined)?.name, "TimeoutError");
   });
 
   it("the check of a token the keys cannot verify: no session, and the cookie stays", async () => {

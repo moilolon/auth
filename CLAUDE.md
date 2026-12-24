@@ -255,16 +255,17 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   has read the session it begins with waits for that (`started`), as it may be removing it. And where the browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or
   without `AUTH_COOKIE_DOMAIN`) the visit ends none and asks about none.
 - **The copy of the session.** Every sign-in keeps one of the session it writes, and so does a visit that drops
-  others, of the one it renews: another host asked for at the same time may write over the cookie of the domain,
-  or somebody else sign in, and only the copy says that session to the hosts and to a sign-out. The next renewal
+  others, or that writes for the domain a session no cookie with the mark had (the first renewal of one of 0.1.7, or of
+  one of this host alone), of the one it renews: another host asked for at the same time may write over the cookie of the
+  domain, or somebody else sign in, and only the copy says that session to the hosts and to a sign-out. The next renewal
   removes it, or whoever finds the session over. Of a sign-in it has the first place, also for its access token while the
   others are eight at most (a sign-out asks for as many without looking); of a visit, the last one and no mark. A renewal writes every chunk of its session, also those that have not
   changed: the browser may have those of a sign-in by then, and the two together would read as nothing. The cookie of a session a visit drops is written again also when the browser has
   it: the other host may be removing it at the same time.
 - **What that costs a visit.** With one session, also in two copies: the calls of 0.1.7, one more for the
   signing keys when there are two copies, 23 characters more in the cookie (`of_domain`) and, after a
-  sign-in, some 110 in the header (`…-signed-in`) and, until the next renewal, the copy: 1,047 with an ordinary
-  token of 975, some 150 when it has no room for it. When the last sign-in is not the one of the last cookie, one
+  sign-in, some 110 in the header (`…-signed-in`). Until the next renewal after a sign-in, or after the first one of a
+  cookie of 0.1.7, the copy too: 1,047 with an ordinary token of 975, some 150 when it has no room for it. When the last sign-in is not the one of the last cookie, one
   more call for the keys. With several: one call for the signing keys for each server process every ten
   minutes, and one for each other session with a good token, `MAX_OTHER_SESSIONS` (eight) at most. When
   the one read is over, one call for each other one of the same person until one is good, eight at most.
@@ -389,6 +390,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **The header of one visit** may be longer than with 0.1.7: the one after the renewal that marks the
       cookie of the domain sends both session cookies and the kept ones, up to 4,000 characters more. The
       next renewal leaves it shorter than before. It closes with the cookies of one host alone.
+    - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
+      0.1.7, and its next visit renews the session somebody has just signed in with, and removes the copy. A sign-in
+      sent to another host before that and answered after it then writes over a session nobody knows of: it stays
+      valid with no error. It closes with the clock right.
     - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
       the session stays valid; the error says it. The refresh token is needed to try again, and keeping
       it would leave the visitor signed in. Only a queue on the server, with a store, would close it.

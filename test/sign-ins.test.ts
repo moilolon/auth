@@ -89,7 +89,7 @@ describe("a session the site gives, which Supabase refuses", () => {
               await waiting(500);
             });
             if (!error) wrong.push("no error");
-            if (lines.some((line) => /-(signed-in|kept|person)/.test(line.split("=")[0]!) || line.includes(tokens.refresh_token))) wrong.push(`writes ${lines.map((line) => line.split("=")[0])}`);
+            if (lines.some((line) => /-(signed-in|person)/.test(line.split("=")[0]!) || line.includes(tokens.refresh_token))) wrong.push(`writes ${lines.map((line) => line.split("=")[0])}`);
             jar.receive(lines);
             globalThis.fetch = supabase.fetch;
             for (const host of [HOME, DASHBOARD, HOME]) {
@@ -163,6 +163,21 @@ describe("the session of a sign-in, whatever ends after it", () => {
       const who = await shown(jar);
       add(`${what}, ${before} before, ${place ? "of the domain" : "of the host alone"}`, { wrong: `${who}` === `${six(Q)}` ? await signOutOfBoth(jar) : `shows ${who}` });
       mock.timers.setTime(start);
+    }
+  }));
+
+  // Only this host saw it until now, so the sign-in that writes over it keeps nothing of it.
+  it("writes over one that a visit has just taken from the cookie of its host alone, and a sign-out finds it", async (t) => check(t, "states", async (add) => {
+    // Beside one of the domain that is over, or alone, or with one of somebody else signed in.
+    for (const beside of ["over", "none", "good"]) for (const user of [SOMEONE, Q]) for (const kind of ["expired", "live"] as const) {
+      const [mine, other] = [await supabase.issue("m", kind), await supabase.issue("o", kind)];
+      const jar = browser([[mine, "", DASHBOARD], ...(beside === "none" ? [] : [[other, DOMAIN] as [HeldSession, string]])]);
+      if (beside === "over") supabase.valid.delete("o");
+      const arrive = await signInLater(jar, HOME, await supabase.issue("q", "live", { user }));
+      (await visit(jar, DASHBOARD)()).receive();
+      arrive();
+      const who = await shown(jar);
+      add(`${beside}, ${kind}, by ${user}`, { wrong: `${who}` === `${six(user)}` ? await signOutOfBoth(jar) : `shows ${who}` });
     }
   }));
 
