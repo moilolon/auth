@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { after as afterAll, before, describe, it, mock } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
+import { signedInCookieName } from "../src/cookies.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { COOKIE_NAME, forge, forwarded, hang, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
 import { clientWith, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
@@ -55,6 +56,13 @@ const good: Record<string, () => Promise<Sent>> = {
     return { cookies: [ofDomain(now), ...before.cookies], known: [before, now], needsRenewal: false };
   },
 };
+// The last cookie is of somebody else, and the id of the last sign-in says which one to read.
+for (const [what, kind] of [["the last sign-in under the one of somebody else", "live"], ["the last sign-in, expired, under the one of somebody else", "expired"]] as const) {
+  good[what] = async () => {
+    const sent = all(await issue("a", kind), await issue("b", "live", { user: "someone-else" }));
+    return { cookies: [...sent.cookies, { name: signedInCookieName(SUPABASE_URL), value: "a" }], known: sent.known, needsRenewal: kind === "expired" };
+  };
+}
 // It is not, or it has to be asked about.
 const doubtful: Record<string, () => Promise<Sent>> = {
   "one that is over and another one": async () => all(await issue("b", "live"), await issue("a", "dead")),
