@@ -1178,7 +1178,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // With a refresh token of another session it is the same.
     refreshSession: (tokens?: Parameters<Auth["refreshSession"]>[0]) => sharing(async () => {
       const its = tokens?.refresh_token;
-      if (!its || [readStoredSession(await getAll(), url)?.refreshToken, state.refreshToken].includes(its)) return refreshSession(tokens);
+      if (!its || [readStoredSession(await getAll(), url)?.refreshToken, state.refreshToken, state.signedIn?.refresh_token].includes(its)) return refreshSession(tokens);
       return enter((auth) => auth.refreshSession(tokens));
     }),
   });

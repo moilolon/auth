@@ -137,7 +137,8 @@ describe("the removals of a session with many chunks", () => {
     const accessToken = await expired();
     const { store, writes } = memoryStore([sessionCookie(accessToken, { expires_at: 1 })]);
     let good = false;
-    const token = () => (good ? json(200, decodeCookie(sessionCookie(accessToken).value)) : refused());
+    let renewals = 0;
+    const token = () => (good ? json(200, { ...decodeCookie(sessionCookie(accessToken).value), refresh_token: `renewed-${++renewals}` }) : refused());
     const { client } = createSessionClient(testConfig(), store, { fetch: fakeSupabase({ token }).fetch });
     // Whether it wrote a session or removed it, however many times.
     const written = () =>
@@ -145,10 +146,13 @@ describe("the removals of a session with many chunks", () => {
     await client.auth.signOut();
     assert.deepEqual(written(), [false]);
     good = true;
-    await client.auth.refreshSession({ refresh_token: "r" });
+    const { data } = await client.auth.refreshSession({ refresh_token: "r" });
     assert.deepEqual(written(), [true]);
     good = false;
+    // The one of another session, which Supabase refuses: the visitor is who it was.
     await client.auth.refreshSession({ refresh_token: "s" });
+    assert.deepEqual(written(), []);
+    await client.auth.refreshSession({ refresh_token: data.session!.refresh_token });
     assert.deepEqual(written(), [false]);
   });
 });
@@ -299,6 +303,10 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     const request = visit(`${COOKIE_NAME}=${await valid()}`);
     await createRouteClient(request, response).auth.signOut();
     await createRouteClient(request, response).auth.refreshSession({ refresh_token: "refresh-token-2" });
-    assert.deepEqual(browser("moilolon.com", response.headers.getSetCookie()), [`${COOKIE_NAME} .moilolon.com`]);
+    // Whoever is given a session signs in with it, and every sign-in keeps a copy.
+    const [written, copy, ...rest] = browser("moilolon.com", response.headers.getSetCookie());
+    assert.equal(written, `${COOKIE_NAME} .moilolon.com`);
+    assert.match(copy, /-kept-\w+ \.moilolon\.com$/);
+    assert.deepEqual(rest, []);
   });
 });
