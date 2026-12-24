@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MAX_KEPT_LENGTH } from "../src/keep.ts";
+import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
 import { check, DOMAIN, everyPair, linesOf, RENEWALS, renewals, supabase, visits } from "./sign-out-harness.ts";
-
+import { SUPABASE_URL } from "./helpers.ts";
 
 const shapes = { whole: {}, "two chunks": { size: 1800 }, "three chunks": { size: 4000 }, "long token": { size: 400, pad: 1500 } };
 
@@ -28,17 +29,18 @@ for (const [w, how] of Object.keys(visits).entries()) {
       t.diagnostic(`the header grows ${most} characters at most`);
     });
 
-    it("of one session, in one place or, in two versions, in both: nothing is kept", (t) =>
+    it("of one session, in one place or, in two versions, in both: nothing is kept but a copy, from the first renewal to the next", (t) =>
       check(t, "states", async (add) => {
         for (const [shape, size] of Object.entries(shapes)) {
           const [older, one] = [await supabase.issue("a", "expired", { ago: 4000, ...size }), await supabase.issue("a", "expired", size)];
           for (const lines of [linesOf(one.cookies, ""), linesOf(one.cookies, DOMAIN), [...linesOf(older.cookies, ""), ...linesOf(one.cookies, DOMAIN)]]) {
             // One of the host alone is written again in the domain, until the next renewal removes it.
             const again = lines.length === one.cookies.length && !lines[0]!.includes("Domain") ? lines.join().length : 0;
-            const result = await renewals({ sessions: [one], lines }, how, 0, again + OF_DOMAIN);
-            const [sent = 0, last = 0] = [linesOf(one.cookies, "").join("; ").length, result.sizes.at(-1)];
-            const isOne = last <= sent + OF_DOMAIN;
-            add(`${shape}, ${lines.length} cookies`, isOne ? result : { wrong: `left with ${last} characters` });
+            const copy = await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+            const result = await renewals({ sessions: [one], lines }, how, 0, again + OF_DOMAIN + linesOf(copy, "").join("; ").length);
+            const [sent, most] = [linesOf(one.cookies, "").join("; ").length, Math.max(...result.sizes.slice(2))];
+            const isOne = most <= sent + OF_DOMAIN;
+            add(`${shape}, ${lines.length} cookies`, isOne ? result : { wrong: `left with ${most} characters: ${result.sizes}` });
           }
         }
       }));

@@ -289,8 +289,8 @@ const isKept = ({ name }: Cookie) => isKeptCookie(name, SUPABASE_URL);
  * - the visitor goes on with the session that was read or, when it was over or Supabase never gave it,
  *   with another one of the same person, if the browser had one;
  * - every session that is still valid is in the browser, in the session cookies or kept;
- * - the kept cookies fit in their limit, none is of a session that is over and has a good token, and they have the session of the session cookies only when the
- *   visit found others (or with `mayHoldTwice`).
+ * - the kept cookies fit in their limit, none is of a session that is over and has a good token, and they have the
+ *   session of the session cookies only when the visit found others or no cookie with the mark (or with `mayHoldTwice`).
  */
 export async function watch(jar: Jar, how: string, { mayHoldTwice = false } = {}): Promise<Watched> {
   const wrong: string[] = [];
@@ -344,7 +344,7 @@ export async function watch(jar: Jar, how: string, { mayHoldTwice = false } = {}
   if (dead.length > 0 && !mayHoldTwice) wrong.push(`kept ${dead.map(idOf)}, over`);
   if (lengthOf(after.filter(isKept)) > MAX_KEPT_LENGTH) wrong.push("kept too much");
   const twice = kept.filter(({ id }) => stored.some((one) => one.id === id && !one.isMix));
-  if (twice.length > 0 && new Set(held.map(idOf)).size < 2 && made.renewals > 0 && !mayHoldTwice) wrong.push(`holds ${twice.map(({ id }) => id)} twice`);
+  if (twice.length > 0 && new Set(held.map(idOf)).size < 2 && made.renewals > 0 && isKnown && !mayHoldTwice) wrong.push(`holds ${twice.map(({ id }) => id)} twice`);
   return { wrong, calls: made, header: [before, jar.header().length] };
 }
 
