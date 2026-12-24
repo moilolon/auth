@@ -30,7 +30,7 @@ it("getSession in a route removes the cookie of the domain of a session that is 
   assert.deepEqual(left, [`${COOKIE_NAME} moilolon.com`]);
 });
 
-it("a visit with one session makes the calls and writes the cookies of its renewal, and no more", (t) =>
+it("a visit with one session makes the calls and writes the cookies of its renewal, and a copy when they had no mark", (t) =>
   check(t, "states", async (add) => {
     const shapes = { whole: {}, chunks: { size: 3000 }, "long token": { size: 3000, pad: 2000 }, grows: { after: { size: 3000 } } };
     const [live, renewed, over] = [0, 1, 2];
@@ -49,7 +49,8 @@ it("a visit with one session makes the calls and writes the cookies of its renew
               // With both clients, or in both places, the second may find the first one's work undone.
               if (what === live ? renewals > 0 || jar.entries().length !== had : renewals === 0) wrong.push(`${renewals} renewals`);
               const names = jar.names().filter((name) => !/-auth-token(\.\d)? /.test(name));
-              if (names.length > 0) wrong.push(`wrote ${names}`);
+              const copy = names.filter((name) => /-kept-\w+(\.\d)? \.moilolon\.com$/.test(name));
+              if (names.length > copy.length || new Set(copy.map((name) => name.split(".")[0])).size !== (what === renewed ? 1 : 0)) wrong.push(`wrote ${names}`);
             };
             const result = await signOut([one], places.flatMap((place) => linesOf(one.cookies, place)), signOuts[0]!, { before });
             add(`${kind} ${shape}, ${places.join(" and ") || "host"}, ${how}`, { wrong: [...wrong, result.wrong].filter(Boolean).join("; ") });
