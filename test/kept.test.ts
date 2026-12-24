@@ -150,8 +150,17 @@ describe("the session the visitor goes on with", () => {
   it("is the older of two copies when both need a renewal, unless the newer one is of the whole domain", async () => {
     const older = await supabase.issue("a", "expired", { ago: 4000 });
     const mine = storedSessions([a.cookies], SUPABASE_URL)[0]!;
-    for (const [newer, isOlderSent] of [[a.cookies, true], [[ofDomain(a)], false]] as const) {
-      const { who, writes, paths } = await visit([...newer, ...older.cookies], { known: [older, a] });
+    // As a kept copy is: with two hosts at once, the cookie of the domain may be of the one that ended first.
+    const copy = await keptCookiesOf(mine, SUPABASE_URL);
+    const between = await supabase.issue("a", "expired", { ago: 2000 });
+    for (const [newer, isOlderSent, known] of [
+      [a.cookies, true, [older, a]],
+      [[ofDomain(a)], false, [older, a]],
+      [copy, false, [older, a]],
+      [[...copy, ofDomain(between)], false, [older, between, a]],
+      [[...copy, ...a.cookies], false, [older, a]],
+    ] as const) {
+      const { who, writes, paths } = await visit([...newer, ...older.cookies], { known: [...known] });
       const renewed = storedSessions([writes.filter(({ name }) => !name.endsWith(" "))], SUPABASE_URL)[0]!;
       // To the older one Supabase gives the refresh token it gave before.
       assert.deepEqual([who, paths, renewed.refreshToken === mine.refreshToken, renewed.isOfDomain], ["a", ["token"], isOlderSent, true]);

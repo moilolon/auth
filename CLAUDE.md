@@ -155,7 +155,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **Of two copies of one session, the newest** (session cookies and kept ones), because Supabase
       ends a session when an old refresh token comes back. A renewal marks the session as written for
       the whole domain (`of_domain`, before the tokens: at the end, a mix of chunks would give it to
-      another one), and so does a sign-in. Without that mark the newer one may be of this host alone, and
+      another one), and so does a sign-in. Without that mark, and when it is not a kept one,
+      which is of the whole domain too, the newer one may be of this host alone, and
       the others have the older: when both need a renewal and, by their times, nothing was issued between
       them, the older one is sent, as 0.1.7 did. Supabase takes the token before the last one and gives
       the last, so every host gets the same session.

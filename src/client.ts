@@ -766,8 +766,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }
     // The newer one may be of this host alone. Then the others have the older one, and may send it at the
     // same time: Supabase takes the refresh token before the last one, but not the one before that. So
-    // when both copies need a renewal the older is sent, and every host gets the same session.
-    const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !one.isOfDomain && isNextOf(one, read);
+    // when both copies need a renewal the older is sent, and every host gets the same session. But a kept copy
+    // is of the whole domain, as one with the mark.
+    const isEverywhere = (one: StoredSession) => one.isOfDomain || (config.cookieDomain !== undefined && kept.some((its) => isSame(its, one)));
+    const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !isEverywhere(one) && isNextOf(one, read);
     // A sign-out does not wait for the keys: it asks for the others too, so a forged one hides none.
     const known = upTo(signingOut ? PATIENCE : 1 / 2);
     const chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, known, signingOut);
