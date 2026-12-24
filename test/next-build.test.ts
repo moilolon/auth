@@ -388,10 +388,11 @@ async function signsOut(t: TestContext) {
     left = jar.names().filter((one) => one.startsWith(name));
     return lines;
   };
-  // For each name, one removal of the cookie of the host alone and one of the cookie of the domain.
+  // For each name, one removal of the cookie of the host alone and one of the cookie of the domain. A renewal on
+  // the way may have kept a copy: none is left either.
   const assertBoth = (lines: string[], names: string[]) => {
     assert.deepEqual(left, []);
-    const ofSession = lines.filter((line) => line.startsWith(name) && !line.startsWith(`${name}-signed-out=`));
+    const ofSession = lines.filter((line) => line.startsWith(name) && !/^[^=]+-(signed-out|kept-\w+) ?=/.test(line));
     assert.deepEqual([...new Set(ofSession.map(nameOf))].sort(), names);
     for (const one of names) {
       const removals = ofSession.filter((line) => nameOf(line) === one);
