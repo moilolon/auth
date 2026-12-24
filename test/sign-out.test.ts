@@ -20,10 +20,14 @@ import {
   memoryStore,
   nameOf,
   sessionCookie,
+  settled,
   signToken,
+  standStill,
   SUPABASE_URL,
   testConfig,
 } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -123,7 +127,7 @@ describe("the removals of a session with many chunks", () => {
       const { store, writes } = memoryStore(chunks);
       const { client } = createSessionClient(config, store, { fetch: fakeSupabase({ token: refused }).fetch });
       await client.auth[call]();
-      await new Promise((resolve) => setTimeout(resolve, 20)); // What the client reads by itself.
+      await settled(); // What the client reads by itself.
       const lines = writes.map(({ name, options }) => `${name};${options.domain ?? ""}`);
       assert.deepEqual(lines.toSorted(), chunks.flatMap(({ name }) => [`${name} ;`, `${name};.moilolon.com`]).toSorted());
     });

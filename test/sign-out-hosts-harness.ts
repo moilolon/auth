@@ -2,6 +2,7 @@
 // sees the cookies the other has for itself alone, so a visit to one cannot know what the other goes on
 // with. The placements are every one of two sessions (`a` and `b`, or the version before of each, `A`
 // and `B`) in the cookie of the domain and in the one of each host, in every order.
+import assert from "node:assert/strict";
 import { DOMAIN, inRoute, linesOf, orders, supabase, type Jar } from "./sign-out-harness.ts"; // Before Next.js: it sets it up.
 import { NextRequest } from "next/server.js";
 import { createRouteClient, getSession, updateSession } from "../src/next.ts";
@@ -85,7 +86,7 @@ export function visit(jar: Jar, host: string): () => Promise<{ who: string | und
 }
 
 /** What a route of a host does, behind its `proxy.ts`. */
-async function route(jar: Jar, host: string, run: (client: ReturnType<typeof createRouteClient>) => Promise<unknown>): Promise<void> {
+async function route(jar: Pick<Jar, "header" | "receive">, host: string, run: (client: ReturnType<typeof createRouteClient>) => Promise<unknown>): Promise<void> {
   const url = `https://${host}/route`;
   const answer = await updateSession(new NextRequest(url, { headers: { cookie: jar.header(host) } }));
   jar.receive(answer.headers.getSetCookie(), host);
@@ -93,15 +94,27 @@ async function route(jar: Jar, host: string, run: (client: ReturnType<typeof cre
   jar.receive(await inRoute(request, async (response) => void (await run(createRouteClient(request, response)))), host);
 }
 
-/** Signs in on a host, over whatever the browser has: Supabase gives it `session`. */
-export async function signIn(jar: Jar, host: string, session: HeldSession): Promise<void> {
+type SigningIn = (client: ReturnType<typeof createRouteClient>, session: HeldSession) => Promise<{ error: unknown }>;
+export const withPassword: SigningIn = (client) => client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+
+/** The body Supabase gave a session with. */
+export const bodyOf = ({ cookies }: HeldSession) =>
+  JSON.parse(Buffer.from(cookies.map(({ value }) => value).join("").slice("base64-".length), "base64url").toString());
+
+/** Signs in on a host, over whatever the browser has: Supabase gives it `session`, and `after` from the second answer on. */
+export async function signIn(jar: Pick<Jar, "header" | "receive">, host: string, session: HeldSession, signing = withPassword, after = session): Promise<void> {
   supabase.add(session);
   const { fetch } = globalThis;
-  globalThis.fetch = async (input, init) => (String(input).includes("grant_type=password")
-    ? json(200, JSON.parse(Buffer.from(session.cookies.map(({ value }) => value).join("").slice("base64-".length), "base64url").toString()))
-    : fetch(input, init));
+  let next = session;
+  globalThis.fetch = async (input, init) => {
+    if (!/grant_type=password|\/verify$|\/signup$/.test(String(input).replace(/\?redirect_to.*/, ""))) return fetch(input, init);
+    const given = next;
+    supabase.add(given);
+    next = after;
+    return json(200, bodyOf(given));
+  };
   try {
-    await route(jar, host, (client) => client.auth.signInWithPassword({ email: "someone@example.com", password: "x" }));
+    await route(jar, host, async (client) => assert.equal((await signing(client, session)).error, null));
   } finally {
     globalThis.fetch = fetch;
   }

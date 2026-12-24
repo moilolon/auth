@@ -4,14 +4,18 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
-import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost } from "./sign-out-hosts-harness.ts";
+import { bodyOf, browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost, withPassword } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createRouteClient } from "../src/next.ts";
 import { readStoredSession } from "../src/stored-session.ts";
-import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
+
+/** The session in the session cookies of a browser with one of each name. */
+const sessionIn = (jar: ReturnType<typeof browserJar>) =>
+  readStoredSession(jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value })), SUPABASE_URL);
 
 /** Visits the hosts in turns, an hour between, and returns who each one shows. */
 async function visits(jar: ReturnType<typeof browserJar>, hosts: string[], times: number, before?: (visit: number) => void) {
@@ -99,6 +103,8 @@ describe("two people, each in the cookie of its own host", () => {
 });
 
 // A host that goes on with its own session leaves the id of it, which the other hosts cannot remove.
+type Jar = ReturnType<typeof browserJar>;
+type Browser = Pick<Jar, "header" | "receive">;
 describe("the id a host leaves of its own session, once somebody signs out and others sign in", () => {
   const OWN = `${COOKIE_NAME}-person`;
   const who = async (jar: ReturnType<typeof browserJar>, host: string) => {
@@ -143,6 +149,124 @@ describe("the id a host leaves of its own session, once somebody signs out and o
       assert.equal(await signOutOfBoth(jar), "");
     }
   });
+
+  // Each host has a clock of its own, and a renewal that ends after a sign-in may have begun before it: what
+  // the id says is which sign-ins the visit had seen.
+  const answers = {
+    "before it": async (jar: Jar, _: number, signingIn: (jar: Browser) => Promise<void>) => {
+      await who(jar, DASHBOARD);
+      mock.timers.tick(1000);
+      await signingIn(jar);
+    },
+    // Its answer gets to the browser first.
+    "while somebody signs in": async (jar: Jar, ahead: number, signingIn: (jar: Browser) => Promise<void>) => {
+      const renewal = visitHost(jar, DASHBOARD);
+      const lines: [string[], string | undefined][] = [];
+      await signingIn({ header: jar.header, receive: (...some) => void lines.push([some[0], some[1]]) });
+      mock.timers.tick(3000);
+      (await withClock(ahead, renewal)).receive();
+      for (const [some, host] of lines) jar.receive(some, host);
+    },
+    // It gets there last, and writes the session before over the one of the sign-in.
+    "until after somebody signs in": async (jar: Jar, ahead: number, signingIn: (jar: Browser) => Promise<void>) => {
+      const renewal = visitHost(jar, DASHBOARD);
+      await signingIn(jar);
+      mock.timers.tick(3000);
+      (await withClock(ahead, renewal)).receive();
+    },
+  };
+  for (const [when, run] of Object.entries(answers)) {
+    it(`is of no use after a sign-in in the other host, whatever their clocks say, when the dashboard renews ${when}`, async (t) => check(t, "states", async (add) => {
+      for (const ahead of [0, 2, 5, 600, 7200, 86400, -2, -5, -600, -7200, -86400]) {
+        const jar = await browser();
+        const [c, d] = [await supabase.issue("c", "live", { user: Q }), await supabase.issue("d", "live")];
+        await withClock(ahead, () => run(jar, ahead, (its) => withClock(-ahead, () => signIn(its, HOME, c))));
+        const wrong: string[] = [];
+        const see = async (last: string) => {
+          for (const host of [HOME, DASHBOARD, DASHBOARD, HOME]) {
+            const shown = await withClock(host === HOME ? 0 : ahead, () => who(jar, host));
+            // To a clock an hour ahead or more, every token has run out: nobody, as with 0.1.7.
+            if (shown !== last && !(host === DASHBOARD && ahead >= 3600 && shown === undefined)) wrong.push(`${host}: ${shown} and not ${last}`);
+            mock.timers.tick(HOUR / 2);
+          }
+        };
+        await see(Q);
+        // And then somebody else, on the host whose clock may be behind.
+        await withClock(ahead, () => signIn(jar, DASHBOARD, d));
+        await see(SOMEONE);
+        add(`${ahead} s ahead`, { wrong: [...wrong, await signOutOfBoth(jar)].filter(Boolean).join("; ") });
+      }
+    }));
+  }
+
+  // The sign-in cannot see the cookie of its own that a third host reads.
+  it("is of no use once somebody signs in, nor is the session cookie of a third host", async () => {
+    const jar = await browser();
+    const [OTHER, r] = ["other.moilolon.com", await supabase.issue("r", "expired", { user: "r" })];
+    supabase.add(r);
+    jar.receive(linesOf(r.cookies, ""), OTHER);
+    await signIn(jar, HOME, await supabase.issue("c", "live", { user: Q }));
+    for (let i = 0; i < 4; i += 1) {
+      assert.deepEqual([await who(jar, OTHER), await who(jar, DASHBOARD), await who(jar, HOME)], [Q, Q, Q]);
+      mock.timers.tick(HOUR / 2);
+    }
+  });
+
+  // The sign-in finds that session already kept, and the renewal is removing that cookie.
+  it("loses no session when the host that signs somebody in is behind and does not renew it", async () => {
+    const [ofP, ofQ] = [await versions(0, SOMEONE), await versions(0, Q)];
+    const jar = browserWith({ what: "", places: [["", "b"], [DASHBOARD, "a"]], chunks: false }, { a: ofP.a!, b: ofQ.b! });
+    for (const host of [HOME, DASHBOARD, HOME]) await who(jar, host);
+    const kept = jar.names().filter((name) => name.includes("-kept-"));
+    assert.equal(kept.length, 2, String(jar.names()));
+    mock.timers.tick(HOUR);
+    const renewal = visitHost(jar, HOME);
+    const lines: [string[], string | undefined][] = [];
+    await withClock(-600, async () => signIn({ header: jar.header, receive: (...some) => void lines.push([some[0], some[1]]) }, DASHBOARD, await supabase.issue("c", "live", { user: Q })));
+    (await renewal()).receive();
+    assert.equal(jar.names().filter((name) => kept.includes(name)).length, 1);
+    for (const [some, host] of lines) jar.receive(some, host);
+    assert.deepEqual([await who(jar, HOME), await who(jar, DASHBOARD)], [Q, Q]);
+    assert.equal(await signOutOfBoth(jar), "");
+  });
+
+  // Chunks of the two hosts mix, and those of the dashboard alone may be more or fewer than the ones of the domain.
+  it("is of no use once somebody signs in, whatever the sizes of the cookies", async (t) => check(t, "states", async (add) => {
+    for (const own of [0, 2500, 5200]) for (const before of [0, 2500, 5200]) for (const size of [0, 2500, 5200]) for (const isOwnLast of [true, false]) {
+      const [ofP, ofQ] = [await versions(own, SOMEONE), await versions(before, Q)];
+      const places: [string, string][] = [["", "b"], [DASHBOARD, "a"]];
+      const jar = browserWith({ what: "", places: isOwnLast ? places : places.toReversed(), chunks: false }, { a: ofP.a!, b: ofQ.b! });
+      const wrong: string[] = [];
+      for (const [host, user] of [[HOME, "r"], [DASHBOARD, Q]] as const) {
+        await signIn(jar, host, await supabase.issue(user, "live", { user, size }));
+        const { [HOME]: home, [DASHBOARD]: dashboard } = await visits(jar, [DASHBOARD, HOME], 4);
+        if ([...home!, ...dashboard!].some((one) => one !== user)) wrong.push(`${user}: ${home} and ${dashboard}`);
+      }
+      add(`${own}, ${before} and ${size}`, { wrong: [...wrong, await signOutOfBoth(jar)].filter(Boolean).join("; ") });
+    }
+  }));
+
+  const ways: Record<string, Parameters<typeof signIn>[3]> = {
+    "a code sent by e-mail": (client) => client.auth.verifyOtp({ email: "someone@example.com", token: "123456", type: "email" }),
+    "an account they make": (client) => client.auth.signUp({ email: "someone@example.com", password: "x" }),
+    "a second factor": async (client, session) => {
+      const first = await withPassword(client, session);
+      return first.error ? first : client.auth.mfa.verify({ factorId: "00000000-0000-4000-8000-000000000001", challengeId: "x", code: "123456" });
+    },
+    "a session the site gives": (client, session) => client.auth.setSession(bodyOf(session)),
+  };
+  for (const [what, signing] of Object.entries(ways)) {
+    it(`is of no use once somebody signs in with ${what}`, async () => {
+      const jar = await browser();
+      await signIn(jar, DASHBOARD, await supabase.issue("d", "live", { user: "r" }));
+      assert.equal(await who(jar, HOME), "r");
+      const after = await supabase.issue("c", "live", { user: Q });
+      await signIn(jar, HOME, await supabase.issue("c", "live", { user: Q }), signing, after);
+      if (what === "a second factor") assert.equal(sessionIn(jar)?.refreshToken, bodyOf(after).refresh_token);
+      assert.deepEqual(await visits(jar, [DASHBOARD, HOME], 6), { [DASHBOARD]: [Q, Q, Q], [HOME]: [Q, Q, Q] });
+      assert.equal(await signOutOfBoth(jar), "");
+    });
+  }
 
   // Whatever it says, a sign-in is of who signs in, as when the one planted is a session cookie.
   for (const place of [DOMAIN, ""]) {
@@ -227,7 +351,7 @@ describe("a sign-in over a session that is being renewed", () => {
           supabase.add(d);
           globalThis.fetch = supabase.fetch;
           assert.deepEqual((await visits(jar, [HOME], 3))[HOME], [Q, Q, Q]);
-          const last = readStoredSession(jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value })), SUPABASE_URL);
+          const last = sessionIn(jar);
           assert.equal(last?.id, "d");
         });
       }

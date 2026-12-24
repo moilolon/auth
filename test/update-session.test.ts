@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server.js";
 import { NEXT_HEADER, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, standStill, SUPABASE_URL } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {

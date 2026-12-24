@@ -1,6 +1,6 @@
 // Fakes for the tests: a Supabase that signs tokens with a key made here, and cookies in memory.
 // Nothing touches the network.
-import { mock } from "node:test";
+import { after, before, mock } from "node:test";
 import { stringToBase64URL } from "@supabase/ssr";
 import { NextRequest, type NextResponse } from "next/server.js";
 import { readConfig, type AuthConfig } from "../src/config.ts";
@@ -142,6 +142,8 @@ export const hang = () => new Promise<Response>(() => {});
  * first to run, or with `isReversed` the last, as when the milliseconds of a real clock put it before.
  */
 export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = false): Promise<{ value: T; took: number }> {
+  const isStill = start !== undefined;
+  start?.();
   let checking = 0;
   const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
   const mocks = (["verify", "importKey", "digest", "sign"] as const).map((name) => {
@@ -164,7 +166,7 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
     return timer;
   }) as never;
   globalThis.clearTimeout = ((timer: never) => (due.delete(timer), ending.delete(timer), clear(timer))) as never;
-  const start = Date.now();
+  const began = Date.now();
   let isDone = false;
   let idle = 0;
   try {
@@ -181,11 +183,54 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
         end();
       } else if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - Date.now(), 0));
     }
-    return { value: await running, took: Date.now() - start };
+    return { value: await running, took: Date.now() - began };
   } finally {
     Object.assign(globalThis, { setTimeout: set, clearTimeout: clear });
     for (const one of mocks) one.mock.restore();
     mock.timers.reset();
+    if (isStill) stop();
+  }
+}
+
+/**
+ * Stops every clock of the file but for the ticks of a test: `Date`, the timers and the one the time limit of
+ * the calls goes by. On a busy machine the limit may run out while nothing waits for an answer. It
+ * hides no wait: a call that did would never end, and the test fails for that. How long a visit or a
+ * sign-out takes is in `visit-time`, `timeout` and `kept`, with `timed`.
+ */
+export function standStill(): void {
+  before(stop);
+  after(() => start?.());
+}
+// Lets the clocks go on again, while they stand still: `timed` has one of its own.
+let start: (() => void) | undefined;
+function stop(): void {
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const now = mock.method(performance, "now", () => Date.now());
+  start = () => {
+    now.mock.restore();
+    mock.timers.reset();
+    start = undefined;
+  };
+}
+
+/** Lets everything that waits for no timer end: what a client does by itself. */
+export async function settled(): Promise<void> {
+  for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+}
+
+let secondsAhead = 0;
+/** Runs something on a host whose clock is so many seconds ahead of the one of Supabase, or behind it. */
+export async function withClock<T>(seconds: number, run: () => Promise<T>): Promise<T> {
+  const move = (by: number) => {
+    secondsAhead += by;
+    mock.timers.setTime(Date.now() + by * 1000);
+  };
+  move(seconds);
+  try {
+    return await run();
+  } finally {
+    move(-seconds);
   }
 }
 
@@ -289,7 +334,7 @@ export async function sessionsAtSupabase() {
   let reuse = false;
   let families = false;
   let count = 0;
-  const now = () => Math.floor(Date.now() / 1000);
+  const now = () => Math.floor(Date.now() / 1000) - secondsAhead;
 
   async function tokens(id: string, exp: number, size: SessionSize, options: SessionOptions) {
     const { user = SOMEONE, hook } = options;

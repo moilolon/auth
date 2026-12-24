@@ -21,6 +21,7 @@ import {
   forwarded,
   json,
   sessionsAtSupabase,
+  standStill,
   SUPABASE_URL,
   type HeldSession,
   type Kind,
@@ -39,16 +40,13 @@ before(() => {
   // supabase-js prints each renewal that fails, and @supabase/ssr each cookie it cannot read.
   mock.method(console, "error", () => {});
   mock.method(console, "warn", () => {});
-  // Time stands still but for the ticks of a test: with the real one, a busy machine runs into the time
-  // limit of the calls. Nothing hangs in the files that use this one: `timeout` and `kept` have that.
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
 });
 after(() => {
   process.env = saved;
   globalThis.fetch = realFetch;
-  mock.timers.reset();
   mock.restoreAll();
 });
+standStill(); // Nothing hangs in the files that use this one.
 
 // Runs a route handler as Next.js does, and returns the `Set-Cookie` lines it sends: those of the
 // response merged with what was written through `cookies()`.

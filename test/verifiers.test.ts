@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { AUTH_TIMEOUT_MS, createSessionClient } from "../src/client.ts";
 import { clearVerifiers, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, nameOf, sessionCookie, signToken, SUPABASE_URL, testConfig, timed } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, nameOf, sessionCookie, signToken, standStill, SUPABASE_URL, testConfig, timed } from "./helpers.ts";
+
+standStill();
 
 const VERIFIERS = [
   `${COOKIE_NAME}-code-verifier`,

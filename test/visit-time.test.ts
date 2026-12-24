@@ -6,11 +6,12 @@ import { after as afterAll, before, describe, it, mock } from "node:test";
 import { NextRequest, NextResponse } from "next/server.js";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, forge, forwarded, hang, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
+import { COOKIE_NAME, forge, forwarded, hang, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
 import { clientWith, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
 
 const saved = { ...process.env };
 const realFetch = globalThis.fetch;
+standStill(); // What is outside `timed`.
 before(() => {
   Object.assign(process.env, { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY: "sb_publishable_test", AUTH_COOKIE_DOMAIN: ".moilolon.com" });
   mock.method(console, "error", () => {}); // supabase-js prints each renewal that fails.

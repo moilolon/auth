@@ -17,11 +17,15 @@ import {
   nameOf,
   sessionCookie,
   sessionsAtSupabase,
+  settled,
   signToken,
+  standStill,
   SUPABASE_URL,
   type HeldSession,
   type Kind,
 } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -251,7 +255,7 @@ describe("a sign-out", () => {
     const jar = browserJar(HOST);
     jar.receive([...lines(await supabase.session("a", "live")), ...lines(await supabase.session("b", "live"), DOMAIN)]);
     t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await settled();
       return supabase.fetch(...args);
     });
     const response = NextResponse.json(null);

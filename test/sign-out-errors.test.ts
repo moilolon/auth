@@ -16,9 +16,12 @@ import {
   sessionCookie,
   sessionsAtSupabase,
   signToken,
+  standStill,
   SUPABASE_URL,
   testConfig,
 } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {

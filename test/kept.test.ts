@@ -7,8 +7,10 @@ import { after, before, describe, it, mock } from "node:test";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
 import { cookieValueOf, keptCookiesOf, keptSessions, storedSessions, type Cookie } from "../src/stored-session.ts";
-import { COOKIE_NAME, forge, hang, json, SUPABASE_URL, timed, type HeldSession } from "./helpers.ts";
+import { COOKIE_NAME, forge, hang, json, standStill, SUPABASE_URL, timed, type HeldSession } from "./helpers.ts";
 import { clientWith, idsOf, KEPT, ofDomain, SIGNED_OUT, SOMEONE_ELSE, supabase, visit, type Answer } from "./visit-harness.ts";
+
+standStill();
 
 before(() => void mock.method(console, "error", () => {})); // supabase-js prints each renewal that fails.
 after(() => mock.restoreAll());
@@ -283,9 +285,11 @@ describe("the cookie that keeps a session", () => {
     // Alone, it is nobody and asks for nothing.
     const alone = await visit(kept, { known: [b] });
     assert.deepEqual([alone.who, alone.paths, alone.writes], [undefined, [], []]);
-    // The next visit finds it there, and does not write it again.
+    // Written again when its session cookie is lost, as another host may be removing it, and not when it is not.
     const next = await visit([...b.cookies, ...kept, ...a.cookies], { known: [a, b] });
-    assert.deepEqual(idsOf(next.kept), ["a"]);
+    assert.deepEqual(idsOf(next.kept).toSorted(), ["a", "b"]);
+    const later = await visit([...kept, ...a.cookies], { known: [a, b] });
+    assert.deepEqual(idsOf(later.kept), []);
   });
 
   it("lasts as long as an access token when Supabase says that its refresh token had been used", async () => {

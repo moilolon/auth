@@ -89,8 +89,8 @@ client reads: the two of a browser that holds a cookie of the host alone and ano
 and one renewed earlier in the same route (`getSession`, `requireRole`, `createClient`). It revokes
 them all at once, so they share the time limit below. What a cookie says of itself is never a reason
 to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive. A
-sign-out ends up to 33 sessions one by one. If a browser ever holds more, it signs the people the rest
-belong to out of every device, whatever the scope.
+sign-out ends the sessions one by one. If a browser ever holds more than it can end that way, it signs
+the people the rest belong to out of every device, whatever the scope.
 
 When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. If
 Supabase says that session is over, it goes on with another one of the same person, never with one of
@@ -100,10 +100,16 @@ cookies of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as 
 does a copy of the one it goes on with, until its next renewal. Only a sign-out revokes what those
 cookies hold, and removes them.
 
+With `AUTH_COOKIE_DOMAIN`, a sign-in leaves the id of its session, and no token, in a cookie of the domain,
+`sb-<ref>-auth-token-signed-in`. Every site shows the session of the last sign-in while the browser has it,
+also when a site holds another in a cookie of its own host, or a page that was loading writes the one before
+over it. No clock decides which is the last: each sign-in writes its id over the one before. The next
+sign-out removes it.
+
 A site may hold a cookie of its own host from before `AUTH_COOKIE_DOMAIN`, of somebody else than the one
-of the domain. The page then goes on with the person that site was showing: it leaves the id of their
-session, and no token, in a cookie of that host alone, `sb-<ref>-auth-token-person`. It counts until that
-session is signed out or over, or until somebody signs in on any of the sites.
+of the domain. Until somebody signs in, the page goes on with the person that site was showing: it leaves the
+id of their session, and no token, in a cookie of that host alone, `sb-<ref>-auth-token-person`. It counts
+until that session is signed out or over, or until somebody signs in on any of the sites.
 
 A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as an access token lasts (an
 hour by default). It has the ids of the sessions it signed out and no token: if a page that was still

@@ -66,7 +66,11 @@ export async function keeping(
   const kept = all.flatMap(({ session, cookies = [] }) =>
     cookies.map((cookie) => ({ ...cookie, options: { ...cookieOptions(config), ...(ageOf(session) ? { maxAge: ageOf(session) } : {}) } })));
   if (!areAll) kept.push({ ...mark, options: { ...cookieOptions(config) } });
-  const has = ({ name, value }: Cookie) => lists.flat().some((cookie) => cookie.name === name && cookie.value === value);
+  // The ones the browser has are not written again, but for the sessions it loses now: another visit at the
+  // same time, as a renewal in another host, may be removing that cookie.
+  const lost = all.filter(({ session }) => sessions.some((one) => one.session === session)).flatMap(({ cookies = [] }) => cookies);
+  const has = (one: Cookie) => !lost.some(({ name }) => name === one.name) &&
+    lists.flat().some((cookie) => cookie.name === one.name && cookie.value === one.value);
   const names = [...new Set(lists.flat().map(({ name }) => name))].filter((name) => isKeptCookie(name, url) && name !== mark.name);
   return {
     cookies: [...names.filter((name) => !kept.some((cookie) => cookie.name === name)).map((name) => cookieRemoval(name, config)), ...kept.filter((cookie) => !has(cookie))],

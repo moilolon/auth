@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
 import { readSession } from "../src/session.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, type FakeSupabaseOptions, json, makeKey, memoryStore, sessionCookie, signToken, testConfig, timed } from "./helpers.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, memoryStore, sessionCookie, settled, signToken, standStill, testConfig, timed, type FakeSupabaseOptions } from "./helpers.ts";
+
+standStill();
 
 const expiredAt = () => Math.floor(Date.now() / 1000) - 60;
 
@@ -20,7 +22,7 @@ async function run(token: NonNullable<FakeSupabaseOptions["token"]>) {
   const { client, state } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
   const { value: session, took } = await timed(() => readSession(client));
   // Let supabase-js notify its listeners, which is where @supabase/ssr writes the cookies.
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settled();
   const refreshes = supabase.calls.filter((call) => call.url.includes("grant_type=refresh_token")).length;
   return { session, recorded, state, refreshes, took };
 }
@@ -105,7 +107,7 @@ describe("a refresh that fails but does not say that the session is over leaves 
 
     const second = memoryStore([cookie]);
     const session = await readSession(createSessionClient(testConfig(), second.store, { fetch: supabase.fetch }).client);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     assert.equal(session?.role, "owner");
     const written = second.writes.find((write) => write.name === COOKIE_NAME);
     assert.ok(written);
@@ -143,7 +145,7 @@ describe("a token that Supabase declares invalid closes the session", () => {
     const recorded = memoryStore([cookie]);
     const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabaseLogout });
     await client.auth.signOut();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     assert.ok(clears(recorded.writes).length > 0);
   });
 
@@ -162,7 +164,7 @@ describe("a token that Supabase declares invalid closes the session", () => {
         const recorded = memoryStore([cookie]);
         const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
         await client.auth.signOut({ scope });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await settled();
         const removals = clears(recorded.writes);
         assert.ok(removals.length > 0, "the session cookie was cleared");
         assert.ok(removals.every((write) => write.value === "" && write.options.maxAge === 0 && write.options.httpOnly === true));
@@ -201,7 +203,7 @@ describe("a token that Supabase declares invalid closes the session", () => {
     const recorded = memoryStore([cookie]);
     const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
     await client.auth.signOut({ scope: "others" });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settled();
     assert.deepEqual(clears(recorded.writes), []);
   });
 });

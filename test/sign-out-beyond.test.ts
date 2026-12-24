@@ -1,7 +1,7 @@
 // A sign-out of this browser alone (`local`) with more sessions than it ends one by one: the one it reads
 // and 32 more. The ones beyond them, when Supabase signed their tokens, end with a sign-out of everywhere
-// (`global`) of the person they are of, one call for each person. With 33 or fewer there is none, whatever
-// else somebody planted.
+// (`global`) of the person they are of, one call for each person. With 33 or fewer there is none, or with 32
+// or fewer when the cookie it reads is one Supabase did not sign. What else somebody planted changes nothing.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
@@ -118,6 +118,18 @@ describe("a sign-out from as many sessions as it ends one by one, or fewer", asy
       });
     }
   }
+
+  // The one it reads is asked for apart from the 32, and here that is none of the signed ones.
+  it("takes one session less when the cookie it reads is one Supabase did not sign", async () => {
+    const secret = { header: { alg: "HS256", typ: "JWT" } };
+    const last: Record<string, Cookies> = { forged: forge(live, 7200), "signed with a secret": forge(live, 7200, secret), "no session": [{ name: COOKIE_NAME, value: "junk" }] };
+    for (const [what, cookies] of Object.entries(last)) {
+      for (const [count, everywhere] of [[32, 0], [33, 1]] as const) {
+        const { valid } = await signOut(own.slice(0, count), [], plain, { header: headerOf([...own.slice(0, count).flatMap((session) => session.cookies), ...cookies]) });
+        assert.deepEqual([valid, asked()], [[], everywhere], `${count}, ${what}`);
+      }
+    }
+  });
 
   it("ends every session beside chunks planted to make copies of a good token", async () => {
     // The first chunk of the visitor's session goes with each second one, and each of those with each third.

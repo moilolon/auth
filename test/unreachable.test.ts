@@ -7,7 +7,9 @@ import { AUTH_TIMEOUT_MS, createSessionClient } from "../src/client.ts";
 import { readConfig } from "../src/config.ts";
 import { createRouteClient, SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { readSession } from "../src/session.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {

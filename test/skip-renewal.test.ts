@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
 import { readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+
+standStill();
 
 const now = () => Math.floor(Date.now() / 1000);
 
