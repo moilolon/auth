@@ -392,7 +392,9 @@ export function guardFetch(
     if (!(await hasTokens(session))) return session;
     const given = marked(await session.json());
     // supabase-js may still be removing the session it began with, as when it is over: that would take the new one.
-    if (started) await inTime(started().then(() => undefined));
+    // And a sign-in answered while it starts returns before its session is written, so the route could answer with
+    // no cookie. No limit here: what the start asks for has its own, and a busy process may find that one gone.
+    if (started) await started();
     enterWith(state, given);
     return Response.json(given);
   }
@@ -1134,8 +1136,14 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         });
         if (isApart && !state.signedIn && !signingOut) return void (await write(await ofHostAlone(list), headers));
         const settle = await settling(list);
-        // Somebody may sign in meanwhile, and what is then written is of the session before.
-        if (isOutdated(list) || !(await write(list, headers))) return;
+        // Somebody may sign in meanwhile, and what is then written is of the session before. The one a renewal
+        // gave goes with the ones the sign-in keeps: its old token was taken for done, and nobody else knows it.
+        if (isOutdated(list)) {
+          const renewed = readStoredSession(afterWriting(list), url);
+          if (renewed && !state.entered.some(({ id }) => id === renewed.id)) state.entered.push(renewed);
+          return;
+        }
+        if (!(await write(list, headers))) return;
         const more = await settle();
         // By now the session of a sign-in may have been renewed, as when the clock of the host is an hour ahead,
         // and that write come first. It no longer saw the ones this one took the cookies of: they are kept all

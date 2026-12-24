@@ -5,6 +5,7 @@ import { describe, it, mock } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase, type Jar } from "./sign-out-harness.ts"; // First: it sets Next.js up.
 import { bodyOf, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
+import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
 import { browserJar, COOKIE_NAME, forge, json, SOMEONE, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
@@ -357,6 +358,38 @@ describe("several things at once in one client", () => {
     globalThis.fetch = supabase.fetch;
     assert.deepEqual(await shown(jar), six("user-of-c"));
   });
+
+  // While supabase-js is reading the session it begins with, a sign-in ends before it is written. And the renewal
+  // of that session may have been answered, and not written yet.
+  it("a sign-in is written, and the session before is kept, when the process was busy past the time limit", async (t) => check(t, "states", async (add) => {
+    const places = { "one cookie": [DOMAIN], "two people": ["", DOMAIN], "two people, the host last": [DOMAIN, ""] };
+    for (const kind of ["live", "expired"] as const) for (const [what, domains] of Object.entries(places)) for (let turns = 0; turns < 25; turns += 4) {
+      const held = await Promise.all(domains.map((_, i) => supabase.issue(`a${i}`, kind, { user: `user-of-a${i}` })));
+      const jar = browser(held.map((session, i) => [session, domains[i]!]));
+      const [session] = await issue(["c"]);
+      supabase.add(session!);
+      let isBusy = false;
+      globalThis.fetch = async (input, init) => {
+        if (!String(input).includes("grant_type=password")) return supabase.fetch(input, init);
+        for (let i = 0; i < turns; i++) await new Promise(setImmediate);
+        mock.timers.tick(AUTH_TIMEOUT_MS + 200);
+        isBusy = true;
+        return json(200, bodyOf(session!));
+      };
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      let isDone = false;
+      const answered = inRoute(request, async (response) => void (await enter(createRouteClient(request, response)))).finally(() => void (isDone = true));
+      // The timers that are due then run, with no wait.
+      while (!isDone) {
+        await new Promise(setImmediate);
+        if (isBusy) mock.timers.tick(0);
+      }
+      jar.receive(await answered);
+      globalThis.fetch = supabase.fetch;
+      const who = await shown(jar);
+      add(`${what}, ${kind}, after ${turns}`, { wrong: `${who}` === `${six("user-of-c")}` ? await signOutOfBoth(jar) : `shows ${who}` });
+    }
+  }));
 });
 
 // By the clock of a host an hour or more ahead the session has run out as soon as Supabase gives it.

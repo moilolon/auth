@@ -253,7 +253,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
   only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
   supabase-js writes one, and the others are kept (`RefreshState.entered`). One that is answered before supabase-js
-  has read the session it begins with waits for that (`started`), as it may be removing it. And where the browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or
+  has read the session it begins with waits for that (`started`): it may be removing it, and supabase-js would
+  return before the new one is written. That wait has no limit of its own, or a process that was busy for longer
+  than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
+  writes nothing, and its session is kept with the others (`setAll`). And where the browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or
   without `AUTH_COOKIE_DOMAIN`) the visit ends none and asks about none.
 - **The copy of the session.** Every sign-in keeps one of the session it writes, and so does a visit that drops
   others, or that writes for the domain a session no cookie with the mark had (the first renewal of one of 0.1.7, or of
