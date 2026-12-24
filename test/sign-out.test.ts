@@ -306,7 +306,7 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     // Whoever is given a session signs in with it, and every sign-in keeps a copy.
     const [written, copy, ...rest] = browser("moilolon.com", response.headers.getSetCookie());
     assert.equal(written, `${COOKIE_NAME} .moilolon.com`);
-    assert.match(copy, /-kept-\w+ \.moilolon\.com$/);
+    assert.match(copy ?? "", /-kept-\w+ \.moilolon\.com$/);
     assert.deepEqual(rest, []);
   });
 });
