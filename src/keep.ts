@@ -2,7 +2,7 @@
 // what they hold. When it does is in `client.ts`.
 import type { AuthConfig } from "./config.ts";
 import { cookieOptions, cookieRemoval, isKeptCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
-import { distinct, isSame, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";
+import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";
 
 /**
  * What all the kept cookies of a browser may take of its `Cookie` header, names included and
@@ -11,9 +11,25 @@ import { distinct, isSame, keptCookiesOf, keptSessions, type Cookie, type Stored
  */
 export const MAX_KEPT_LENGTH = 4_000;
 
+/**
+ * How long the session cookies and the kept ones may be together, so that the rest of the headers fits in
+ * the 16 KB: with whole kept sessions, and with short ones. Of these, `MIN_KEPT_LENGTH` in any case.
+ */
+const [MAX_WITH_WHOLE, MAX_WITH_SHORT, MIN_KEPT_LENGTH] = [12_000, 14_000, 1_000];
+
 /** What some cookies take of the `Cookie` header. */
 export const lengthOf = (cookies: Cookie[]) =>
   cookies.reduce((sum, { name, value }) => sum + name.length + encodeURIComponent(value).length + "=; ".length, 0);
+
+/**
+ * What the session cookies take when the ones of the host alone and those of the domain stay, and new ones are
+ * written for the domain: at most, as only of a name sent twice it is sure that one goes.
+ */
+export const lengthWithBoth = (sent: Cookie[], written: Cookie[]) =>
+  lengthOf([...sent, ...written]) - written.reduce((sum, { name }) => {
+    const same = sent.filter((one) => one.name === name).map((one) => lengthOf([one]));
+    return sum + (same.length > 1 ? Math.min(...same) : 0);
+  }, 0);
 
 export interface ToKeep {
   session: StoredSession;
@@ -26,16 +42,18 @@ export interface ToKeep {
  * it had: all of them within `MAX_KEPT_LENGTH`. The access token of a session may take most of that,
  * and the refresh token is enough to end it, so the ones that do not fit whole are kept short. When
  * not even that fits, `areAll` is false and a mark makes the next sign-out say so. `copy` is the
- * session the browser goes on with: it is the last one to get a place, and no mark says it has none.
- * With `isTight`, the ones that were not whole are kept short: the browser still has all its session
- * cookies, and the header has to have room for both.
+ * session the browser goes on with: it is the last one to get a place, and no mark says it has none. With
+ * `copyBefore`, for a sign-in, it is the first one, and its access token too while the others are no more than
+ * that: a sign-out asks for as many also when they are short. `beside` is what the session cookies take of the
+ * header.
  */
 export async function keeping(
   config: AuthConfig,
   sessions: ToKeep[],
   copy: StoredSession | undefined,
   lists: Cookie[][],
-  isTight = false,
+  beside = 0,
+  copyBefore = 0,
 ): Promise<{ cookies: (Cookie & { options: object })[]; areAll: boolean }> {
   const url = config.supabaseUrl;
   const mark = { name: keptCookieName(NOT_ALL_KEPT, url), value: "1" };
@@ -48,17 +66,20 @@ export async function keeping(
     const [short, whole] = [await keptCookiesOf(session, url, true), await keptCookiesOf(session, url)];
     return { session, short, whole, cookies: undefined as Cookie[] | undefined };
   }));
-  let room = MAX_KEPT_LENGTH - lengthOf([mark]);
+  const byCopy = (isFirst: boolean) => (a: { session: StoredSession }, b: { session: StoredSession }) =>
+    (Number(a.session === copy) - Number(b.session === copy)) * (isFirst ? -1 : 1);
+  const inOrder = all.toSorted((a, b) => byCopy(copyBefore > 0)(a, b) || lengthOf(a.short) - lengthOf(b.short));
+  let room = Math.min(MAX_KEPT_LENGTH, Math.max(MIN_KEPT_LENGTH, MAX_WITH_SHORT - beside)) - lengthOf([mark]);
   // The shortest first: a planted one may have a refresh token of any length, and takes nobody's place.
-  for (const one of all.toSorted((a, b) => Number(a.session === copy) - Number(b.session === copy) || lengthOf(a.short) - lengthOf(b.short))) {
+  for (const one of inOrder) {
     if (lengthOf(one.short) > room) continue;
     one.cookies = one.short;
     room -= lengthOf(one.short);
   }
-  for (const one of all) {
+  room = Math.min(room, MAX_WITH_WHOLE - beside - lengthOf(all.flatMap(({ cookies = [] }) => cookies)));
+  for (const one of all.toSorted(byCopy(wanted.length <= copyBefore))) {
     const more = lengthOf(one.whole) - lengthOf(one.short);
-    const isTooMuch = isTight && !had.some((other) => isSame(other, one.session));
-    if (!one.cookies || more > room || isTooMuch) continue;
+    if (!one.cookies || more > room) continue;
     one.cookies = one.whole;
     room -= more;
   }

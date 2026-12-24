@@ -320,12 +320,15 @@ describe("the cookie that keeps a session", () => {
   });
 
   // The header has to have room for both until the next renewal.
-  it("has only the refresh token while two long session cookies stay, as nothing says which is of the domain", async () => {
-    const [long, other] = [await supabase.issue("a", "expired", { size: 3500 }), await supabase.issue("b", "live", { size: 3500, user: SOMEONE_ELSE })];
-    for (const [sent, isShort] of [[long.cookies, true], [[ofDomain(long)], false]] as const) {
-      const { kept, writes } = await visit([...other.cookies, ...sent], { known: [long, other] });
-      assert.deepEqual(keptSessions([kept], SUPABASE_URL).map(({ accessToken }) => accessToken === ""), [isShort, isShort]);
-      assert.equal(writes.some(({ name }) => name.endsWith(" ")), !isShort);
+  // This host may have two session cookies, when nothing says which is of the domain, or another one, unseen here.
+  it("has only the refresh token when two session cookies as long would leave no room in the header", async () => {
+    for (const [size, isShort] of [[1500, false], [4000, true]] as const) {
+      const [one, other] = [await supabase.issue("a", "expired", { size }), await supabase.issue("b", "live", { size, user: SOMEONE_ELSE })];
+      for (const [sent, isKnown] of [[one.cookies, false], [[ofDomain(one)], true]] as const) {
+        const { kept, writes } = await visit([...other.cookies, ...sent], { known: [one, other] });
+        assert.deepEqual(keptSessions([kept], SUPABASE_URL).map(({ accessToken }) => accessToken === ""), [isShort, isShort]);
+        assert.equal(writes.some(({ name }) => name.endsWith(" ")), isKnown);
+      }
     }
   });
 

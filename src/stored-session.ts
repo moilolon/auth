@@ -1,6 +1,6 @@
 // The sessions a list of cookies holds. The browser may send two cookies of one name (of the host
 // alone and of the domain), whole or in chunks, and nothing in the header says which is which.
-import { createChunks, MAX_CHUNK_SIZE, stringFromBase64URL } from "@supabase/ssr";
+import { createChunks, MAX_CHUNK_SIZE, stringFromBase64URL, stringToBase64URL } from "@supabase/ssr";
 import { isKeptCookie, isSessionCookie, keptCookieName, sessionCookieName } from "./cookies.ts";
 
 export interface Cookie {
@@ -128,6 +128,15 @@ function decodeKept(value: string): StoredSession | undefined {
  */
 export const cookieValueOf = ({ accessToken, refreshToken, exp = 1 }: StoredSession): string =>
   JSON.stringify({ access_token: accessToken, refresh_token: refreshToken, token_type: "bearer", expires_at: exp });
+
+/**
+ * A session with no access token as supabase-js can read it: with one that has run out and says nothing but
+ * whose it is, so it is renewed before any use.
+ */
+export function toRenew({ refreshToken, id, user }: StoredSession): StoredSession {
+  const accessToken = ["e30", stringToBase64URL(JSON.stringify({ session_id: id, sub: user, exp: 1 })), "none"].join(".");
+  return { accessToken, refreshToken, ...claimsOf(accessToken) };
+}
 
 /** The `user` of a session cookie, as it says. */
 export function userOf({ text = "" }: StoredSession): object | undefined {

@@ -11,7 +11,7 @@ import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, MAX_SESSIONS, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
-import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
+import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, signedInCookieName } from "./cookies.ts";
 import { lengthOf } from "./keep.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
@@ -196,7 +196,11 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
       }
       kept.push(...cookies);
     }
-    const rest = request.cookies.getAll().filter(({ name }) => !kept.some((one) => one.name === name));
+    // Of two ids of the last sign-in one was planted, for this host alone: the page reads the session read here.
+    const signedIn = signedInCookieName(config.supabaseUrl);
+    const isRead = all.some(({ name, value }) => name === signedIn && value === now?.id);
+    const rest = request.cookies.getAll().filter(({ name }) => !kept.some((one) => one.name === name))
+      .map((one) => (one.name === signedIn && isRead ? { name: signedIn, value: now?.id ?? "" } : one));
     const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
     return [...kept, ...rest, ...removed.map((name) => ({ name, value: "" }))].map(({ name, value }) => `${name}=${encodeURIComponent(value)}`).join("; ");
   };

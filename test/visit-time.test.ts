@@ -139,6 +139,27 @@ for (const [how, visit] of Object.entries(visits)) {
   });
 }
 
+// The renewal supabase-js began waits for a sign-in on its way with the same client, or the new session could be lost.
+it("a visit in a client where a sign-in hangs, or takes longer, ends within the limit with the session before", async () => {
+  for (const [signIn, renewal] of [[HANGS, 0], [HANGS, 2400], [2 * AUTH_TIMEOUT_MS, 0], [2 * AUTH_TIMEOUT_MS, 4700]] as const) {
+    const { value: { who, took } } = await timed(async () => {
+      const a = await issue("a", "expired");
+      supabase.start([a], "families");
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const ms = String(input).includes("grant_type=password") ? signIn : String(input).includes("/token") ? renewal : 0;
+        if (ms === HANGS) return hang();
+        if (ms > 0) await waiting(ms);
+        return supabase.fetch(input, init);
+      };
+      const { client } = clientWith(a.cookies, { fetch });
+      void client.auth.signInWithPassword({ email: "someone@example.com", password: "x" }).catch(() => undefined);
+      const start = Date.now();
+      return { who: (await client.auth.getClaims()).data?.claims.session_id, took: Date.now() - start };
+    }, ++cases * 11 * 60_000);
+    assert.deepEqual([who, took], ["a", AUTH_TIMEOUT_MS], `a sign-in of ${signIn} and a renewal of ${renewal}`);
+  }
+});
+
 // Without a word of `proxy.ts` that the time had run out, the page would wait for as long again.
 describe("a visit of proxy.ts and its page, when the machine stalls as the answers come", () => {
   const STALL = 400;

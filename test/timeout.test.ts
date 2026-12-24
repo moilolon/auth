@@ -19,6 +19,9 @@ afterEach(() => {
 
 const now = () => Math.floor(Date.now() / 1000);
 
+// The tests go by the constant, so none of them would notice that it is another.
+it("Supabase has 5 seconds to answer", () => assert.equal(AUTH_TIMEOUT_MS, 5_000));
+
 // The number is that of the calls of `updateSession`: with a renewal it asks for the keys too.
 const cases: [string, number, number, (key: TestKey) => FakeSupabaseOptions][] = [
   ["the signing keys", 3600, 1, () => ({ jwks: hang })],
