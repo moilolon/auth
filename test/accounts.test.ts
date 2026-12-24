@@ -62,6 +62,24 @@ describe("two people, each in the cookie of its own host", () => {
     assert.equal(await signOutOfBoth(jar), "");
   });
 
+  // The kept one of the same person is newer, and would be written over the one of the host, which nobody keeps.
+  it("in chunks that mix: the host goes on with its own, and not with a kept one of the same person", async (t) => check(t, "states", async (add) => {
+    for (const hosts of [[DASHBOARD, HOME], [HOME, DASHBOARD]]) for (const size of [3000, 3800]) for (const kind of ["expired", "live"] as const) {
+      const [own, kept] = [await supabase.issue("a", kind, { size: 6000, life: 3500, ago: 75 }), await supabase.issue("c", kind, { size })];
+      const theirs = await supabase.issue("b", kind, { size, user: Q });
+      supabase.start([own, theirs, kept], "families");
+      globalThis.fetch = supabase.fetch;
+      const jar = browserJar(HOME);
+      jar.receive(linesOf(own.cookies, ""), HOME);
+      jar.receive(linesOf(kept.cookies, ""), DASHBOARD);
+      jar.receive(linesOf(theirs.cookies, DOMAIN));
+      const read: (string | undefined)[] = [];
+      await visits(jar, hosts, 6, () => void read.push(readStoredSession(jar.entries().filter(([key]) => key.endsWith(` ${HOME}`)).map(([key, value]) => ({ name: key.split(" ")[0]!, value })), SUPABASE_URL)?.id));
+      const wrong = read.some((id) => id && id !== "a") ? `the cookie of the host has ${read}` : "";
+      add(`${hosts[0]} first, ${size}, ${kind}`, { wrong: wrong || (await signOutOfBoth(jar)) });
+    }
+  }));
+
   it("the id left on the host is of no use once that person has no session there", async () => {
     const [ofP, ofQ] = [await versions(0, SOMEONE), await versions(0, Q)];
     const jar = browserWith({ what: "", places: [["", "b"], [HOME, "a"], [DASHBOARD, "b"]], chunks: false }, { a: ofP.a!, b: ofQ.b! });

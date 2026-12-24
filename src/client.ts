@@ -719,7 +719,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // Its chunks may be mixed with those of a visit that ended later, in a site with an older version.
     const isLastIn = isIn(last) && isAsGiven(last!);
     const isOwn = hasLatest ? (one: StoredSession) => !isLastIn && isIn(one)
-      : owner ? ({ user }: StoredSession) => user === owner
+      : owner ? ({ id }: StoredSession) => id === owner.id
       : ({ id }: StoredSession) => pinned !== undefined && pinned.user !== last?.user && id === pinned.id;
     const own = both.filter(isOwn).toSorted(newestFirst);
     // One kept with no room for its access token has to be renewed first: Supabase gives another, or says why not.
@@ -774,11 +774,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, known))) return asRead;
     return chosen ? giving(chosen) : asRead;
   }
-  // Whose the cookie of the host alone is, when its chunks are mixed with those of somebody else's for the
-  // domain: the one with no mark while the other has it.
-  function ownerIn(good: StoredSession[]): string | undefined {
+  // The session in the cookie of the host alone, when its chunks are mixed with those of somebody else's for the
+  // domain: the one with no mark while the other has it. Not another one of the same person, as a kept one: it
+  // would be written over this one, which nobody would know of any more.
+  function ownerIn(good: StoredSession[]): StoredSession | undefined {
     const ofDomain = good.find(({ isOfDomain }) => isOfDomain);
-    return ofDomain && good.find(({ user, isOfDomain }) => !isOfDomain && user && user !== ofDomain.user)?.user;
+    return ofDomain && good.filter(({ id, user, isOfDomain }) => !isOfDomain && id && user && user !== ofDomain.user).toSorted(newestFirst)[0];
   }
   // Whether Supabase did not sign the token of a session. When its key is not one of the project, only
   // Supabase can say, and it is asked while the token has not run out; a renewal says it of the others.
