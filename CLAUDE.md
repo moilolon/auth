@@ -235,7 +235,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   A sign-in ends nothing: it keeps the session it writes over. What the same client was doing with that
   one gives way to it: supabase-js may begin a renewal by itself when the client is made, and its answer
   came after the sign-in and wrote the old session over the new one (`RefreshState.signedIn`,
-  `isOutdated`). It may also be the new one that is renewed at once, where the clock of the host is an
+  `isOutdated`). A renewal answered while a sign-in is on its way waits for it (`signingIn`, inside its own
+  limit), or supabase-js, which keeps one session, could lose the new one before writing it. And it may save the
+  new one twice, for the two of them, as when the keys take longer than `PATIENCE`: the writes of a client go one
+  after another (`inTurn`), and one that has nothing left to write does nothing (`isWritten`), or it would
+  drop the copy. It may also be the new one that is renewed at once, where the clock of the host is an
   hour ahead: then what is left to write of the sign-in is only the ones it keeps and its id. And where
   the browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or
   without `AUTH_COOKIE_DOMAIN`) the visit ends none and asks about none.

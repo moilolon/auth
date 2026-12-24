@@ -2,13 +2,13 @@
 // goes on with somebody else, nor with a session Supabase has ended. Each host may have a session cookie
 // of its own, from before the domain was set, which the others do not see.
 import assert from "node:assert/strict";
-import { describe, it, mock } from "node:test";
+import { describe, it, mock, type TestContext } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
 import { bodyOf, browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost, withPassword } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createRouteClient } from "../src/next.ts";
 import { readStoredSession } from "../src/stored-session.ts";
-import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, timed, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -357,6 +357,69 @@ describe("a sign-in over a session that is being renewed", () => {
       }
     }
   }
+
+  // supabase-js keeps one session and writes the one it has at that moment, so when the two come together it may
+  // lose the new one, or write it twice at once.
+  describe("keeps the sessions it writes over before the route answers", () => {
+    const wait = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms));
+    // How many sessions the browser keeps after a sign-in over two others, each call answered when `answer` says.
+    async function keptAfter(answer: (call: "sign-in" | "renewal" | "keys") => Promise<unknown>): Promise<number> {
+      const [a, b, d] = [await supabase.issue("a", "expired"), await supabase.issue("b", "expired", { user: Q }), await supabase.issue("d", "live", { user: "r" })];
+      supabase.start([a, b], "families");
+      supabase.add(d);
+      const jar = browserJar(HOME);
+      jar.receive([...linesOf(a.cookies, DOMAIN), ...linesOf(b.cookies, "")]);
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        const isSignIn = url.includes("grant_type=password");
+        const response = isSignIn ? json(200, bodyOf(d)) : await supabase.fetch(input, init);
+        await answer(isSignIn ? "sign-in" : url.includes("jwks.json") ? "keys" : "renewal");
+        return response;
+      };
+      const request = new NextRequest(`https://${HOME}/callback`, { headers: { cookie: jar.header() } });
+      jar.receive(await inRoute(request, async (response) => {
+        assert.equal((await createRouteClient(request, response).auth.signInWithPassword({ email: "someone@example.com", password: "x" })).error, null);
+      }));
+      return jar.names().filter((name) => name.includes("-kept-")).length;
+    }
+    // What gives a name to a kept cookie is the only digest there is, and takes a while here.
+    const naming = (t: TestContext, pause: () => Promise<void>) => {
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      t.mock.method(crypto.subtle, "digest", async (...args: Parameters<typeof digest>) => (await pause(), digest(...args)));
+    };
+
+    // Which order loses it is a matter of a few microtasks, so all are tried.
+    it("in whatever order the sign-in and the renewal are answered", async (t) => {
+      naming(t, async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); });
+      const wrong: string[] = [];
+      for (let apart = -20; apart <= 40; apart++) {
+        const come: Record<string, () => void> = {};
+        const both = Promise.all(["sign-in", "renewal"].map((name) => new Promise<void>((resolve) => void (come[name] = resolve))));
+        const kept = await keptAfter(async (call) => {
+          if (call === "keys") return;
+          come[call]!();
+          await both;
+          for (let i = 0; i < (call === "sign-in" ? apart : -apart); i++) await undefined;
+        });
+        if (kept !== 3) wrong.push(`${apart}: ${kept}`); // The two and the copy.
+      }
+      assert.deepEqual(wrong, []);
+    });
+
+    // Whoever reads the cookies waits for the keys a while, each from when it began: the sign-in may be there
+    // before the renewal is asked for.
+    it("however long the signing keys take", async (t) => {
+      const wrong: string[] = [];
+      let names = 0;
+      naming(t, () => (names > 0 ? wait(names) : Promise.resolve()));
+      let later = 0; // Each time the process has forgotten the keys.
+      for (const keys of [100, 300, 600, 3000]) for (const signIn of [0, 100, 200, 300, 400, 700]) for (names of [0, 100]) {
+        const { value: kept } = await timed(() => keptAfter((call) => wait(call === "keys" ? keys : call === "sign-in" ? signIn : 50)), (later += HOUR));
+        if (kept !== 3) wrong.push(`keys ${keys}, sign-in ${signIn}, names ${names}: ${kept}`);
+      }
+      assert.deepEqual(wrong, []);
+    });
+  });
 });
 
 describe("a session that is over and another one with a token that is still good", () => {

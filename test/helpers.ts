@@ -167,7 +167,9 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
     due.set(timer, Date.now() + ms);
     return timer;
   }) as never;
-  globalThis.clearTimeout = ((timer: never) => (due.delete(timer), ending.delete(timer), clear(timer))) as never;
+  // Only its own: what a run before left waiting may still clear one of then, and Node.js would take another from
+  // the same place of the queue there is now, which nothing would end.
+  globalThis.clearTimeout = ((timer: never) => void (due.delete(timer) ? clear(timer) : ending.delete(timer))) as never;
   const began = Date.now();
   let isDone = false;
   let idle = 0;
