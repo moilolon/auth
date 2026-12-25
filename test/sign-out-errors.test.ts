@@ -76,9 +76,16 @@ describe("a sign-out whose renewal is refused", () => {
   it("says so when a client signs out, gets another session of the same person and cannot end it", async () => {
     const key = await makeKey();
     const [first, second] = [await signToken(key, { session_id: "a" }), await signToken(key, { session_id: "b" })];
+    let isOver = false;
     const supabase = fakeSupabase({
       token: () => json(200, decodeCookie(sessionCookie(second).value)),
-      logout: (token) => (token === first ? new Response(null, { status: 204 }) : json(429, {})),
+      logout: (token) => {
+        if (token !== first) return json(429, {});
+        // Once it is over, no call with its token ends the others of that person.
+        if (isOver) return json(403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" });
+        isOver = true;
+        return new Response(null, { status: 204 });
+      },
     });
     const { store } = memoryStore([sessionCookie(first)]);
     const { client } = createSessionClient(testConfig(), store, { fetch: supabase.fetch });

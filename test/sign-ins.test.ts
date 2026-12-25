@@ -3,11 +3,12 @@
 import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase, type Jar } from "./sign-out-harness.ts"; // First: it sets Next.js up.
-import { bodyOf, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit } from "./sign-out-hosts-harness.ts";
+import { DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit, withPassword } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
-import { browserJar, COOKIE_NAME, forge, json, SOMEONE, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { ofDomain } from "./visit-harness.ts";
+import { bodyOf, browserJar, COOKIE_NAME, forge, json, SOMEONE, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -137,6 +138,26 @@ describe("a session the site gives, which Supabase refuses", () => {
     }
   }));
 
+  // What Supabase said of it is for that sign-in, and not for the next renewal, which has to end the token it sends.
+  it("is renewed by Supabase when the site asks for it later in the same client", async () => {
+    for (const kind of ["live", "expired"] as const) {
+      const [p, q] = [await supabase.issue("a", "live"), await supabase.issue("q", kind, { user: Q })];
+      const jar = browser([[p, DOMAIN]]);
+      supabase.add(q);
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      const tokens: string[] = [];
+      await inRoute(request, async (response) => {
+        const { auth } = createRouteClient(request, response);
+        const { data } = await auth.setSession(bodyOf(q));
+        const { data: renewed, error } = await auth.refreshSession();
+        assert.equal(error, null);
+        tokens.push(data.session!.refresh_token, renewed.session!.refresh_token);
+      });
+      assert.notEqual(tokens[0], tokens[1], kind);
+      assert.equal(supabase.calls.filter(({ url }) => url.includes("grant_type=refresh_token")).length, kind === "live" ? 1 : 2);
+    }
+  });
+
   it("asks Supabase once about it, and not at all to renew the one of the visitor", async () => {
     const [p, q] = [await supabase.issue("a", "live"), await supabase.issue("q", "live", { user: Q })];
     const jar = browser([[p, DOMAIN]]);
@@ -253,6 +274,58 @@ describe("the session of a sign-in, whatever ends after it", () => {
     mock.timers.setTime(start);
   });
 
+  const renewals = () => supabase.calls.splice(0).filter(({ url }) => url.includes("grant_type=refresh_token")).length;
+  it("goes with its copy when it is over, whoever ended it: no later visit asks for it", async () => {
+    for (const times of [0, 1, 2]) for (const host of [HOME, DASHBOARD]) {
+      const jar = browser([]);
+      const start = Date.now();
+      await signIn(jar, HOME, await supabase.issue("q", "live", { user: Q }));
+      for (let i = 0; i < times; i++) {
+        mock.timers.tick(HOUR);
+        (await visit(jar, DASHBOARD)()).receive();
+      }
+      mock.timers.tick(HOUR);
+      supabase.valid.delete("q");
+      renewals();
+      const answers = [];
+      for (const each of [host, HOME, DASHBOARD]) {
+        const { who, receive } = await visit(jar, each)();
+        receive();
+        answers.push([who, renewals()]);
+      }
+      assert.deepEqual(answers, [[undefined, 1], [undefined, 0], [undefined, 0]], `${times} renewals before, ${host}`);
+      assert.ok(!jar.header().includes("-kept-"), jar.header());
+      mock.timers.setTime(start);
+    }
+  });
+
+  // What is over is then of another session, or nobody knows of which.
+  it("keeps its copy when the one that is over only says to be it", async () => {
+    const q = async () => supabase.issue("q", "live", { user: Q, size: 6000, pad: 1388 });
+    const over = await supabase.issue("x", "expired", { user: Q, size: 6000, pad: 1388 });
+    const says: Record<string, (own: HeldSession) => HeldSession["cookies"]> = {
+      "a forged one": (own) => forge(own, -60),
+      // With tokens this long the first chunk ends between the expiry of one and the refresh token of the other.
+      "a mix of chunks": (own) => [own.cookies[0]!, ...over.cookies.slice(1)],
+    };
+    for (const [what, cookiesOf] of Object.entries(says)) {
+      const jar = browser([]);
+      const own = await q();
+      await signIn(jar, HOME, own);
+      const start = Date.now();
+      mock.timers.tick(HOUR);
+      const before = jar.names().filter((name) => name.includes("-kept-"));
+      assert.equal(before.length, 1);
+      for (const [name] of jar.entries().filter(([name]) => name.startsWith(`${COOKIE_NAME} `) || name.startsWith(`${COOKIE_NAME}.`))) jar.receive([`${name.split(" ")[0]}=; Max-Age=0; Path=/${DOMAIN}`]);
+      jar.receive([`${SIGNED_IN}=; Max-Age=0; Path=/${DOMAIN}`, ...linesOf(cookiesOf(own), DOMAIN)]);
+      // The visit goes on with another one or with nobody, and a sign-out still finds it.
+      (await visit(jar, HOME)()).receive();
+      assert.equal(await signOutOf(jar, HOME), null, what);
+      assert.deepEqual([...supabase.valid.keys()], [], what);
+      mock.timers.setTime(start);
+    }
+  });
+
   // The visit renews it, and removed the copy the first of the two had just kept, with the same name.
   it("is found by a sign-out when two others sign in while a visit renews it", async (t) => check(t, "states", async (add) => {
     for (const [what, size] of Object.entries(sizes)) for (const renewals of [0, 1, 2, 3]) for (const host of [HOME, DASHBOARD]) for (const isLast of [false, true]) {
@@ -273,6 +346,32 @@ describe("the session of a sign-in, whatever ends after it", () => {
       mock.timers.setTime(start);
     }
   }));
+
+  // Without `proxy.ts` they know of it only as the browser had it. The visit has a reason to write its cookies again,
+  // and the copy of the one it reads is not among what the browser loses.
+  it("is found by a sign-out when two others sign in, in routes without proxy.ts, while a visit renews it and removes an older one", async () => {
+    const jar = browser([]);
+    const start = Date.now();
+    const older = await supabase.issue("q0", "expired", { user: Q });
+    await signIn(jar, HOME, await supabase.issue("q0", "live", { user: Q }));
+    mock.timers.tick(HOUR);
+    jar.receive(linesOf(older.cookies, ""), DASHBOARD);
+    const signing = async (id: string) => {
+      const session = await supabase.issue(id, "live", { user: id });
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      globalThis.fetch = async (input, init) => (String(input).includes("grant_type=password") ? (supabase.add(session), json(200, bodyOf(session))) : supabase.fetch(input, init));
+      const lines = await inRoute(request, async (response) => assert.equal((await withPassword(createRouteClient(request, response), session)).error, null));
+      globalThis.fetch = supabase.fetch;
+      return () => jar.receive(lines);
+    };
+    const renewal = await visit(jar, DASHBOARD)();
+    (await signing("p"))();
+    const arrive = await signing("r");
+    renewal.receive();
+    arrive();
+    assert.equal(await signOutOfBoth(jar), "");
+    mock.timers.setTime(start);
+  });
 
   // By the clock of a host an hour ahead every token has run out, so each visit there renews it. And a site may renew
   // it by itself. What was on its way when somebody signed in still is.
@@ -296,6 +395,38 @@ describe("the session of a sign-in, whatever ends after it", () => {
       add(`${what}, ${times} times, ${place ? "of the domain" : "of the host alone"}, a late ${late}`, { wrong: `${who}` === `${six(last)}` ? await signOutOfBoth(jar) : `shows ${who}` });
     }
   }));
+
+  // A copy takes a thousand characters, so only what may be written over leaves one: less than half of a token's life
+  // after the one before.
+  it("leaves a copy when it is renewed in the first half of its life, and not later", async () => {
+    for (const [left, isCopied] of [[3500, true], [1900, true], [1700, false], [120, false]] as const) {
+      const jar = browser([]);
+      const start = Date.now();
+      const session = await supabase.issue("q", "live", { user: Q });
+      supabase.add(session);
+      mock.timers.tick((3600 - left) * 1000);
+      jar.receive([`${COOKIE_NAME}=${encodeURIComponent(ofDomain(session).value)}; Path=/${DOMAIN}`]);
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      jar.receive(await inRoute(request, async (response) => assert.equal((await createRouteClient(request, response).auth.refreshSession()).error, null)));
+      assert.equal(jar.header().includes("-kept-"), isCopied, `${left} s left`);
+      mock.timers.setTime(start);
+    }
+  });
+
+  // A host whose clock is ahead renews it at once, and what was on its way when somebody signed in still is.
+  it("keeps its place among the copies when it is renewed long before its time", async () => {
+    for (const [size, others, isDown] of [[{ size: 7000 }, 16, false], [{ pad: 600 }, 7, true]] as const) for (const ahead of [HOUR / 1000, 86400]) {
+      const jar = browser([]);
+      for (let i = 0; i < others; i++) await signIn(jar, HOME, await supabase.issue(`s${i}`, "live", { ...size, user: `u${i}`, life: i === others - 1 ? 30 : 3000 }));
+      const late = await visit(jar, HOME)();
+      await signIn(jar, HOME, await supabase.issue("q0", "live", { ...size, user: Q }));
+      await withClock(ahead, async () => (await visit(jar, DASHBOARD)()).receive());
+      late.receive();
+      if (isDown) globalThis.fetch = async (input, init) => (String(input).includes("/token") ? json(500, {}) : supabase.fetch(input, init));
+      assert.equal((await visit(jar, HOME)()).who, Q, `${others} others, ${ahead} s ahead`);
+      globalThis.fetch = supabase.fetch;
+    }
+  });
 
   // A sign-out finds the ones before, or says so: only the new one has nobody to say it.
   it("has the first place among the copies, and one with its access token, however many there are", async () => {
@@ -388,6 +519,13 @@ describe("several things at once in one client", () => {
     globalThis.fetch = supabase.fetch;
     return jar;
   }
+  /** A client of a route, to see what it has. */
+  async function inClient(): Promise<Client> {
+    const request = new NextRequest(`https://${HOME}/route`);
+    let client: Client | undefined;
+    await inRoute(request, async (response) => void (client = createRouteClient(request, response)));
+    return client!;
+  }
   const enter = (client: Client) => client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
   const issue = (ids: string[]) => Promise.all(ids.map((id) => supabase.issue(id, "live", { user: `user-of-${id}` })));
 
@@ -400,6 +538,19 @@ describe("several things at once in one client", () => {
       assert.equal(supabase.valid.size, 4);
       assert.equal(await signOutOfBoth(jar), "");
     }
+  });
+
+  it("a sign-in, a sign-out and another sign-in: nothing stays of the one signed out, and it is asked for once", async () => {
+    const [c, d] = await issue(["c", "d"]);
+    let asked = 0;
+    const jar = await route([c!, d!], async (client) => {
+      await enter(client);
+      assert.equal((await client.auth.signOut({ scope: "local" })).error, null);
+      await enter(client);
+    }, async (url) => void (url.includes("/logout") && asked++));
+    assert.equal(asked, 2, "the one before and the one of the sign-in");
+    assert.ok(!jar.header().includes(bodyOf(c!).refresh_token), jar.header());
+    assert.deepEqual([[...supabase.valid.keys()], await shown(jar)], [["d"], six("user-of-d")]);
   });
 
   it("a sign-in and a sign-out: the session before is over, or the sign-out says so", async () => {
@@ -417,7 +568,7 @@ describe("several things at once in one client", () => {
   });
 
   // supabase-js signs out the session it has by then, which may be the new one.
-  it("a sign-out that has waited as long as it does for a sign-in ends the session read, whenever that one is answered", async (t) => check(t, "states", async (add) => {
+  it("a sign-out that has waited as long as it does for a sign-in ends the session read, and leaves none that no cookie has, whenever that one is answered", async (t) => check(t, "states", async (add) => {
     for (const kind of ["live", "expired"] as const) for (let turns = 0; turns < 40; turns++) {
       const jar = browser([[await supabase.issue("a", kind), DOMAIN]]);
       const [session] = await issue(["c"]);
@@ -431,19 +582,22 @@ describe("several things at once in one client", () => {
       };
       let error: unknown;
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
-      await inRoute(request, async (response) => {
+      const lines = await inRoute(request, async (response) => {
         const client = createRouteClient(request, response);
         const signed = enter(client);
         const out = client.auth.signOut({ scope: "local" });
         for (let i = 0; i < 20; i++) await new Promise(setImmediate);
-        mock.timers.tick(10_000);
+        mock.timers.tick(AUTH_TIMEOUT_MS);
         for (let i = 0; i < turns; i++) await Promise.resolve();
         answer();
         ({ error } = await out);
         await signed;
       });
       globalThis.fetch = supabase.fetch;
-      add(`${kind}, after ${turns}`, { wrong: supabase.valid.has("a") && !error ? "valid, and no error" : "" });
+      jar.receive(lines);
+      const { who } = await visit(jar, HOME)();
+      const isRight = !supabase.valid.has("a") && supabase.valid.has("c") === (who === "user-of-c");
+      add(`${kind}, after ${turns}`, { wrong: error || isRight ? "" : `shows ${who}, ${[...supabase.valid.keys()]} valid, and no error` });
     }
   }));
 
@@ -518,6 +672,71 @@ describe("several things at once in one client", () => {
         add(`${what}, ${kind}, ${isFirst ? "sign-in" : "sign-out"} first, ${scope}, after ${turns}`, { wrong: isRight ? "" : `shows ${who}, valid ${valid}, ${errors}` });
       }
     }
+  }));
+
+  // Which ones are sign-ins is known by their names, as the turn is given before they ask anything. Here by what
+  // they ask: a version of supabase-js with one more fails here, not in a site.
+  it("so do all the calls of supabase-js that give a session, whatever their names", async (t) => check(t, "calls", async (add) => {
+    type Call = (...args: unknown[]) => Promise<{ error?: unknown }>;
+    type Calls = Record<string, Call>;
+    const placesOf = ({ auth }: Client) => ({ auth, mfa: auth.mfa, recoveryCodes: auth.mfa.recoveryCodes, passkey: auth.passkey, webauthn: auth.mfa.webauthn }) as unknown as Record<string, Calls>;
+    const [session] = await issue(["c"]);
+    // All that any of them needs, and the only arguments are these, the tokens apart.
+    const credential = { id: "x", rawId: "x", type: "public-key", response: {}, clientExtensionResults: {}, toJSON: () => ({}) };
+    const all = {
+      ...bodyOf(session!), email: "someone@example.com", password: "x", token: "1", type: "email", provider: "google", chain: "ethereum", message: "x", signature: "0x00",
+      factorId: "f", challengeId: "c", code: "1", credential, credentialResponse: credential, webauthn: { type: "request", credential_response: credential }, options: {},
+    };
+    const argsOf: Record<string, unknown[]> = { exchangeCodeForSession: ["code"] };
+    const isSession = (url: string) => /\/token\?grant_type=(?!refresh)|\/signup$|\/verify$/.test(url.replace(/[?&]redirect_to.*/, ""));
+    const answers = (url: string) => (url.endsWith("/challenge") ? json(200, { id: "c", type: "totp", expires_at: 1 }) : undefined);
+    // Runs one, and says whether it asked for a session.
+    const asking = async (place: string, name: string, before: (client: Client) => Promise<unknown> | undefined, isFirst: boolean) => {
+      const jar = browser([[await supabase.issue("a", "live"), DOMAIN]]);
+      jar.receive([`${COOKIE_NAME}-code-verifier=${JSON.stringify("x".repeat(43))}; Path=/${DOMAIN}`]);
+      let isAsked = false;
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        if (isSession(url)) isAsked = true;
+        for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+        if (isSession(url)) return supabase.add(session!), json(200, bodyOf(session!));
+        return answers(url) ?? supabase.fetch(input, init).catch(() => json(404, { code: "x", message: "x" }));
+      };
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      jar.receive(await inRoute(request, async (response) => {
+        const client = createRouteClient(request, response);
+        // Off by default, and then the call throws.
+        Object.assign((client.auth as unknown as { experimental: object }).experimental, { recoveryCodes: true });
+        const run = async () => void (await placesOf(client)[place]![name]!(...(argsOf[name] ?? [all])));
+        const calls = [() => run().catch(() => undefined), async () => void (await before(client))];
+        await Promise.all((isFirst ? calls : calls.toReversed()).map((one) => one()));
+      }));
+      globalThis.fetch = supabase.fetch;
+      return { isAsked, jar };
+    };
+    const found: string[] = [];
+    const nothing = () => undefined;
+    const names = placesOf(await inClient());
+    for (const [place, on] of Object.entries(names)) {
+      const all = new Set<string>();
+      for (let its: object | null = on; its && its !== Object.prototype; its = Object.getPrototypeOf(its)) for (const name of Object.getOwnPropertyNames(its)) all.add(name);
+      for (const name of all) {
+        // What is private, or no call to Supabase, or waits for a page.
+        if (/^_|^constructor$|^on[A-Z]|AutoRefresh$|^dispose$|^signOut$/.test(name) || typeof on[name] !== "function") continue;
+        if (!(await asking(place, name, nothing, true)).isAsked) continue;
+        found.push(`${place}.${name}`);
+        for (const isFirst of [true, false]) {
+          const { jar, isAsked } = await asking(place, name, (client) => client.auth.signOut({ scope: "local" }), isFirst);
+          const valid = `${[...supabase.valid.keys()]}`;
+          const { who } = await visit(jar, HOME)();
+          // After a sign-out the one that needs a session, or the verifier of a code, asks for nothing.
+          const isRight = isFirst || !isAsked ? !who && valid === "" : who === "user-of-c" && valid === "c";
+          add(`${place}.${name}, ${isFirst ? "it" : "the sign-out"} first`, { wrong: isRight ? "" : `shows ${who}, valid ${valid}` });
+        }
+      }
+    }
+    t.diagnostic(`${found.join(", ")}`);
+    assert.ok(found.length >= 12, `${found}`);
   }));
 
   // supabase-js removes what it cannot read, and the answer of the sign-in may be there before.

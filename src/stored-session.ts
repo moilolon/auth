@@ -311,6 +311,10 @@ function textOf(chunk: string): string {
   }
 }
 
+/** Whether one cookie has the two tokens of a session, so that no other one put its refresh token there. */
+export const isOfOneCookie = ({ accessToken, refreshToken }: StoredSession, cookies: Cookie[]): boolean =>
+  cookies.some(({ value }) => [accessToken, refreshToken].every((token) => textOf(value).includes(token)));
+
 function* pairs<T>(starts: T[], chunks: string[]): Generator<[start: T, chunk: string]> {
   for (const start of starts) for (const chunk of chunks) yield [start, chunk];
 }

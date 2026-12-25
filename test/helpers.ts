@@ -31,10 +31,10 @@ let counter = 0;
  * A fresh ES256 key. Each has its own `kid`, because supabase-js caches the keys it fetches by
  * `kid`.
  */
-export async function makeKey(): Promise<TestKey> {
+export async function makeKey(named?: string): Promise<TestKey> {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   // Always as long: where a session in chunks is cut depends on it.
-  const kid = `test-key-0000000-${++counter}`;
+  const kid = named ?? `test-key-0000000-${++counter}`;
   const jwk = { ...(await crypto.subtle.exportKey("jwk", pair.publicKey)), kid, alg: "ES256", use: "sig" };
   return { kid, privateKey: pair.privateKey, jwk: jwk as TestKey["jwk"] };
 }
@@ -308,6 +308,10 @@ export interface HeldSession {
   cookies: { name: string; value: string }[];
 }
 
+/** The body Supabase gave a session with. */
+export const bodyOf = ({ cookies }: HeldSession) =>
+  JSON.parse(Buffer.from(cookies.map(({ value }) => value).join("").slice("base64-".length), "base64url").toString());
+
 /** How long a session is: `size` more characters after the tokens, `pad` more in the access one. */
 export interface SessionSize {
   size?: number;
@@ -324,6 +328,28 @@ export interface SessionOptions extends SessionSize {
   after?: SessionSize;
   /** The claims in the order a `custom_access_token_hook` leaves them: by name. */
   hook?: boolean;
+  /** As long as the ones of the sites: `ofGitHub`. */
+  gitHub?: boolean;
+}
+
+/**
+ * What Supabase gives after a sign-in with GitHub, for a project that signs with ES256 and has the hook of home,
+ * by its documentation and its source: no real answer was measured. With the names of an ordinary profile its
+ * token has some 1,270 characters and its cookie some 3,940, in two chunks. The others of the tests are
+ * shorter, with no identity: 975 and 1,685.
+ */
+function ofGitHub(user: string, exp: number) {
+  const [email, name, login, at] = ["someuser@example.com", "Nombre Apellido Apellido", "someuser", "2026-09-01T10:00:00.123456Z"];
+  const profile = {
+    avatar_url: "https://avatars.githubusercontent.com/u/12345678?v=4", email, email_verified: true, full_name: name, iss: "https://api.github.com",
+    name, phone_verified: false, preferred_username: login, provider_id: "12345678", sub: "12345678", user_name: login,
+  };
+  const shared = { aud: "authenticated", role: "authenticated", email, phone: "", app_metadata: { provider: "github", providers: ["github"] }, user_metadata: profile, is_anonymous: false };
+  const identity = { identity_id: user, id: "12345678", user_id: user, identity_data: profile, provider: "github", last_sign_in_at: at, created_at: at, updated_at: at, email };
+  return {
+    claims: { ...shared, iss: "https://abcdefghijklmnopqrst.supabase.co/auth/v1", aal: "aal1", amr: [{ method: "oauth", timestamp: exp - 3600 }], user_role: "owner" },
+    held: { id: user, ...shared, email_confirmed_at: at, confirmed_at: at, last_sign_in_at: at, identities: [identity], created_at: at, updated_at: at },
+  };
 }
 
 const CHUNK = 3180; // @supabase/ssr's
@@ -345,6 +371,8 @@ export function cookiesOf(accessToken: string, extra: Record<string, unknown>): 
  */
 export async function sessionsAtSupabase() {
   const key = await makeKey();
+  // Named as Supabase does, which is longer.
+  const gitHubKey = await makeKey(`9b8f1c52-1111-4111-8111-${String(++counter).padStart(12, "0")}`);
   // What it ever issued: whose each access token is, and each refresh token.
   const issued = new Map<string, { id: string; user: string; exp: number; refresh: string }>();
   const refreshes = new Map<string, { id: string; user: string; options: SessionOptions }>();
@@ -358,17 +386,18 @@ export async function sessionsAtSupabase() {
   const now = () => Math.floor(Date.now() / 1000) - secondsAhead;
 
   async function tokens(id: string, exp: number, size: SessionSize, options: SessionOptions) {
-    const { user = SOMEONE, hook } = options;
+    const { user = SOMEONE, hook, gitHub } = options;
     // 12 characters, as a real one.
     const refresh_token = `refresh${String(++count).padStart(5, "0")}`;
     refreshes.set(refresh_token, { id, user, options });
     // What matters of the order is that `session_id` comes after `exp`, and what may make a token
     // long (`user_metadata`), between the two or, with a hook, after them.
     const claims = { sub: user, iat: exp - (options.life ?? 3600), exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
-    const access_token = await signToken(key, claims, key.kid, hook);
+    const long = gitHub ? ofGitHub(user, exp) : undefined;
+    const access_token = await (long ? signToken(gitHubKey, { ...claims, ...long.claims }) : signToken(key, claims, key.kid, hook));
     issued.set(access_token, { id, user, exp, refresh: refresh_token });
     const held = { id: user, user_metadata: { text: id.padEnd(size.size ?? 0, id) } };
-    return { access_token, token_type: "bearer", expires_in: 3600, expires_at: exp, refresh_token, user: held };
+    return { access_token, token_type: "bearer", expires_in: 3600, expires_at: exp, refresh_token, user: long?.held ?? held };
   }
 
   async function issue(id: string, kind: Kind, options: SessionOptions = {}): Promise<HeldSession> {
@@ -379,7 +408,7 @@ export async function sessionsAtSupabase() {
   }
 
   const { fetch, calls } = fakeSupabase({
-    keys: [key],
+    keys: [key, gitHubKey],
     token: async ({ body }) => {
       const { refresh_token } = body as { refresh_token: string };
       const { id = "", options = {} } = refreshes.get(refresh_token) ?? {};

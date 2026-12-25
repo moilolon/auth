@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { DOMAIN, inRoute, linesOf, orders, supabase, type Jar } from "./sign-out-harness.ts"; // Before Next.js: it sets it up.
 import { NextRequest } from "next/server.js";
 import { createRouteClient, getSession, updateSession } from "../src/next.ts";
-import { browserJar, forwarded, json, type HeldSession } from "./helpers.ts";
+import { bodyOf, browserJar, forwarded, json, type HeldSession } from "./helpers.ts";
 
 export const HOME = "moilolon.com";
 export const DASHBOARD = "dashboard.moilolon.com";
@@ -96,10 +96,6 @@ async function route(jar: Pick<Jar, "header" | "receive">, host: string, run: (c
 
 type SigningIn = (client: ReturnType<typeof createRouteClient>, session: HeldSession) => Promise<{ error: unknown }>;
 export const withPassword: SigningIn = (client) => client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
-
-/** The body Supabase gave a session with. */
-export const bodyOf = ({ cookies }: HeldSession) =>
-  JSON.parse(Buffer.from(cookies.map(({ value }) => value).join("").slice("base64-".length), "base64url").toString());
 
 /** Signs in on a host, over whatever the browser has: Supabase gives it `session`, and `after` from the second answer on. */
 export async function signIn(jar: Pick<Jar, "header" | "receive">, host: string, session: HeldSession, signing = withPassword, after = session): Promise<void> {
