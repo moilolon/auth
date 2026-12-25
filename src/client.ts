@@ -136,7 +136,13 @@ export interface RefreshState {
   refreshToken?: string;
   /** The users Supabase has just given with a token, by that token: nobody has to ask about them again. */
   users: Map<string, object>;
-  /** When the time of the renewal runs out: what a visit asks about other sessions has what is left. */
+  /** The tokens Supabase has just said that the session of is over. */
+  endedTokens: Set<string>;
+  /**
+   * When the time runs out of the last renewal, or of the call that said that the session read is over: what a
+   * visit asks about other sessions has what is left. supabase-js calls `getSession` in between, which starts the
+   * one of the client again.
+   */
   until?: number;
   /** The sessions of the browser that are over, that a renewal replaced or that a visit ended. */
   done: StoredSession[];
@@ -154,7 +160,7 @@ export interface RefreshState {
   entered: StoredSession[];
 }
 
-export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), done: [], entered: [] });
+export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), endedTokens: new Set(), done: [], entered: [] });
 
 function enterWith(state: RefreshState, session: { access_token: string; refresh_token: string }): void {
   const entered = { accessToken: session.access_token, refreshToken: session.refresh_token, ...claimsOf(session.access_token) };
@@ -333,7 +339,7 @@ export interface GuardOptions {
    * What to answer to a renewal whose session is over: the tokens of another session
    * the visitor goes on with, or why it could not be asked for. Nothing when there is no other.
    */
-  instead?: (refreshToken: string) => Promise<Response | undefined>;
+  instead?: (refreshToken: string, until: number) => Promise<Response | undefined>;
   /**
    * What to answer to a renewal nobody answered, or that failed for no reason of the session, of a copy of a
    * session when the browser has the newest one with a token that is still good.
@@ -422,7 +428,7 @@ export function guardFetch(
   async function askToRenew(url: string, init: RequestInit | undefined, refreshToken: string): Promise<Response> {
     let response: Response;
     const ms = left();
-    state.until = performance.now() + ms;
+    const until = (state.until = performance.now() + ms);
     try {
       response = await askWithin(base, ms, url, init);
     } catch (error) {
@@ -445,7 +451,7 @@ export function guardFetch(
     if (response.status === 429 || !OVER.includes(code ?? "")) return failing(response);
     if (GONE.includes(code ?? "")) state.over.add(refreshToken);
     else state.spentToken = refreshToken;
-    const other = await instead?.(refreshToken);
+    const other = await instead?.(refreshToken, until);
     return other?.ok ? Response.json(marked(await other.json())) : (other ?? response);
   }
 
@@ -519,10 +525,18 @@ export function guardFetch(
         if (signingIn === done) signingIn = undefined;
       }
     }
-    const user = state.users.get((new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /i, ""));
+    const token = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /i, "");
+    const user = state.users.get(token);
     if (user) return Response.json(user);
     try {
-      return await (url.endsWith("/jwks.json") ? askForKeys(url, init) : askWithin(base, left(), input, init));
+      if (url.endsWith("/jwks.json")) return await askForKeys(url, init);
+      const ms = left();
+      const until = performance.now() + ms;
+      const response = await askWithin(base, ms, input, init);
+      if (response.ok) return response;
+      state.until = until;
+      if (GONE.includes((await errorOf(response.clone())).code ?? "")) state.endedTokens.add(token);
+      return response;
     } catch (error) {
       if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
       throw error;
@@ -764,6 +778,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // Supabase did not say: this request has no session, and nothing is written.
     if (isMarked && isOut === undefined) return without;
     if (isOut) {
+      state.until = end;
       state.done.push(...both.filter(({ id }) => id === read.id));
       const next = await nextOf(read, all, end);
       // `{}` is what supabase-js takes for a session that is broken, and removes.
@@ -920,12 +935,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // The session read is over, but the browser may hold another one of the same person, and nobody
   // asked to sign out: supabase-js gets that one, as if it were what the renewal gave. When Supabase does
   // not say of it, the visitor is unknown, and the cookies stay for the next request.
-  async function goOnWithAnother(refreshToken: string): Promise<Response | undefined> {
+  async function goOnWithAnother(refreshToken: string, until: number): Promise<Response | undefined> {
     const read = readStoredSession(given, url);
     if (onlyItsSession || signingOut || !read) return undefined;
     let renewed: Response | undefined;
     // In what is left of the time of the renewal that said it.
-    const next = await nextOf({ ...read, refreshToken }, await lists(), state.until ?? 0, async (other, ms) => {
+    const next = await nextOf({ ...read, refreshToken }, await lists(), until, async (other, ms) => {
       const its: RefreshState = { ...newRefreshState(), used: state.used, over: state.over, users: state.users };
       renewed = await guardFetch(base, its, ms)(...refreshRequest(`${url}/auth/v1/`, config.publishableKey, other.refreshToken));
       if (its.timedOut) state.timedOut = true;
@@ -1130,18 +1145,19 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
 
   // Ends the sessions the browser has just lost, all at once and in what is left of the time of the
-  // renewal, and returns the ones to keep. Only one of the person who goes on, and with a token that is
-  // still good, as `isOver` says; of the others, it only asks whether they are over, and one whose token
-  // has expired is kept with no call.
+  // renewal, or of the call that said that the one read is over, and returns the ones to keep. Only one of the
+  // person who goes on, and with a token that is still good, as `isOver` says; of the others, it only asks whether
+  // they are over, and one whose token has expired is kept with no call.
   // Another host may go on with one of them from a cookie of its own, which nobody sees here. It then
   // goes on with this one (`goOnWithAnother`), but not if it had ended this one at the same time: so a
   // session never ends one with a greater id, and of any number of them one is always left.
-  async function ending(sessions: StoredSession[], now?: StoredSession): Promise<StoredSession[]> {
-    const left = (state.until ?? performance.now() + timeoutMs / 2) - performance.now();
-    if (left <= 0) return sessions;
+  async function ending(dropped: StoredSession[], now?: StoredSession): Promise<StoredSession[]> {
+    const sessions = dropped.filter(({ accessToken }) => !state.endedTokens.has(accessToken));
+    const ms = msUntil(state.until ?? 0);
+    if (ms <= 0) return sessions;
     const isMine = ({ id, user }: StoredSession) => Boolean(now?.id && now.user && user === now.user && id && id < now.id);
     const asked = sessions.filter(({ accessToken, id, exp = 0 }) => accessToken && id && exp * 1000 > Date.now()).slice(0, MAX_OTHER_SESSIONS);
-    const over = (await Promise.all(asked.map(async (one) => ((await (isMine(one) ? end(one, left) : isOver(one, left))) ? one.id : undefined)))).filter(Boolean);
+    const over = (await Promise.all(asked.map(async (one) => ((await (isMine(one) ? end(one, ms) : isOver(one, ms))) ? one.id : undefined)))).filter(Boolean);
     return sessions.filter(({ id }) => !over.includes(id));
   }
 

@@ -337,6 +337,28 @@ describe("a call of the site while others of the same client are on their way", 
     assert.equal(took, AUTH_TIMEOUT_MS);
   });
 
+  // Supabase says it of the one read when most of the time is gone, and the others are asked about in what is left.
+  // With the id a sign-out left, it is asked about before anything else.
+  for (const [how, wait, sent, left] of [["", 4500, 2, 1], [", which a sign-out said", 2000, 2, 0]] as const) it(`getUser takes a limit at most when the session read is over${how} and there are others to ask about`, async () => {
+    const { value: { took, calls, kept } } = await timed(async () => {
+      const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "live")];
+      supabase.start(how ? [] : [other], "families");
+      const calls: string[] = [];
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        calls.push(String(input).split("/").at(-1)!);
+        if (calls.at(-1) === "user") await waiting(wait);
+        init?.signal?.throwIfAborted();
+        return supabase.fetch(input, init);
+      };
+      const { client, writes } = clientWith([...other.cookies, ...own.cookies, ...(how ? [mark] : [])], { fetch });
+      const start = Date.now();
+      await client.auth.getUser();
+      return { calls, took: Date.now() - start, kept: writes.filter(({ name, value }) => value && name.includes("-kept-")).length };
+    }, (cases += 2) * 11 * 60_000);
+    // The other one is kept when Supabase did not say in time that it is over too.
+    assert.deepEqual([calls.filter((call) => call === "user").length, kept, took], [sent, left, Math.min(2 * wait, AUTH_TIMEOUT_MS)]);
+  });
+
   // The clock the time goes by is behind the timers by less than two milliseconds, as it may be in Node.js.
   it("getClaims asks for the keys once when the timer ends just before its time", async () => {
     const { value: { calls, took } } = await timed(async () => {
