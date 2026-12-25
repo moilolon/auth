@@ -247,6 +247,22 @@ describe("the kept sessions, beside long session cookies", () => {
     assert.deepEqual([await signOutOf(jar, DASHBOARD), [...supabase.valid.keys()]], [null, []]);
   });
 
+  // Seven first chunks and as many last ones, of real sessions cut between the two tokens, are 49 pairs, and all take
+  // more than the browser sent. One is renewed, so the page gets others: it has to know that there were more.
+  it("are not left out without a word when planted chunks leave no room for them behind proxy.ts", async () => {
+    // The one that runs out first is the last to have a place.
+    const kinds = { b: {}, c: {}, d: {}, e: {}, f: {}, g: { life: 600 }, h: { ago: 60 } };
+    const planted = await Promise.all(Object.entries(kinds).map(([id, one]) =>
+      supabase.issue(id, "ago" in one ? "expired" : "live", { user: `user-${id}`, pad: 1388, ...one })));
+    assert.ok(planted.every(({ cookies }) => cookies.length === 2));
+    const jar = browser([]);
+    for (const one of planted) supabase.add(one);
+    const header = planted.flatMap(({ cookies }) => cookies).map(({ name, value }) => `${name}=${value}`).join("; ");
+    const error = await signOutOf({ ...jar, header: () => header }, DASHBOARD);
+    assert.deepEqual([...supabase.valid.keys()], ["g"], "the one that is left out is another: the test needs other chunks");
+    assert.match(String(error), /more sessions/);
+  });
+
   // They take part in what a host with two long ones is sent, which it cannot shorten. One alone would stay there
   // beside what its renewal writes.
   it("and the other cookies of the site count too: a host with one of its own, alone or beside one of the domain as long, is never refused for good", async (t) => check(t, "sizes", async (add) => {

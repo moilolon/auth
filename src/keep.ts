@@ -10,9 +10,9 @@ import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession 
 /** What all the kept cookies take at most, whatever the visits: some twenty-five sessions, the first ones whole. */
 export const MAX_KEPT_LENGTH = 4_000;
 /** What they have in any case, for short ones, up to `MAX_LENGTH`. */
-export const MIN_KEPT_LENGTH = 1_000;
+const MIN_KEPT_LENGTH = 1_000;
 /** How long all the cookies may be together with whole kept sessions, */
-export const MAX_WITH_WHOLE = 12_000;
+const MAX_WITH_WHOLE = 12_000;
 /** with short ones, */
 export const MAX_WITH_SHORT = 14_000;
 /** and with the ones there are in any case. */

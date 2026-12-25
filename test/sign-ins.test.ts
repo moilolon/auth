@@ -301,16 +301,17 @@ describe("the session of a sign-in, whatever ends after it", () => {
 
   // What is over is then of another session, or nobody knows of which.
   it("keeps its copy when the one that is over only says to be it", async () => {
-    const q = async () => supabase.issue("q", "live", { user: Q, size: 6000, pad: 1388 });
-    const over = await supabase.issue("x", "expired", { user: Q, size: 6000, pad: 1388 });
-    const says: Record<string, (own: HeldSession) => HeldSession["cookies"]> = {
-      "a forged one": (own) => forge(own, -60),
-      // With tokens this long the first chunk ends between the expiry of one and the refresh token of the other.
-      "a mix of chunks": (own) => [own.cookies[0]!, ...over.cookies.slice(1)],
+    // With tokens this long the first chunk ends between the expiry of one and the refresh token of the other.
+    const long = { size: 6000, pad: 1388 };
+    const over = await supabase.issue("x", "expired", { user: Q, ...long });
+    const says: Record<string, [size: SessionOptions, cookiesOf: (own: HeldSession) => HeldSession["cookies"]]> = {
+      // In one cookie: only its signature says that it is not that session.
+      "a forged one": [{}, (own) => forge(own, -60)],
+      "a mix of chunks": [long, (own) => [own.cookies[0]!, ...over.cookies.slice(1)]],
     };
-    for (const [what, cookiesOf] of Object.entries(says)) {
+    for (const [what, [size, cookiesOf]] of Object.entries(says)) {
       const jar = browser([]);
-      const own = await q();
+      const own = await supabase.issue("q", "live", { user: Q, ...size });
       await signIn(jar, HOME, own);
       const start = Date.now();
       mock.timers.tick(HOUR);
@@ -325,6 +326,51 @@ describe("the session of a sign-in, whatever ends after it", () => {
       mock.timers.setTime(start);
     }
   });
+
+  // Supabase deletes a refresh token a day after it was used: the session goes on, and the copy that is kept is the one
+  // to go on with. A cookie of one host alone gets that old when nobody visits that host.
+  it("keeps its copy when the one that is over is an older one, of a host nobody visited for a day", async (t) => check(t, "states", async (add) => {
+    // With long tokens the copy has no room for its access token, and the older one is read.
+    for (const signIns of [1, 2, 3, 4]) for (const gitHub of [false, true]) for (const pad of [0, 1500]) {
+      const start = Date.now();
+      const days = signIns % 2 ? 1.1 : 3;
+      const [old, newest] = [await supabase.issue("a", "expired", { ago: days * 86_400, gitHub }), await supabase.issue("a", "live", { gitHub })];
+      const jar = browser([[old, "", DASHBOARD], [newest, DOMAIN]]);
+      const others = await Promise.all(Array.from({ length: signIns }, (_, i) => supabase.issue(`u${i}`, "live", { user: `user-${i}`, gitHub, pad })));
+      for (const one of others) await signIn(jar, HOME, one);
+      // The ones who signed in are over: the dashboard goes on with its own.
+      for (const { id } of others) supabase.valid.delete(id);
+      mock.timers.tick(HOUR);
+      for (const host of [HOME, DASHBOARD]) (await visit(jar, host)()).receive();
+      const left = await signOutOfBoth(jar) || (supabase.valid.has("a") ? "still valid, with an error" : "");
+      add(`${signIns} sign-ins${gitHub ? ", of GitHub" : ""}, ${pad} more, ${days} days`, { wrong: left });
+      mock.timers.setTime(start);
+    }
+  }));
+
+  // Two visits renew it at once and get the same. The answer of one arrives after the site has renewed it again, so
+  // the cookie of the domain is the older one, and the copy the newest.
+  it("keeps its copy when the one that is over is an older one, in the cookie of the domain", async (t) => check(t, "states", async (add) => {
+    for (const before of [0, 1, 3]) for (const gitHub of [false, true]) for (const hours of [1.1, 24.5, 72]) for (const next of [HOME, DASHBOARD]) {
+      const start = Date.now();
+      const jar = browser([]);
+      for (let i = 0; i < before; i++) await signIn(jar, HOME, await supabase.issue(`s${i}`, "live", { user: `u${i}`, gitHub }));
+      await signIn(jar, HOME, await supabase.issue("q", "live", { user: Q, gitHub }));
+      mock.timers.tick(HOUR);
+      const [first, late] = [await visit(jar, HOME)(), await visit(jar, DASHBOARD)()];
+      first.receive();
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      jar.receive(await inRoute(request, async (response) => assert.equal((await createRouteClient(request, response).auth.refreshSession()).error, null)));
+      late.receive();
+      mock.timers.tick(hours * 3600_000);
+      // The first one finds that the token is not there, and the next one reads the copy.
+      (await visit(jar, next)()).receive();
+      const answer = await visit(jar, HOME)();
+      answer.receive();
+      add(`${before} before${gitHub ? ", of GitHub" : ""}, ${hours} hours, ${next}`, { wrong: answer.who === Q ? await signOutOfBoth(jar) || [...supabase.valid.keys()].join() : `shows ${answer.who}` });
+      mock.timers.setTime(start);
+    }
+  }));
 
   // The visit renews it, and removed the copy the first of the two had just kept, with the same name.
   it("is found by a sign-out when two others sign in while a visit renews it", async (t) => check(t, "states", async (add) => {

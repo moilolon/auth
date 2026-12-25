@@ -380,6 +380,7 @@ export async function sessionsAtSupabase() {
   const valid = new Map<string, string>(); // The user of each session.
   const revoked: string[] = [];
   const active = new Map<string, { refresh: string; parent?: string }>(); // Of each session, with `families`.
+  const usedAt = new Map<string, number>(); // Of each refresh token given again, with `families`.
   let reuse = false;
   let families = false;
   let count = 0;
@@ -415,6 +416,7 @@ export async function sessionsAtSupabase() {
       if (!valid.has(id)) return json(400, { code: "refresh_token_not_found", message: "Not found" });
       if (families) {
         const { refresh, parent } = active.get(id) ?? {};
+        if (refresh_token !== refresh && now() - (usedAt.get(refresh_token) ?? Infinity) > 24 * 3600) return json(400, { code: "refresh_token_not_found", message: "Not found" });
         if (refresh && refresh_token === parent) {
           return json(200, { ...(await tokens(id, now() + 3600, options.after ?? options, options)), refresh_token: refresh });
         }
@@ -424,6 +426,7 @@ export async function sessionsAtSupabase() {
         }
         const renewed = await tokens(id, now() + 3600, options.after ?? options, options);
         active.set(id, { refresh: renewed.refresh_token, parent: refresh_token });
+        usedAt.set(refresh_token, now());
         return json(200, renewed);
       }
       if (spent.has(refresh_token) && !reuse) return json(400, { code: "refresh_token_already_used", message: "Used" });
@@ -453,7 +456,8 @@ export async function sessionsAtSupabase() {
     /**
      * With `again`, a refresh token already used is good again, as in the interval Supabase allows
      * for it; without it, good once. With `families`, as Supabase does after that interval: the one
-     * used last gives the one it gave, and an older one ends the session.
+     * used last gives the one it gave, and an older one ends the session. A day after it was used it is
+     * deleted, and then Supabase only says that there is none. An older version was used when it ran out.
      */
     start(sessions: HeldSession[], again: boolean | "families" = false) {
       valid.clear();
@@ -463,6 +467,11 @@ export async function sessionsAtSupabase() {
       reuse = again === true;
       families = again === "families";
       active.clear();
+      usedAt.clear();
+      for (const { token } of sessions) {
+        const { refresh, exp } = issued.get(token)!;
+        usedAt.set(refresh, exp);
+      }
       // Of two versions of one, the last is the one in use and the other the one it came from.
       for (const { id, token } of sessions) active.set(id, { refresh: issued.get(token)?.refresh ?? "", parent: active.get(id)?.refresh });
       for (const { id, kind, user } of sessions) if (kind === "live" || kind === "expired") valid.set(id, user);
