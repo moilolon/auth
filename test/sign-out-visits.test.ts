@@ -50,7 +50,9 @@ it("a visit with one session makes the calls and writes the cookies of its renew
               if (what === live ? renewals > 0 || jar.entries().length !== had : renewals === 0) wrong.push(`${renewals} renewals`);
               const names = jar.names().filter((name) => !/-auth-token(\.\d)? /.test(name));
               const copy = names.filter((name) => /-kept-\w+(\.\d)? \.moilolon\.com$/.test(name));
-              if (names.length > copy.length || new Set(copy.map((name) => name.split(".")[0])).size !== (what === renewed ? 1 : 0)) wrong.push(`wrote ${names}`);
+              // Two as long would not fit in the header: only one is left, and the id, as it may have been of this host alone.
+              const person = names.filter((name) => name.endsWith("-person moilolon.com"));
+              if (person.length !== (what === renewed && shape === "long token" ? 1 : 0) || names.length > copy.length + person.length || new Set(copy.map((name) => name.split(".")[0])).size !== (what === renewed ? 1 : 0)) wrong.push(`wrote ${names}`);
             };
             const result = await signOut([one], places.flatMap((place) => linesOf(one.cookies, place)), signOuts[0]!, { before });
             add(`${kind} ${shape}, ${places.join(" and ") || "host"}, ${how}`, { wrong: [...wrong, result.wrong].filter(Boolean).join("; ") });
