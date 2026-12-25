@@ -178,6 +178,13 @@ function hasTimeLimit(url: string, method: string): boolean {
   return isRefreshUrl(url);
 }
 
+// What is left until a time. A timer of Node.js leaves out the fraction and may end up to a millisecond before, by this
+// clock: less than two is nothing, or one more call would be sent with no time for its answer.
+function msUntil(end: number): number {
+  const ms = end - performance.now();
+  return ms < 2 ? 0 : ms;
+}
+
 // `fetch` that gives up after `ms`, on the headers or on the body: the body is read here, inside
 // the limit. The race is what ends the wait even with a `fetch` that ignores the signal.
 async function fetchWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> {
@@ -648,7 +655,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   let doing = 0;
   let deadline = 0;
   const restart = () => void (deadline = performance.now() + timeoutMs);
-  const left = () => (doing > 0 ? Math.max(deadline - performance.now(), 0) : timeoutMs);
+  const left = () => (doing > 0 ? msUntil(deadline) : timeoutMs);
   async function sharing<T>(work: () => Promise<T>, isNew = false): Promise<T> {
     if (doing++ === 0 || isNew) restart();
     try {
@@ -858,7 +865,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // that has run out, `renew` asks it. "unknown" when there is one and Supabase did not say by `until`: one time for
   // them all, whatever other call starts its own meanwhile.
   async function nextOf(read: StoredSession, all: Cookie[][], until: number, renew?: (session: StoredSession, ms: number) => Promise<"over" | "unknown" | "good">): Promise<StoredSession | "unknown" | undefined> {
-    const rest = () => Math.max(until - performance.now(), 0);
+    const rest = () => msUntil(until);
     const signedOut = signedOutIn(all);
     const others = [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
       .filter(({ id, user, accessToken, refreshToken }) =>

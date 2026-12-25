@@ -337,6 +337,28 @@ describe("a call of the site while others of the same client are on their way", 
     assert.equal(took, AUTH_TIMEOUT_MS);
   });
 
+  // The clock the time goes by is behind the timers by less than two milliseconds, as it may be in Node.js.
+  it("getClaims asks for the keys once when the timer ends just before its time", async () => {
+    const { value: { calls, took } } = await timed(async () => {
+      const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "live")];
+      supabase.start([other, own], "families");
+      const calls: string[] = [];
+      const fetch: typeof globalThis.fetch = (input) => {
+        calls.push(String(input).split("/").at(-1)!);
+        return hang();
+      };
+      const start = Date.now();
+      const clock = mock.method(performance, "now", () => (Date.now() > start ? Date.now() - 1.6 : start));
+      try {
+        await clientWith([...other.cookies, ...own.cookies], { fetch }).client.auth.getClaims();
+      } finally {
+        clock.mock.restore();
+      }
+      return { calls, took: Date.now() - start };
+    }, (cases += 2) * 11 * 60_000);
+    assert.deepEqual([calls, took], [["jwks.json"], AUTH_TIMEOUT_MS]);
+  });
+
   // Of two called at once, each waits for the first for all that it may take, or the second would not know of it.
   it("a sign-in and a sign-out that take almost all their time still go one after the other", async () => {
     for (const isFirst of [true, false]) for (const kind of ["live", "expired"] as const) {
