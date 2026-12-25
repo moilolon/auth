@@ -4,11 +4,11 @@
 import assert from "node:assert/strict";
 import { describe, it, mock, type TestContext } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
-import { bodyOf, browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost, withPassword } from "./sign-out-hosts-harness.ts";
+import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost, withPassword } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createRouteClient } from "../src/next.ts";
 import { readStoredSession } from "../src/stored-session.ts";
-import { browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, timed, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { bodyOf, browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, timed, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;

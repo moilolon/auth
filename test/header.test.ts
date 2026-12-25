@@ -4,13 +4,16 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { check, DOMAIN, linesOf, supabase, type Jar } from "./sign-out-harness.ts"; // First: it sets Next.js up.
 import { DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit } from "./sign-out-hosts-harness.ts";
+import { keeping, lengthOf } from "../src/keep.ts";
 import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
-import { browserJar, SOMEONE, SUPABASE_URL, type HeldSession } from "./helpers.ts";
+import { browserJar, COOKIE_NAME, SOMEONE, SUPABASE_URL, testConfig, type HeldSession } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
 // What is left for the cookies when the other headers take some 800.
 const ROOM = 16_384 - 800;
+/** The id of a session or of a user, as long as the ones of Supabase. */
+const idOf = (i: number) => `${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`;
 
 function browser(held: [session: HeldSession, domain: string, host?: string][]): Jar {
   supabase.start(held.map(([session]) => session), "families");
@@ -67,6 +70,28 @@ describe("a host with a long session cookie from before the domain was set", () 
       }
     }
   }));
+
+  // The id of its session is what a host leaves in place of its own cookie. One that reads the cookie of the domain goes
+  // on reading it, whoever writes it, as with 0.1.7.
+  it("beside one of the domain as long: it leaves its id only when it was reading its own", async () => {
+    for (const isOwnLast of [true, false]) {
+      const [own, other] = [await supabase.issue("a", "expired", { size: 4800 }), await supabase.issue("b", "expired", { size: 4800, user: Q })];
+      const jar = browser([[other, DOMAIN]]);
+      const start = Date.now();
+      // With the mark, as after a renewal.
+      (await visit(jar, HOME)()).receive();
+      const lines = jar.entries().filter(([key]) => /-auth-token\.\d /.test(key)).map(([key, value]) => `${key.split(" ")[0]}=${value}; Path=/${DOMAIN}`);
+      jar.receive(linesOf(own.cookies, ""), DASHBOARD);
+      supabase.add(own);
+      // Written again, a cookie keeps its place: it is removed first, for the other order.
+      if (!isOwnLast) for (const line of lines) jar.receive([line.replace(/=.*?;/, "=; Max-Age=0;"), line]);
+      mock.timers.tick(HOUR);
+      const answer = await visit(jar, DASHBOARD)();
+      answer.receive();
+      assert.deepEqual([answer.who, jar.header(DASHBOARD).includes("-person=")], [isOwnLast ? SOMEONE : Q, isOwnLast]);
+      mock.timers.setTime(start);
+    }
+  });
 
   // Home has the session of the domain in a cookie of its own too, and nothing says that it is one.
   it("beside the same one of the domain: that host does not change person when another writes its own", async () => {
@@ -135,7 +160,107 @@ describe("a host whose own cookie is longer than the one of the domain, which no
   });
 });
 
+describe("sessions as long as the ones of a sign-in with GitHub", () => {
+  const issue = (i: number, user: string = SOMEONE) => supabase.issue(idOf(i), "live", { gitHub: true, user });
+
+  it("take the characters `CLAUDE.md` says: alone, after a sign-in and after each renewal", async () => {
+    const jar = browser([]);
+    const session = await issue(1);
+    const lengths = [session.token.length, linesOf(session.cookies, "").join("").length - "; Path=/".length * 2];
+    await signIn(jar, HOME, session);
+    lengths.push(jar.header().length);
+    const start = Date.now();
+    for (let i = 0; i < 2; i++) {
+      mock.timers.tick(HOUR);
+      (await visit(jar, HOME)()).receive();
+      lengths.push(jar.header().length);
+    }
+    mock.timers.setTime(start);
+    assert.deepEqual(lengths, [1272, 3901, 5329, 4132, 3997]);
+  });
+
+  // The ones kept short are eight at most without looking whose they are.
+  it("are all ended by a sign-out up to ten, and from eleven on it says that some may stay", async () => {
+    for (const isOne of [true, false]) for (const hours of [0, 1]) {
+      const jar = browser([]);
+      const start = Date.now();
+      const seen: string[] = [];
+      for (const n of [1, 9, 10, 11, 12, 13]) {
+        for (let i = 0; i < n; i++) await signIn(jar, HOME, await issue(i, isOne ? SOMEONE : idOf(50 + i)));
+        if (hours > 0) mock.timers.tick(HOUR);
+        const error = await signOutOf(jar, HOME);
+        seen.push(`${n}: ${supabase.valid.size}${error ? ", told" : ""}`);
+        supabase.valid.clear();
+        mock.timers.setTime(start);
+      }
+      assert.deepEqual(seen, ["1: 0", "9: 0", "10: 0", "11: 1, told", "12: 2, told", "13: 3, told"], `${isOne ? "one person" : "each of one"}, ${hours} hours later`);
+    }
+  });
+});
+
+// `CLAUDE.md` has the numbers, and each host its own arithmetic of them.
+it("the kept sessions have 4,000 characters, 12,000 with the rest when they are whole, 14,000 when short, and 1,000 up to 15,000", async () => {
+  const sessions = await Promise.all(Array.from({ length: 40 }, async (_, i) => storedSessions([(await supabase.issue(idOf(i), "live", { user: idOf(50 + i) })).cookies], SUPABASE_URL)[0]!));
+  const lengthWith = async (beside: number, elsewhere: number, some = sessions) => {
+    const { cookies } = await keeping(testConfig(), some.map((session) => ({ session })), undefined, [], { beside, elsewhere });
+    return { all: lengthOf(cookies), whole: cookies.some(({ value }) => value.includes(".") && !value.startsWith("..")) };
+  };
+  const short = lengthOf(await keptCookiesOf(sessions[0]!, SUPABASE_URL, true));
+  const whole = lengthOf(await keptCookiesOf(sessions[0]!, SUPABASE_URL, false));
+  const mark = (await lengthWith(16_000, 16_000)).all;
+  const isFull = (length: number, room: number) => assert.ok(length <= room && length > room - short - mark, `${length} of ${room}`);
+  isFull((await lengthWith(0, 0)).all, 4_000);
+  isFull((await lengthWith(11_000, 11_000)).all, 3_000);
+  isFull((await lengthWith(12_000, 13_500)).all, 1_000);
+  isFull((await lengthWith(14_500, 14_500)).all, 500);
+  assert.equal(mark, lengthOf([{ name: `${COOKIE_NAME}-kept-more`, value: "1" }]));
+  for (const [beside, isWhole] of [[12_000 - whole - mark, true], [12_000 - whole + 1, false]] as const) {
+    assert.equal((await lengthWith(beside, beside, sessions.slice(0, 1))).whole, isWhole, `${beside}`);
+  }
+});
+
 describe("the kept sessions, beside long session cookies", () => {
+  // The visit of `proxy.ts` has room for six, and the browser loses the rest before the route signs out.
+  it("are all ended by a sign-out behind proxy.ts whose visit leaves some out, and none is lost without a word", async (t) => check(t, "sizes", async (add) => {
+    for (const kept of [6, 7, 8, 12]) for (const size of [2500, 4800, 6500]) for (const kind of ["expired", "live"] as const) for (const place of [DOMAIN, ""]) for (const scope of ["local", "global"] as const) {
+      const jar = browser([[await supabase.issue("a", kind, { size }), place, DASHBOARD]]);
+      for (let i = 0; i < kept; i++) {
+        const one = await supabase.issue(idOf(i), "live", { user: idOf(50 + i) });
+        supabase.add(one);
+        jar.receive(linesOf(await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL, true), DOMAIN));
+      }
+      const error = await signOutOf(jar, DASHBOARD, scope);
+      // More than eight that nobody can tell are not all asked for, which it says.
+      const isRight = kept <= 8 ? !error && supabase.valid.size === 0 : Boolean(error) || supabase.valid.size === 0;
+      add(`${kept} kept, ${size}, ${kind}, ${place ? "of the domain" : "of the host alone"}, ${scope}`, { wrong: isRight ? "" : `${[...supabase.valid.keys()]} valid, ${error}` });
+    }
+  }));
+
+  // Vercel takes 32 KB. The page is given as much as the browser sent, however many they are.
+  it("are all ended by a sign-out behind proxy.ts also when they are forty", async () => {
+    const jar = browser([[await supabase.issue("a", "expired"), DOMAIN]]);
+    for (let i = 0; i < 40; i++) {
+      const one = await supabase.issue(idOf(i), "live", { user: Q });
+      supabase.add(one);
+      jar.receive(linesOf(await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL), DOMAIN));
+    }
+    assert.deepEqual([await signOutOf(jar, DASHBOARD), [...supabase.valid.keys()]], [null, []]);
+  });
+
+  // They take part in what a host with two long ones is sent, which it cannot shorten. One alone would stay there
+  // beside what its renewal writes.
+  it("and the other cookies of the site count too: a host with one of its own, alone or beside one of the domain as long, is never refused for good", async (t) => check(t, "sizes", async (add) => {
+    for (const isAlone of [true, false]) for (const other of [1500, 3000, 5000]) for (const kind of ["expired", "live"] as const) for (let size = 1200; size <= 7800; size += 300) {
+      const places: [HeldSession, string, string?][] = [[await supabase.issue("a", kind, { size }), "", DASHBOARD]];
+      if (!isAlone) places.unshift([await supabase.issue("b", kind, { size, user: Q }), DOMAIN]);
+      const jar = browser(places);
+      jar.receive([`other=${"x".repeat(other)}; Path=/`], DASHBOARD);
+      if (jar.header(DASHBOARD).length > ROOM - 200) continue;
+      const { who, lengths } = await visits(jar, [DASHBOARD, HOME], 8);
+      add(`${isAlone ? "alone" : "two"}, ${other} of others, ${kind}, ${size}`, { wrong: who.includes("refused") || new Set(who.filter((_, i) => i % 2 === 0)).size > 1 ? `shows ${who}, ${lengths}` : "" });
+    }
+  }));
+
   it("do not make the one of the host alone stay with one of the domain as long, also when they do not fit", async () => {
     for (const user of [SOMEONE, Q]) {
       const [own, other] = [await supabase.issue("a", "expired", { size: 4600 }), await supabase.issue("b", "expired", { size: 4600, user })];

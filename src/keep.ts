@@ -4,20 +4,18 @@ import type { AuthConfig } from "./config.ts";
 import { cookieOptions, cookieRemoval, isKeptCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
 import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";
 
-/**
- * What all the kept cookies of a browser may take of its `Cookie` header, names included and
- * whatever the visits: some twenty-five sessions, of which the newest have their access token too.
- * Node.js takes 16 KB of headers, and the session itself may need most of them.
- */
-export const MAX_KEPT_LENGTH = 4_000;
+// The limits of the `Cookie` header, names included. Node.js takes 16 KB of headers in all, and a server that
+// refuses it runs nothing that could shorten it.
 
-/**
- * How long all the cookies may be together, so that the rest of the headers fits in the 16 KB: with whole
- * kept sessions, and with short ones. Of these, `MIN_KEPT_LENGTH` also beyond that, up to `MAX_LENGTH`: a
- * server that refuses the header runs nothing that could shorten it.
- */
-const [MAX_WITH_WHOLE, MIN_KEPT_LENGTH] = [12_000, 1_000];
+/** What all the kept cookies take at most, whatever the visits: some twenty-five sessions, the first ones whole. */
+export const MAX_KEPT_LENGTH = 4_000;
+/** What they have in any case, for short ones, up to `MAX_LENGTH`. */
+export const MIN_KEPT_LENGTH = 1_000;
+/** How long all the cookies may be together with whole kept sessions, */
+export const MAX_WITH_WHOLE = 12_000;
+/** with short ones, */
 export const MAX_WITH_SHORT = 14_000;
+/** and with the ones there are in any case. */
 export const MAX_LENGTH = 15_000;
 
 /** What some cookies take of the `Cookie` header. */

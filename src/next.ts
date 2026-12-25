@@ -11,11 +11,11 @@ import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, MAX_SESSIONS, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
-import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, signedInCookieName } from "./cookies.ts";
+import { cookieRemoval, hostOnlyRemovals, isKeptCookie, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, signedInCookieName } from "./cookies.ts";
 import { lengthOf } from "./keep.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
-import { distinct, keptCookiesOf, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
+import { distinct, keptCookiesOf, keptSessions, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
 
 /**
  * The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as
@@ -174,19 +174,21 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // reads also removes the cookies of another one stored in another way (one whole, one in chunks).
   // A sign-out in the page has to know of every session the browser sent, so the ones that are not the
   // one left go on as a visit keeps them, each in a cookie of its own: the chunks as they came would be
-  // put together with the ones of the renewed session. Not the ones Supabase said are over, or gave
+  // put together with the ones of the renewed session. So do the ones a visit before had kept: this one may have
+  // no room for all of them, and the page is the last to know. Not the ones Supabase said are over, or gave
   // another one for. All that take no more than what the browser sent, as each one is shorter kept than in
   // its own cookie: only planted chunks, of which a few make thousands, may leave some out, and then a mark
   // makes the sign-out say so. The names that are no longer there go on empty, for the sign-out to remove them all: Next.js
   // drops the ones it cannot decode.
   const all = parseCookieHeader(request.headers.get("cookie"));
   const sent = all.filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
+  const sentKept = all.filter(({ name }) => isKeptCookie(name, config.supabaseUrl));
   const forwardedCookies = async () => {
     const now = readStoredSession(request.cookies.getAll(), config.supabaseUrl);
     const known = [...state.done, ...(now ? [now] : [])];
-    const toKeep = distinct(storedSessions([sent], config.supabaseUrl), known);
+    const toKeep = distinct([...storedSessions([sent], config.supabaseUrl), ...keptSessions([sentKept], config.supabaseUrl)], known);
     const kept: Cookie[] = [];
-    let room = lengthOf(sent);
+    let room = lengthOf([...sent, ...sentKept]);
     for (const [i, session] of toKeep.entries()) {
       const cookies = await keptCookiesOf(session, config.supabaseUrl);
       room -= lengthOf(cookies);
