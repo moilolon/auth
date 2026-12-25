@@ -315,7 +315,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   for each server process every ten minutes, and one for each other session with a good token, `MAX_OTHER_SESSIONS`
   (eight) at most. When the one read is over, one call for each other one of the same person until one is good,
   eight at most. When a sign-out left the id of the one read, or its token names no key that is published, one more for
-  each client. No token is asked about twice (`askAbout`, `RefreshState.users`), and all of it shares the
+  each client. No token is asked about twice (`askAbout`, `RefreshState.users`, `endedTokens`), and all of it shares the
   deadline of the client: what has no answer by then, fails or throws about a session the visit drops is
   kept, and the visitor is the same. Without `proxy.ts` each client that writes may do it again. Where
   nothing can be written (a server component: `setAll` returns `false`) the others are neither ended nor
