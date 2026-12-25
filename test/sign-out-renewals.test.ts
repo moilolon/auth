@@ -29,7 +29,7 @@ for (const [w, how] of Object.keys(visits).entries()) {
       t.diagnostic(`the header grows ${most} characters at most`);
     });
 
-    it("of one session, in one place or, in two versions, in both: nothing is kept but a copy, from the first renewal to the next", (t) =>
+    it("of one session, in one place or, in two versions, in both: nothing is kept but a copy, from the first renewal to the third", (t) =>
       check(t, "states", async (add) => {
         for (const [shape, size] of Object.entries(shapes)) {
           const [older, one] = [await supabase.issue("a", "expired", { ago: 4000, ...size }), await supabase.issue("a", "expired", size)];
@@ -38,7 +38,7 @@ for (const [w, how] of Object.keys(visits).entries()) {
             const again = lines.length === one.cookies.length && !lines[0]!.includes("Domain") ? lines.join().length : 0;
             const copy = await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
             const result = await renewals({ sessions: [one], lines }, how, 0, again + OF_DOMAIN + linesOf(copy, "").join("; ").length);
-            const [sent, most] = [linesOf(one.cookies, "").join("; ").length, Math.max(...result.sizes.slice(2))];
+            const [sent, most] = [linesOf(one.cookies, "").join("; ").length, Math.max(...result.sizes.slice(3))];
             const isOne = most <= sent + OF_DOMAIN;
             add(`${shape}, ${lines.length} cookies`, isOne ? result : { wrong: `left with ${most} characters: ${result.sizes}` });
           }

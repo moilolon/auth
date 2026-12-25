@@ -242,7 +242,8 @@ describe("the id a host leaves of its own session, once somebody signs out and o
     const lines: [string[], string | undefined][] = [];
     await withClock(-600, async () => signIn({ header: jar.header, receive: (...some) => void lines.push([some[0], some[1]]) }, DASHBOARD, await supabase.issue("c", "live", { user: Q })));
     (await renewal()).receive();
-    assert.equal(jar.names().filter((name) => kept.includes(name)).length, 1);
+    // The copy of the one it renewed stays for one renewal more.
+    assert.equal(jar.names().filter((name) => kept.includes(name)).length, 2);
     for (const [some, host] of lines) jar.receive(some, host);
     assert.deepEqual([await who(jar, HOME), await who(jar, DASHBOARD)], [Q, Q]);
     assert.equal(await signOutOfBoth(jar), "");

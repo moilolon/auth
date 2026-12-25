@@ -12,10 +12,13 @@ import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession 
 export const MAX_KEPT_LENGTH = 4_000;
 
 /**
- * How long the session cookies and the kept ones may be together, so that the rest of the headers fits in
- * the 16 KB: with whole kept sessions, and with short ones. Of these, `MIN_KEPT_LENGTH` in any case.
+ * How long all the cookies may be together, so that the rest of the headers fits in the 16 KB: with whole
+ * kept sessions, and with short ones. Of these, `MIN_KEPT_LENGTH` also beyond that, up to `MAX_LENGTH`: a
+ * server that refuses the header runs nothing that could shorten it.
  */
-const [MAX_WITH_WHOLE, MAX_WITH_SHORT, MIN_KEPT_LENGTH] = [12_000, 14_000, 1_000];
+const [MAX_WITH_WHOLE, MIN_KEPT_LENGTH] = [12_000, 1_000];
+export const MAX_WITH_SHORT = 14_000;
+export const MAX_LENGTH = 15_000;
 
 /** What some cookies take of the `Cookie` header. */
 export const lengthOf = (cookies: Cookie[]) =>
@@ -44,15 +47,15 @@ export interface ToKeep {
  * not even that fits, `areAll` is false and a mark makes the next sign-out say so. `copy` is the
  * session the browser goes on with: it is the last one to get a place, and no mark says it has none. With
  * `copyBefore`, for a sign-in, it is the first one, and its access token too while the others are no more than
- * that: a sign-out asks for as many also when they are short. `beside` is what the session cookies take of the
- * header.
+ * that: a sign-out asks for as many also when they are short. `beside` is what the other cookies take of the
+ * header here, and `elsewhere` what they may take in another host.
  */
 export async function keeping(
   config: AuthConfig,
   sessions: ToKeep[],
   copy: StoredSession | undefined,
   lists: Cookie[][],
-  beside = 0,
+  { beside, elsewhere }: { beside: number; elsewhere: number } = { beside: 0, elsewhere: 0 },
   copyBefore = 0,
 ): Promise<{ cookies: (Cookie & { options: object })[]; areAll: boolean }> {
   const url = config.supabaseUrl;
@@ -69,14 +72,14 @@ export async function keeping(
   const byCopy = (isFirst: boolean) => (a: { session: StoredSession }, b: { session: StoredSession }) =>
     (Number(a.session === copy) - Number(b.session === copy)) * (isFirst ? -1 : 1);
   const inOrder = all.toSorted((a, b) => byCopy(copyBefore > 0)(a, b) || lengthOf(a.short) - lengthOf(b.short));
-  let room = Math.min(MAX_KEPT_LENGTH, Math.max(MIN_KEPT_LENGTH, MAX_WITH_SHORT - beside)) - lengthOf([mark]);
+  let room = Math.min(MAX_KEPT_LENGTH, Math.max(MAX_WITH_SHORT - elsewhere, Math.min(MIN_KEPT_LENGTH, MAX_LENGTH - beside))) - lengthOf([mark]);
   // The shortest first: a planted one may have a refresh token of any length, and takes nobody's place.
   for (const one of inOrder) {
     if (lengthOf(one.short) > room) continue;
     one.cookies = one.short;
     room -= lengthOf(one.short);
   }
-  room = Math.min(room, MAX_WITH_WHOLE - beside - lengthOf(all.flatMap(({ cookies = [] }) => cookies)));
+  room = Math.min(room, MAX_WITH_WHOLE - elsewhere - lengthOf(all.flatMap(({ cookies = [] }) => cookies)));
   for (const one of all.toSorted(byCopy(wanted.length <= copyBefore))) {
     const more = lengthOf(one.whole) - lengthOf(one.short);
     if (!one.cookies || more > room) continue;
