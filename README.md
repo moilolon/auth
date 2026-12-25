@@ -97,7 +97,7 @@ Supabase says that session is over, it goes on with another one of the same pers
 somebody else. The page leaves the browser with that one session. Another of the same person, which
 nobody could use any more, is revoked when its token is still good; the ones it cannot revoke go to
 cookies of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's), and so
-does a copy of the one it goes on with, until its next renewal. Only a sign-out revokes what those
+does a copy of the one it goes on with, for its next two renewals. Only a sign-out revokes what those
 cookies hold, and removes them.
 
 With `AUTH_COOKIE_DOMAIN`, a sign-in leaves the id of its session, and no token, in a cookie of the domain,
@@ -115,12 +115,12 @@ A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as a
 hour by default). It has the ids of the sessions it signed out and no token: if a page that was still
 loading writes one of them back, the next one asks Supabase before it believes it.
 
-`signOut()` returns an error whenever a session the browser sent with that request may still be valid (a
-site is not sent the cookies of another site's own host): a call failed, Supabase refused one for
-something other than the end of its session (a hook, a ban, a gateway, a refresh token that had been
+`signOut()` returns an error unless Supabase confirms, for every session the browser sent with that request (a
+site is not sent the cookies of another site's own host), that it ended it or has no such session: a call
+failed, Supabase refused one for something else (a hook, a ban, a gateway, a refresh token that had been
 used), or somebody other than Supabase answered it. The cookies are removed all the same. There is no
-error when Supabase says that a session was already over, when nobody ever had the one a forged cookie says, or
-when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
+error when Supabase says that a session was already over or that it does not know its token, as with a
+forged cookie, or when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
 `local`). It does not throw for what the cookies hold.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
