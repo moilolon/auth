@@ -73,8 +73,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   the deadline, or it would use up the one of who asks while it runs. Of several calls of the site at once, each new
   one starts it again (`isNew`), as what the first has used is not its own: nothing says to `fetch` which one a call
   is for, so the first then has longer too. Not for the search of another session, which makes one call after another:
-  all of them end when the time of the renewal that said that the one read is over does (`nextOf`). The `getUser` that
-  `getClaims` calls by itself is no new call (`verifying`); any of the site is, with a token or without.
+  all of them end when the time of the renewal that said that the one read is over does (`nextOf`), and so does what a
+  visit asks about the others when it writes (`RefreshState.until`; after `updateUser()`, which has no limit, half of
+  one). The `getUser` that `getClaims` calls by itself is no new call (`verifying`); any of the site is, with a token or
+  without.
   `ClientDeps.timeoutMs` overrides it, for the tests.
     - **A sign-out has two**, as in 0.1.7: one for the renewal an expired token needs and one, from there,
       for what ends the sessions, or a slow renewal would leave them valid. One that fails still clears the

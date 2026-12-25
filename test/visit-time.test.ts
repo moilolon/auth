@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { AUTH_TIMEOUT_MS, type CookieStore } from "../src/client.ts";
 import { signedInCookieName } from "../src/cookies.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
+import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
 import { bodyOf, COOKIE_NAME, forge, forwarded, hang, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
 import { clientWith, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
 
@@ -339,24 +340,79 @@ describe("a call of the site while others of the same client are on their way", 
 
   // Supabase says it of the one read when most of the time is gone, and the others are asked about in what is left.
   // With the id a sign-out left, it is asked about before anything else.
-  for (const [how, wait, sent, left] of [["", 4500, 2, 1], [", which a sign-out said", 2000, 2, 0]] as const) it(`getUser takes a limit at most when the session read is over${how} and there are others to ask about`, async () => {
+  for (const how of ["", ", which a sign-out said"]) it(`getUser takes a limit at most when the session read is over${how} and there are others to ask about`, async () => {
     const { value: { took, calls, kept } } = await timed(async () => {
       const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "live")];
-      supabase.start(how ? [] : [other], "families");
+      supabase.start([other], "families");
       const calls: string[] = [];
       const fetch: typeof globalThis.fetch = async (input, init) => {
         calls.push(String(input).split("/").at(-1)!);
-        if (calls.at(-1) === "user") await waiting(wait);
+        if (calls.at(-1) === "user") await waiting(4500);
         init?.signal?.throwIfAborted();
         return supabase.fetch(input, init);
       };
       const { client, writes } = clientWith([...other.cookies, ...own.cookies, ...(how ? [mark] : [])], { fetch });
       const start = Date.now();
       await client.auth.getUser();
-      return { calls, took: Date.now() - start, kept: writes.filter(({ name, value }) => value && name.includes("-kept-")).length };
+      return { calls, took: Date.now() - start, kept: new Set(writes.filter(({ name, value }) => value && name.includes("-kept-")).map(({ name }) => name)).size };
     }, (cases += 2) * 11 * 60_000);
-    // The other one is kept when Supabase did not say in time that it is over too.
-    assert.deepEqual([calls.filter((call) => call === "user").length, kept, took], [sent, left, Math.min(2 * wait, AUTH_TIMEOUT_MS)]);
+    // The other one, which Supabase did not say it of in time, is kept.
+    assert.deepEqual([calls.filter((call) => call === "user").length, kept, took], [2, 1, AUTH_TIMEOUT_MS]);
+  });
+
+  // The last sign-in is read in a kept copy, which does not say whose it is: supabase-js asks and saves the session, as
+  // it does after `updateUser`, and the cookies of the other one of the same person are written over.
+  for (const [what, wait, took, left] of [
+    ["the start of a client that a sign-in waits for", 1900, 3800, 1],
+    ["the start of a client that a sign-in waits for", 4500, AUTH_TIMEOUT_MS, 2],
+    ["updateUser", 1900, 1900, 1],
+  ] as const) it(`${what} ends the other session of the person in what is left of the time, with ${wait} ms for each answer`, async () => {
+    const { value } = await timed(async () => {
+      const [other, own] = [await issue("b", "live"), await issue("a", "live")];
+      supabase.start([other, own], "families");
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const path = new URL(String(input)).pathname.split("/").at(-1)!;
+        if (init?.method === "PUT") return Response.json({ id: other.user });
+        if (path === "user" || path === "logout") await waiting(wait);
+        init?.signal?.throwIfAborted();
+        return supabase.fetch(input, init);
+      };
+      const copy = await keptCookiesOf(storedSessions([other.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+      const { client, writes } = clientWith([...own.cookies, ...copy, { name: signedInCookieName(SUPABASE_URL), value: "b" }], { fetch });
+      // What was asked long before leaves its time to nothing.
+      if (what === "updateUser") {
+        await client.auth.getUser();
+        await waiting(2 * AUTH_TIMEOUT_MS);
+      }
+      const start = Date.now();
+      await (what === "updateUser" ? client.auth.updateUser({ data: { name: "x" } }) : client.auth.initialize());
+      return [Date.now() - start, writes.filter(({ name, value }) => value && name.includes("-kept-")).length];
+    }, (cases += 2) * 11 * 60_000);
+    // The copy of the one that goes on is kept, and the other one when Supabase did not say in time that it is over.
+    assert.deepEqual(value, [took, left]);
+  });
+
+  it("a renewal and what it asks about the others take a limit, whatever the site asks meanwhile", async () => {
+    const { value: took } = await timed(async () => {
+      const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "expired")];
+      supabase.start([other, own], "families");
+      let asked = 0;
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        if (String(input).includes("/token")) await waiting(3000);
+        if (String(input).endsWith("/user")) {
+          if (++asked > 1) return hang();
+          await waiting(1500);
+        }
+        return supabase.fetch(input, init);
+      };
+      const { client } = clientWith([...other.cookies, ...own.cookies], { fetch });
+      const start = Date.now();
+      const visit = client.auth.getSession().then(() => Date.now() - start);
+      await waiting(1000);
+      await client.auth.getUser(other.token);
+      return visit;
+    }, (cases += 2) * 11 * 60_000);
+    assert.equal(took, AUTH_TIMEOUT_MS);
   });
 
   // The clock the time goes by is behind the timers by less than two milliseconds, as it may be in Node.js.

@@ -139,9 +139,9 @@ export interface RefreshState {
   /** The tokens Supabase has just said that the session of is over. */
   endedTokens: Set<string>;
   /**
-   * When the time runs out of the last renewal, or of the call that said that the session read is over: what a
-   * visit asks about other sessions has what is left. supabase-js calls `getSession` in between, which starts the
-   * one of the client again.
+   * When the time runs out of the last renewal, or of the call that said whose the session read is, or that it is
+   * over: what a visit asks about other sessions has what is left. supabase-js calls `getSession` in between, which
+   * starts the one of the client again. None after `updateUser()`, which has no limit.
    */
   until?: number;
   /** The sessions of the browser that are over, that a renewal replaced or that a visit ended. */
@@ -515,6 +515,7 @@ export function guardFetch(
     }
     if (isLogoutUrl(url)) return signOut(url, init);
     if (!hasTimeLimit(url, init?.method ?? "GET")) {
+      if (new URL(url).pathname.endsWith("/auth/v1/user")) state.until = undefined;
       if (!givesSession(url)) return base(input, init);
       const answer = signIn(input, init);
       const done = answer.then(() => undefined, () => undefined);
@@ -533,8 +534,9 @@ export function guardFetch(
       const ms = left();
       const until = performance.now() + ms;
       const response = await askWithin(base, ms, input, init);
+      // A renewal on its way has its own, which no other call of the site makes longer.
+      state.until = msUntil(state.until ?? 0) > 0 ? Math.min(state.until!, until) : until;
       if (response.ok) return response;
-      state.until = until;
       if (GONE.includes((await errorOf(response.clone())).code ?? "")) state.endedTokens.add(token);
       return response;
     } catch (error) {
@@ -1145,7 +1147,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
 
   // Ends the sessions the browser has just lost, all at once and in what is left of the time of the
-  // renewal, or of the call that said that the one read is over, and returns the ones to keep. Only one of the
+  // renewal, or of the call that said whose the one read is, and returns the ones to keep. Only one of the
   // person who goes on, and with a token that is still good, as `isOver` says; of the others, it only asks whether
   // they are over, and one whose token has expired is kept with no call.
   // Another host may go on with one of them from a cookie of its own, which nobody sees here. It then
@@ -1153,7 +1155,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // session never ends one with a greater id, and of any number of them one is always left.
   async function ending(dropped: StoredSession[], now?: StoredSession): Promise<StoredSession[]> {
     const sessions = dropped.filter(({ accessToken }) => !state.endedTokens.has(accessToken));
-    const ms = msUntil(state.until ?? 0);
+    const ms = msUntil(state.until ?? performance.now() + timeoutMs / 2);
     if (ms <= 0) return sessions;
     const isMine = ({ id, user }: StoredSession) => Boolean(now?.id && now.user && user === now.user && id && id < now.id);
     const asked = sessions.filter(({ accessToken, id, exp = 0 }) => accessToken && id && exp * 1000 > Date.now()).slice(0, MAX_OTHER_SESSIONS);
