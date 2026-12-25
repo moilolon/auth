@@ -68,6 +68,19 @@ describe("a host with a long session cookie from before the domain was set", () 
     }
   }));
 
+  // Home has the session of the domain in a cookie of its own too, and nothing says that it is one.
+  it("beside the same one of the domain: that host does not change person when another writes its own", async () => {
+    for (const kind of ["expired", "live"] as const) for (const isOwnLast of [true, false]) {
+      const [p, q] = [await supabase.issue("a", kind, { size: 4800 }), await supabase.issue("b", kind, { size: 4800, user: Q })];
+      const places: [HeldSession, string, string?][] = [[q, "", HOME], [q, DOMAIN]];
+      const jar = browser([...(isOwnLast ? places.toReversed() : places), [p, "", DASHBOARD]]);
+      const { who, lengths } = await visits(jar, [HOME, DASHBOARD], 10);
+      const ofHome = who.filter((_, i) => i % 2 === 0);
+      assert.ok(ofHome.every((one) => one === Q), `${kind}, ${isOwnLast ? "own" : "domain"} last: ${who}, ${lengths}`);
+      assert.equal(await signOutOfBoth(jar), "");
+    }
+  });
+
   it("beside one of the domain as long, of somebody else: it does not change person when that one is written later", async () => {
     for (const kind of ["expired", "live"] as const) for (const isOwnLast of [true, false]) {
       const [own, other] = [await supabase.issue("a", kind, { size: 4800 }), await supabase.issue("b", kind, { size: 4800, user: Q })];

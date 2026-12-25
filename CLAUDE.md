@@ -196,8 +196,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       one. Each renewal writes it again. Which of the two is its own is known by the mark in what the
       browser sent; until one has it (cookies of 0.1.7) both stay, for one renewal more, and an ended
       session may stay there with them. But not when both would not fit in the header (`isTooLong`): then the
-      one read is written for the domain, the one of the host alone goes and, when there were two people, the id is
-      left all the same.
+      one read is written for the domain, the one of the host alone goes and the id is left all the same, unless the
+      one read has the mark.
         - **It counts for nothing** (`pinnedIn`) when the browser does not have that session, when
           the last sign-in is not the one it names (somebody has signed in since), or without
           `AUTH_COOKIE_DOMAIN`. Another host cannot remove it, so that is what ends it: after a sign-out

@@ -1006,7 +1006,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const others = lengthOf(sent.filter((one) => !isSession(one) && !isKeptCookie(one.name, url)));
       const isTooLong = others + lengthWithBoth(sent.filter(isSession), cookies) > MAX_WITH_SHORT;
       const isHostKnown = Boolean(state.signedIn || isOwnLast || sentLast?.isOfDomain || isLastBad || isTooLong);
-      const isOwnGone = isOwnLast || (isTooLong && dropped.some(({ user }) => user !== now?.user));
+      const isOwnGone = isOwnLast || (isTooLong && !sentLast?.isOfDomain);
       // Nor for the session of the last sign-in, which every host reads. That one leaves its id: a host may
       // have another in a cookie of its own, which nobody sees here, or be writing it now (`choose`).
       const goesOn = !state.signedIn && isId(now?.id) && !latest.includes(now.id) && (isOwnGone || (pinned && pinned.user === now.user)) ? now.id : undefined;
