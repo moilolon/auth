@@ -94,7 +94,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
       its token is still good, with no other call (`goOnWithNewest`). Of two timers that run out at once
       either may be the first, so each one says that the time is over (`by`), and a process that was busy
-      may find it gone before any timer runs, so the end of the call says it too (`sharing`). A page
+      may find it gone before any timer runs, so the end of the call says it too (`sharing`). A timer may also end a
+      little before its time: less than 2 ms is none (`msUntil`), or the keys would be asked for twice. A page
       behind `proxy.ts` costs 5 s at worst too: when a call of the proxy runs out of time (not on an
       instant network error, a 429 or a 5xx: the page tries again) and it verifies nobody, it forwards
       `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and `getSession` and `requireRole`
