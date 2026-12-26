@@ -1110,6 +1110,26 @@ describe("several things at once in one client", () => {
     }
   }));
 
+  // The renewal of the first one waits for the second, which takes its place.
+  it("each of two sessions the site gives at once on a host an hour ahead is the one its call answers with", async () => {
+    for (const how of ["setSession", "refreshSession"] as const) for (let turns = 0; turns < 12; turns++) {
+      const jar = browser([[await supabase.issue("a", "live"), DOMAIN]]);
+      const sessions = [await supabase.issue("p", "live"), await supabase.issue("q", "live", { user: Q })];
+      for (const session of sessions) supabase.add(session);
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      let users: (string | undefined)[] = [];
+      await withClock(HOUR / 1000, async () => jar.receive(await inRoute(request, async (response) => {
+        const { auth } = createRouteClient(request, response);
+        users = (await Promise.all(sessions.map(async (session, i) => {
+          for (let j = 0; j < i * turns; j++) await new Promise(setImmediate);
+          return auth[how](bodyOf(session));
+        }))).map(({ data }) => data.user?.id);
+      })));
+      assert.deepEqual(users, [SOMEONE, Q], `${how}, ${turns} later`);
+      assert.deepEqual(await shown(jar), six(Q));
+    }
+  });
+
   // At once, the sign-out removed the cookies of the new one, and nobody ended it.
   it("a sign-in and a sign-out go one after the other, in the order they were called", async (t) => check(t, "orders", async (add) => {
     const ways: Record<string, (client: Client, session: HeldSession) => Promise<{ error: unknown }>> = {

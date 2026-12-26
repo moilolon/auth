@@ -1319,12 +1319,13 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }));
     const { session } = answer.data;
     if (answer.error || !session) return answer;
-    const entered = await setSession.call(client.auth, session);
+    const isIt = ({ data }: Awaited<Entered>) => data.session && claimsOf(data.session.access_token).id === claimsOf(session.access_token).id;
+    let entered = await setSession.call(client.auth, session);
     // With a renewal of the one before on its way, supabase-js answers with what comes of that one.
-    const isIt = entered.data.session && claimsOf(entered.data.session.access_token).id === claimsOf(session.access_token).id;
-    const answered = isIt ? entered : await setSession.call(client.auth, session);
+    if (!isIt(entered)) entered = await setSession.call(client.auth, session);
     state.given = undefined;
-    return answered;
+    // And on a host whose clock is an hour ahead, with the one that somebody signs in with at the same time.
+    return entered.error || isIt(entered) ? entered : answer;
   }
   // Whether a refresh token is of the session the client has, as when none is given.
   const isOwnToken = async (its?: string) =>
