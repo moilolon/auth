@@ -277,6 +277,25 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
     assert.deepEqual([...supabase.valid.keys()], []);
   });
 
+  // What the token beside a refresh token says may be of another session, as in a mix of chunks: only that Supabase gave
+  // another one for that refresh token makes it an old one.
+  it("does not take for renewed one that only says to be the one before", async () => {
+    const [a, b, q] = [await supabase.issue("a", "expired"), await supabase.issue("b", "expired"), await supabase.issue("q", "live", { user: Q })];
+    const jar = browser([[a, DOMAIN]]);
+    supabase.add(b);
+    const mix = { accessToken: a.token, refreshToken: bodyOf(b).refresh_token, id: "a", user: SOMEONE };
+    jar.receive((await keptCookiesOf(mix, SUPABASE_URL)).map(({ name, value }) => `${name}=${value}; Path=/${DOMAIN}`));
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("grant_type=refresh_token")) for (let i = 0; i < 9; i++) await new Promise(setImmediate); // After the sign-in.
+      return String(input).includes("grant_type=password") ? (supabase.add(q), json(200, bodyOf(q))) : supabase.fetch(input, init);
+    };
+    const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+    jar.receive(await inRoute(request, async (response) => assert.equal((await withPassword(createRouteClient(request, response), q)).error, null)));
+    globalThis.fetch = supabase.fetch;
+    assert.equal(await signOutOfBoth(jar), "");
+    assert.deepEqual([...supabase.valid.keys()], []);
+  });
+
   // By the clock of that host the first one has run out as soon as it is given, and asking who it is renews it.
   it("keeps what the renewal of a session just given gives, when somebody else signs in meanwhile on a host an hour ahead", async () => {
     const jar = await withClock(HOUR / 1000, async () => {
@@ -909,6 +928,19 @@ describe("several things at once in one client", () => {
     assert.equal(asked, 2, "the one before and the one of the sign-in");
     assert.ok(!jar.header().includes(bodyOf(c!).refresh_token), jar.header());
     assert.deepEqual([[...supabase.valid.keys()], await shown(jar)], [["d"], six("user-of-d")]);
+  });
+
+  // The first renewal gave a token that the second one used, and Supabase ends a session when one comes back.
+  it("two renewals and a sign-out: it asks only with what the last one gave", async () => {
+    const jar = browser([[await supabase.issue("a", "expired"), DOMAIN]]);
+    const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+    jar.receive(await inRoute(request, async (response) => {
+      const { auth } = createRouteClient(request, response);
+      for (let i = 0; i < 2; i++) assert.equal((await auth.refreshSession()).error, null);
+      assert.equal((await auth.signOut({ scope: "local" })).error, null);
+    }));
+    assert.equal(supabase.calls.filter(({ url }) => url.includes("/logout")).length, 1);
+    assert.deepEqual([[...supabase.valid.keys()], jar.names()], [[], []]);
   });
 
   // The clocks stand still here: a call that waited for that one to be written would never end.
