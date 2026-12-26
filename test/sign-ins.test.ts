@@ -15,6 +15,7 @@ const Q = "user-of-b";
 const HOUR = 3700_000;
 const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
 type Client = ReturnType<typeof createRouteClient>;
+type Fetch = typeof globalThis.fetch;
 
 /** What each host shows, now and an hour later, each visit after the one before. */
 async function shown(jar: Jar): Promise<(string | undefined)[]> {
@@ -134,6 +135,69 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       mock.timers.setTime(start);
     }
   }));
+
+  /** Signs in over an expired session: its renewal is answered so many steps after the sign-in, or before it if less than 0. */
+  async function signingInBeside(steps: number, renew: Fetch | undefined, refuses: boolean, run: (client: Client, session: HeldSession) => Promise<{ error: unknown }>) {
+    // Made before: how many steps it takes to sign a token is not known.
+    const [a, renewed, q] = [await supabase.issue("a", "expired"), await supabase.issue("a", "live"), await supabase.issue("q", "live", { user: Q })];
+    const jar = browser([[a, DOMAIN]]);
+    jar.receive([`${COOKIE_NAME}-flow-${FLOW}-code-verifier=${encodeURIComponent(JSON.stringify("x"))}; Path=/${DOMAIN}`]);
+    if (!renew) supabase.add(renewed);
+    if (!refuses) supabase.add(q);
+    const asked: (() => void)[] = [];
+    const both = [0, 1].map(() => new Promise<void>((resolve) => void asked.push(resolve)));
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("jwks")) return supabase.fetch(input, init);
+      const isRenewal = supabase.sessionOf(init) === "a";
+      asked[isRenewal ? 0 : 1]!();
+      await Promise.all(both);
+      for (let i = isRenewal ? steps : -steps; i > 0; i--) await null;
+      if (isRenewal) return renew ? renew(input, init) : json(200, bodyOf(renewed));
+      if (refuses) return json(500, { code: "x", message: "x" });
+      return String(input).includes("grant_type") ? json(200, bodyOf(q)) : supabase.fetch(input, init);
+    };
+    const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+    let error: unknown;
+    jar.receive(await inRoute(request, async (response) => void ({ error } = await run(createRouteClient(request, response), q))));
+    globalThis.fetch = supabase.fetch;
+    const [held] = storedSessions([jar.entries().map(([name, value]) => ({ name: name.split(" ")[0]!, value }))], SUPABASE_URL);
+    return { jar, error, held, isUsed: held?.refreshToken === bodyOf(a).refresh_token };
+  }
+  const given: Record<string, (client: Client, session: HeldSession) => Promise<{ error: unknown }>> = {
+    setSession: (client, session) => client.auth.setSession(bodyOf(session)),
+    refreshSession: (client, session) => client.auth.refreshSession({ refresh_token: bodyOf(session).refresh_token }),
+  };
+
+  // supabase-js takes the new session while it drops the one before, or writes it: for five steps in a row the new one went
+  // too, with no error.
+  it("has the new session in the browser at whichever step the renewal is answered or fails", async (t) => check(t, "steps", async (add) => {
+    const failing = (status: number, code: string): Fetch => async () => json(status, { code, message: "x" });
+    const renewals: Record<string, Fetch | undefined> = {
+      "is answered": undefined,
+      "has no network": async () => { throw new TypeError("fetch failed"); },
+      "gets a 500": failing(500, "unexpected_failure"),
+      "gets the 403 of a hook": failing(403, "hook_timeout"),
+    };
+    for (const [call, run] of Object.entries(given)) for (const [what, renew] of Object.entries(renewals)) for (let steps = 0; steps < 60; steps += 2) {
+      const { error, held } = await signingInBeside(steps, renew, false, run);
+      add(`${call}, a renewal that ${what}, ${steps}`, { wrong: error ? `${error}` : held?.id === "q" ? "" : `has ${held?.id}` });
+    }
+  }));
+
+  // The renewal waits for the sign-in, and the route may answer as soon as that one is refused.
+  it("has what the renewal of the one before gave when Supabase refuses the new one", async () => {
+    const ways = { ...given, signInWithPassword: withPassword, exchangeCodeForSession: (client: Client) => client.auth.exchangeCodeForSession("x", { flowId: FLOW }) };
+    for (const [call, run] of Object.entries(ways)) {
+      const start = Date.now();
+      const { jar, error, held, isUsed } = await signingInBeside(-1000, undefined, true, run);
+      assert.ok(error, call);
+      assert.deepEqual([held?.id, isUsed], ["a", false], call);
+      mock.timers.tick(25 * HOUR);
+      assert.equal(await signOutOfBoth(jar), "", call);
+      assert.deepEqual([...supabase.valid.keys()], [], call);
+      mock.timers.setTime(start);
+    }
+  });
 
   it("answers with the new session when the route gives up on the sign-in while the renewal is on its way", async () => {
     const { jar, took, isGiven } = await signingIn("expired", 3000, 50, Q, 1000);
@@ -793,9 +857,9 @@ describe("the session of a sign-in, whatever ends after it", () => {
 });
 
 describe("several things at once in one client", () => {
-  /** A route with a client, for a browser with an expired session. Each sign-in gets the next of `sessions`. */
-  async function route(sessions: HeldSession[], run: (client: Client) => Promise<unknown>, wait: (url: string) => Promise<void> = async () => {}, size: SessionOptions = {}): Promise<Jar> {
-    const jar = browser([[await supabase.issue("a", "expired", size), DOMAIN]]);
+  /** A route with a client, for a browser with a session, an expired one if nothing is said. Each sign-in gets the next of `sessions`. */
+  async function route(sessions: HeldSession[], run: (client: Client) => Promise<unknown>, wait: (url: string) => Promise<void> = async () => {}, size: SessionOptions = {}, kind: "expired" | "live" = "expired"): Promise<Jar> {
+    const jar = browser([[await supabase.issue("a", kind, size), DOMAIN]]);
     const next = [...sessions];
     globalThis.fetch = async (input, init) => {
       const url = String(input);
@@ -845,6 +909,19 @@ describe("several things at once in one client", () => {
     assert.equal(asked, 2, "the one before and the one of the sign-in");
     assert.ok(!jar.header().includes(bodyOf(c!).refresh_token), jar.header());
     assert.deepEqual([[...supabase.valid.keys()], await shown(jar)], [["d"], six("user-of-d")]);
+  });
+
+  // The clocks stand still here: a call that waited for that one to be written would never end.
+  it("a sign-out, a renewal and a sign-in that is refused: it does not wait for what supabase-js drops", async () => {
+    let isDone = false;
+    await route(await issue(["c"]), async (client) => {
+      void Promise.all([client.auth.signOut({ scope: "local" }), client.auth.refreshSession(), enter(client)]).then(() => (isDone = true));
+      for (let i = 0; i < 100 && !isDone; i++) await new Promise(setImmediate);
+    }, async (url) => {
+      if (url.includes("grant_type=password")) throw new TypeError("fetch failed");
+      if (url.includes("/logout")) for (let i = 0; i < 9; i++) await new Promise(setImmediate); // After the renewal.
+    }, {}, "live");
+    assert.ok(isDone);
   });
 
   it("a sign-out after another asks for nothing more", async () => {
