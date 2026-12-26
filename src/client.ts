@@ -159,14 +159,14 @@ export interface RefreshState {
    */
   entered: StoredSession[];
   /**
-   * The renewal on its way, or the last there was, until its answer is here, and the last session one gave. Whoever
-   * signs in meanwhile writes over that one, and keeps it.
+   * The renewal on its way, or the last there was, until its answer is here, and what each session is after its last
+   * one. Whoever signs in meanwhile writes over them, and keeps them.
    */
   renewing?: Promise<void>;
-  renewed?: StoredSession;
+  renewed: StoredSession[];
 }
 
-export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), endedTokens: new Set(), done: [], entered: [] });
+export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), endedTokens: new Set(), done: [], entered: [], renewed: [] });
 
 interface Tokens {
   access_token: string;
@@ -174,10 +174,11 @@ interface Tokens {
 }
 const asStored = ({ access_token, refresh_token }: Tokens): StoredSession => ({ accessToken: access_token, refreshToken: refresh_token, ...claimsOf(access_token) });
 
+const withLast = (sessions: StoredSession[], last: StoredSession) => [...sessions.filter(({ id }) => id !== last.id), last];
+
 function enterWith(state: RefreshState, session: Tokens): void {
-  const entered = asStored(session);
   state.signedIn = session;
-  state.entered = [...state.entered.filter(({ id }) => id !== entered.id), entered];
+  state.entered = withLast(state.entered, asStored(session));
 }
 
 const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
@@ -455,7 +456,7 @@ export function guardFetch(
       state.used.add(refreshToken);
       const session = await response.json();
       state.refreshToken = session.refresh_token;
-      state.renewed = asStored(session);
+      state.renewed = withLast(state.renewed, asStored(session));
       if (typeof session.user?.id === "string") state.users.set(session.access_token, session.user);
       // supabase-js keeps the mark in the cookie with the rest.
       const given = marked(session);
@@ -970,7 +971,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     }
     if (!next) return undefined;
     if (renewed?.ok) {
-      state.renewed = asStored(await renewed.clone().json());
+      state.renewed = withLast(state.renewed, asStored(await renewed.clone().json()));
       return renewed;
     }
     return answerOf(next);
@@ -1031,9 +1032,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // has no session.
     const isOfNow = ({ id }: StoredSession) => id !== undefined && id === now?.id;
     const stored = storedSessions(all, url);
-    // The session before, as it was renewed while somebody signed in: no cookie has it, and the token they have was used.
-    const renewed = state.signedIn && state.renewed;
-    if (renewed) state.done.push(...[...stored, ...keptSessions(all, url)].filter(({ id, refreshToken }) => id === renewed.id && state.used.has(refreshToken)));
+    // The ones before, as they were renewed while somebody signed in: no cookie has them, and the tokens they have were
+    // used. Both tokens tell them apart, as Supabase may give the same refresh token again.
+    const renewed = state.signedIn ? state.renewed : [];
+    state.done.push(...[...stored, ...keptSessions(all, url)].filter((one) => state.used.has(one.refreshToken) && renewed.some((its) => its.id === one.id && !isSame(its, one))));
     state.done.push(...stored.filter(({ refreshToken, expiresAt, exp }) => state.over.has(refreshToken) && expiresAt === exp));
     // The copy a sign-in left of it has an older refresh token, which the next visit would send for nothing. But
     // only when it is of the session that is over: Supabase signed the token that says it, and no chunk of
@@ -1042,7 +1044,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       state.done.push(...keptSessions(all, url).filter(({ id }) => id === read.id));
     }
     const known = [...state.done, ...(now ? [now] : [])];
-    const dropped = distinct([...stored, ...state.entered, ...(renewed ? [renewed] : [])].filter((session) => !isOfNow(session)), known);
+    const dropped = distinct([...stored, ...state.entered, ...renewed].filter((session) => !isOfNow(session)), known);
     const names = [...new Set(all.flat().filter(isSession).map(({ name }) => name))];
     // Cookies supabase-js did not read, when another session took the place of the one they have.
     const unread = store.getAll().filter((one) => isSession(one) && !cookies.some(({ name }) => name === one.name) && !list.some(({ name }) => name === one.name));
@@ -1416,7 +1418,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const stored = storedSessions(all, url);
       // Of a sign-in whose cookies are not written yet, as where supabase-js tells of it, too.
       // And the one before as it was renewed meanwhile, which no cookie may have, or only a kept one.
-      const inCookies = distinct([...stored, ...rest, ...state.entered, ...(state.renewed ? [state.renewed] : [])], known);
+      const inCookies = distinct([...stored, ...rest, ...state.entered, ...state.renewed], known);
       current = [...known, ...inCookies, ...distinct(keptSessions(all, url), [...known, ...inCookies])];
       const { asking, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
       // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
@@ -1479,7 +1481,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       signingOut = false;
       closed.push(...state.entered);
       state.entered = [];
-      state.renewed = undefined;
+      state.renewed = [];
       const names = [...new Set((await seen()).flat().map(({ name }) => name))].filter(ofThisProject);
       const removals: CookieToSet[] = [
         ...hostOnlyRemovals(names, config),

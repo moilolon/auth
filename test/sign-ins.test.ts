@@ -193,6 +193,26 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
     await aDayLater(await signingInAtOnce([[a, DOMAIN]], [], q, r), "r");
   });
 
+  for (const [where, ahead, kind] of [["", 0, "expired"], [" on a host an hour ahead", HOUR / 1000, "live"]] as const) it(`keeps what the renewal gives also when it has the same refresh token${where}`, async () => {
+    const [a, q] = [await supabase.issue("a", kind), await supabase.issue("q", "live", { user: Q })];
+    const jar = browser([[a, DOMAIN]]);
+    globalThis.fetch = async (input, init) => {
+      if (String(input).includes("grant_type=password")) {
+        for (let i = 0; i < 30; i++) await new Promise(setImmediate); // After the renewal.
+        supabase.add(q);
+        return json(200, bodyOf(q));
+      }
+      if (!String(input).includes("grant_type=refresh_token")) return supabase.fetch(input, init);
+      const { refresh_token } = JSON.parse(String(init?.body));
+      return json(200, { ...(await (await supabase.fetch(input, init)).json()), refresh_token });
+    };
+    const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+    await withClock(ahead, async () => jar.receive(await inRoute(request, async (response) => assert.equal((await withPassword(createRouteClient(request, response), q)).error, null))));
+    globalThis.fetch = supabase.fetch;
+    assert.equal(await signOutOfBoth(jar), "");
+    assert.deepEqual([...supabase.valid.keys()], []);
+  });
+
   // By the clock of that host the first one has run out as soon as it is given, and asking who it is renews it.
   it("keeps what the renewal of a session just given gives, when somebody else signs in meanwhile on a host an hour ahead", async () => {
     const jar = await withClock(HOUR / 1000, async () => {
@@ -231,7 +251,11 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       assert.equal(await signOutOfBoth(jar), "", kind);
     }
     // By the clock of that host both have run out: it waits for the renewal of the one before, not for that of the new one.
-    for (const [kind, took] of [[undefined, 50], ["live", 2000]] as const) await withClock(HOUR / 1000, async () => assert.equal((await signingIn(kind, 2000, 50, Q)).took, took));
+    for (const [kind, took] of [[undefined, 50], ["live", 2000]] as const) {
+      const signed = await withClock(HOUR / 1000, () => signingIn(kind, 2000, 50, Q));
+      assert.equal(signed.took, took, kind);
+      await aDayLater(signed.jar, Q); // The new one was renewed too, and is not in the place of the one before.
+    }
   });
 });
 
