@@ -9,7 +9,7 @@ import { signedInCookieName } from "../src/cookies.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
 import { bodyOf, COOKIE_NAME, forge, forwarded, hang, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
-import { clientWith, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
+import { clientWith, idsOf, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
 
 const saved = { ...process.env };
 const realFetch = globalThis.fetch;
@@ -282,6 +282,23 @@ describe("a call of the site while others of the same client are on their way", 
     }
   });
 
+  it("refreshSession with the token of another session has its own time once a sign-out before it is done", async () => {
+    const { value: error } = await timed(async () => {
+      const [a, b] = [await issue("a", "live"), await issue("b", "live", { user: "someone-else" })];
+      supabase.start([a, b], "families");
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        await waiting(String(input).includes("/logout") ? AUTH_TIMEOUT_MS - 200 : 1000);
+        init?.signal?.throwIfAborted();
+        return supabase.fetch(input, init);
+      };
+      const { client } = clientWith(a.cookies, { fetch });
+      const out = client.auth.signOut({ scope: "local" });
+      const { error } = await client.auth.refreshSession({ refresh_token: bodyOf(b).refresh_token });
+      return error ?? (await out).error;
+    }, ++cases * 11 * 60_000);
+    assert.deepEqual([error, [...supabase.valid.keys()]], [null, ["b"]]);
+  });
+
   // On hearing of a renewal supabase-js calls `getSession`, for what a site hears from the database, and that starts
   // the time again too. It may do it another way one day.
   it("what a sign-out asks after a renewal has a time of its own, also when supabase-js calls nothing between them", async () => {
@@ -366,6 +383,7 @@ describe("a call of the site while others of the same client are on their way", 
     ["the start of a client that a sign-in waits for", 1900, 3800, 1],
     ["the start of a client that a sign-in waits for", 4500, AUTH_TIMEOUT_MS, 2],
     ["updateUser", 1900, 1900, 1],
+    ["updateUser", 4500, AUTH_TIMEOUT_MS / 2, 2],
   ] as const) it(`${what} ends the other session of the person in what is left of the time, with ${wait} ms for each answer`, async () => {
     const { value } = await timed(async () => {
       const [other, own] = [await issue("b", "live"), await issue("a", "live")];
@@ -390,6 +408,129 @@ describe("a call of the site while others of the same client are on their way", 
     }, (cases += 2) * 11 * 60_000);
     // The copy of the one that goes on is kept, and the other one when Supabase did not say in time that it is over.
     assert.deepEqual(value, [took, left]);
+  });
+
+  // Supabase says that the one read is over when most of its time is gone, and the site calls the client again just
+  // before. The time of the next one of the person is still that of the renewal that said it.
+  for (const [what, isRenewed] of [["the renewal of the next one", true], ["the call for the keys that say whose the next one is", false]] as const) {
+    it(`a visit whose session is over takes a limit, and stays unknown, when ${what} hangs and the site calls again`, async () => {
+      const { value: { took, session, removed } } = await timed(async () => {
+        // The second time it is one that a sign-out left the id of: it is asked about, and needs no keys before.
+        const [other, own] = [await issue("b", isRenewed ? "expired" : "live"), await issue("a", isRenewed ? "dead" : "closed")];
+        supabase.start([other, own], "families");
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          if (new Headers(init?.headers).get("authorization") === "Bearer x.y.z") return hang();
+          if (String(input).includes("jwks")) return isRenewed ? supabase.fetch(input, init) : hang();
+          await (supabase.sessionOf(init) === "a" ? waiting(4000) : hang());
+          return supabase.fetch(input, init);
+        };
+        const { client, writes } = clientWith([...other.cookies, ...own.cookies, ...(isRenewed ? [] : [mark])], { fetch });
+        const start = Date.now();
+        const visit = client.auth.getSession();
+        await waiting(3500);
+        void client.auth.getUser("x.y.z").catch(() => undefined);
+        const { data } = await visit;
+        return { took: Date.now() - start, session: data.session, removed: writes.map(({ name }) => name) };
+      }, (cases += 2) * 11 * 60_000);
+      assert.deepEqual([took, session, removed], [AUTH_TIMEOUT_MS, null, []]);
+    });
+  }
+
+  it("getClaims of a token and getSession have their own time beside a question that hangs since 4.8 s", async () => {
+    const { value } = await timed(async () => {
+      const answers = [];
+      for (const how of ["getClaims", "getSession"] as const) {
+        // Its token is to be renewed by the time the site asks.
+        const a = await issue("a", "live", { life: 95 });
+        supabase.start([a], "families");
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          if (new Headers(init?.headers).get("authorization") === "Bearer x.y.z") return hang();
+          await waiting(1000);
+          init?.signal?.throwIfAborted();
+          return supabase.fetch(input, init);
+        };
+        const { client } = clientWith(how === "getClaims" ? [] : a.cookies, { fetch });
+        await waiting(1000);
+        void client.auth.getUser("x.y.z").catch(() => undefined);
+        await waiting(4800);
+        answers.push(how === "getClaims" ? (await client.auth.getClaims(a.token)).data?.claims.session_id : (await client.auth.getSession()).data.session!.refresh_token !== bodyOf(a).refresh_token);
+      }
+      return answers;
+    }, (cases += 2) * 11 * 60_000);
+    assert.deepEqual(value, ["a", true]);
+  });
+
+  // Each question that says something of the session read has its time, also when the one before is long over.
+  it("getUser asks about the others in the time of the question that said that its session is over, and not of one before", async () => {
+    const { value: kept } = await timed(async () => {
+      const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "live")];
+      supabase.start([own], "families");
+      const { client, writes } = clientWith([...other.cookies, ...own.cookies]);
+      assert.equal((await client.auth.getUser()).error, null);
+      await waiting(2 * AUTH_TIMEOUT_MS);
+      supabase.valid.delete("a");
+      await client.auth.getUser();
+      return writes.filter(({ name, value }) => value && name.includes("-kept-")).length;
+    }, (cases += 2) * 11 * 60_000);
+    // Supabase says that the other one is over too.
+    assert.equal(kept, 0);
+  });
+
+  // Next.js writes every line again for each one.
+  it("a visit and a sign-in write their cookies twice, and once more only after a renewal that was on its way", async () => {
+    for (const [what, kind, expected] of [["visit", "expired", 2], ["sign-in", undefined, 2], ["sign-in", "live", 2], ["sign-in", "expired", 3]] as const) {
+      const { value: times } = await timed(async () => {
+        const [a, b] = [await issue("a", kind ?? "live"), await issue("b", "live")];
+        supabase.start([a], "families");
+        let times = 0;
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          if (String(input).includes("grant_type=refresh")) await waiting(1000);
+          if (!String(input).includes("grant_type=password")) return supabase.fetch(input, init);
+          supabase.add(b);
+          return Response.json(bodyOf(b));
+        };
+        const { client } = clientWith(kind ? a.cookies : [], { fetch, store: { setAll: () => void times++ } });
+        await (what === "visit" ? client.auth.getSession() : client.auth.signInWithPassword({ email: "someone@example.com", password: "x" }));
+        await waiting(2000);
+        return times;
+      }, ++cases * 11 * 60_000);
+      assert.equal(times, expected, `${what}, ${kind}`);
+    }
+  });
+
+  it("a session Supabase did not say of whether it is over is kept, although a site asked whose it is", async () => {
+    for (const [status, code] of [[500, "unexpected_failure"], [429, "over_request_rate_limit"], [403, "bad_jwt"], [403, "session_not_found"]] as const) {
+      const { value: kept } = await timed(async () => {
+        // Its token runs out after the question.
+        const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "live", { life: 95 })];
+        supabase.start([other, own], "families");
+        const { client, writes } = clientWith([...other.cookies, ...own.cookies], { answer: (path) => (path === "user" ? Response.json({ code, message: "x" }, { status }) : undefined) });
+        await client.auth.getUser(other.token);
+        await waiting(10_000);
+        assert.ok((await client.auth.getSession()).data.session);
+        return idsOf(writes.filter(({ value }) => value)).includes("b");
+      }, (cases += 2) * 11 * 60_000);
+      assert.equal(kept, code !== "session_not_found", code);
+    }
+  });
+
+  it("a renewal answered in the last millisecond asks about no other session", async () => {
+    for (const [left, expected] of [[1, 0], [100, 1]] as const) {
+      const { value: { asked, kept } } = await timed(async () => {
+        const [other, own] = [await issue("b", "live", { user: "someone-else" }), await issue("a", "expired")];
+        supabase.start([other, own], "families");
+        let asked = 0;
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+          if (String(input).includes("/token")) await waiting(AUTH_TIMEOUT_MS - left);
+          if (String(input).endsWith("/user")) asked++;
+          return supabase.fetch(input, init);
+        };
+        const { client, writes } = clientWith([...other.cookies, ...own.cookies], { fetch });
+        await client.auth.getSession();
+        return { asked, kept: idsOf(writes.filter(({ value }) => value)).includes("b") };
+      }, (cases += 2) * 11 * 60_000);
+      assert.deepEqual([asked, kept], [expected, true], `${left} ms left`);
+    }
   });
 
   it("a renewal and what it asks about the others take a limit, whatever the site asks meanwhile", async () => {
@@ -525,7 +666,8 @@ describe("a call of the site while others of the same client are on their way", 
 
   // supabase-js tells of them before it ends them, and whoever listens may be awaited there.
   it("a sign-out where supabase-js tells of refreshSession(), or that where it tells of a sign-out, does not wait for the other", async () => {
-    for (const kind of ["live", "expired"] as const) for (const isOutside of [true, false]) for (const withToken of [false, true]) {
+    // The first call of a client has read no cookie yet, which says whose the token is.
+    for (const kind of ["live", "expired"] as const) for (const isOutside of [true, false]) for (const withToken of [false, true]) for (const isFirst of [false, true]) {
       const { value: { error, took } } = await timed(async () => {
         const a = await issue("a", kind);
         supabase.start([a], "families");
@@ -546,7 +688,7 @@ describe("a call of the site while others of the same client are on their way", 
         const renew = () => client.auth.refreshSession(withToken ? { refresh_token: its } : undefined);
         const leave = () => client.auth.signOut({ scope: "local" });
         let other: Promise<{ error: unknown }> | undefined;
-        its = (await client.auth.getSession()).data.session!.refresh_token;
+        if (!isFirst) its = (await client.auth.getSession()).data.session!.refresh_token;
         client.auth.onAuthStateChange(async (event, session) => {
           its = session?.refresh_token ?? its;
           if (event === (isOutside ? "SIGNED_OUT" : "TOKEN_REFRESHED")) await (other ??= isOutside ? renew() : leave());
@@ -556,7 +698,7 @@ describe("a call of the site while others of the same client are on their way", 
         const inside = await other!;
         return { error: (isOutside ? answer : inside).error, took: Date.now() - start };
       }, ++cases * 11 * 60_000);
-      const what = `${kind}, ${isOutside ? "a sign-out outside" : "the renewal outside"}${withToken ? ", with its token" : ""}`;
+      const what = `${kind}, ${isOutside ? "a sign-out outside" : "the renewal outside"}${withToken ? ", with its token" : ""}${isFirst ? ", first of all" : ""}`;
       assert.deepEqual([error, [...supabase.valid.keys()]], [null, []], what);
       assert.ok(took <= 1000, `${what}: ${took} ms`);
     }
