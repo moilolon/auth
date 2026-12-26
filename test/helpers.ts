@@ -155,7 +155,8 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
       return own.apply(this, args).finally(() => void checking--);
     } as never);
   });
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + later });
+  // `start` gave the time of the machine back, also inside `withClock`.
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + later + (isStill ? secondsAhead * 1000 : 0) });
   mocks.push(mock.method(performance, "now", () => Date.now()) as never);
   // When each timer is due, to go straight to the next one.
   const due = new Map<unknown, number>();
@@ -226,7 +227,7 @@ function idle(): void {
 // Lets the clocks go on again, while they stand still: `timed` has one of its own.
 let start: (() => void) | undefined;
 function stop(): void {
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + secondsAhead * 1000 });
   const now = mock.method(performance, "now", () => Date.now());
   start = () => {
     now.mock.restore();
