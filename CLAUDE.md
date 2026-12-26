@@ -260,7 +260,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   one gives way to it: supabase-js may begin a renewal by itself when the client is made, and its answer
   came after the sign-in and wrote the old session over the new one (`RefreshState.signedIn`,
   `isOutdated`). A renewal answered while a sign-in is on its way waits for it (`signingIn`, inside its own
-  limit), or supabase-js, which keeps one session, could lose the new one before writing it. And it may save the
+  limit), or supabase-js, which keeps one session, could lose the new one before writing it. When Supabase refuses that
+  sign-in, the call returns once what the renewal gave is written (`RefreshState.unwritten`), or the route would answer
+  with the token before. And it may save the
   new one twice, for the two of them, as when the keys take longer than `PATIENCE`: the writes of a client go one
   after another (`inTurn`), and the second one leaves the copy too. It may also be the new one that is
   renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
@@ -273,7 +275,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   used, and a day later nobody could end that session with it. **When that renewal is still on its way,** as in a
   route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
   signs in then waits for the renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
-  So the call may take until 5 s after the client was made, when it would have been answered before. A route that gives
+  So the call may take until 5 s after the client was made, when it would have been answered before. Behind `proxy.ts`
+  too, when the renewal hung there: the client begins it again, and the request takes 10 s. And on a host whose clock
+  is an hour or more ahead that renewal may be the one of the new session, which supabase-js begins as soon as it is
+  written over another: the call waits for that one, also when nothing was renewing the one before. A route that gives
   up on it sooner answers with the new session all the same, and the one before is kept with its old token. With no
   renewal on its way it waits for nothing. The call returns once all that the client is writing is written
   (`saving`): supabase-js may save the new session for that renewal, and not for the sign-in. And where the
