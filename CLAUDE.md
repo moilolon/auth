@@ -269,23 +269,33 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   has read the session it begins with waits for that (`started`): it may be removing it, and supabase-js would
   return before the new one is written. That wait has no limit of its own, or a process that was busy for longer
   than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
-  writes nothing, and its session is kept with the others (`setAll`). And where the browser may not lose
-  the others (`isLosing`: through `cookies()` when the one read is over, or without `AUTH_COOKIE_DOMAIN`)
-  the visit ends none and asks about none.
+  writes nothing, and its session is kept with the others (`RefreshState.renewed`): the token its cookies have was
+  used, and a day later nobody could end that session with it. **When that renewal is still on its way,** as in a
+  route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
+  signs in then waits for the renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
+  So the call may take until 5 s after the client was made, when it would have been answered before. A route that gives
+  up on it sooner answers with the new session all the same, and the one before is kept with its old token. With no
+  renewal on its way it waits for nothing. The call returns once all that the client is writing is written
+  (`saving`): supabase-js may save the new session for that renewal, and not for the sign-in. And where the
+  browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or without
+  `AUTH_COOKIE_DOMAIN`) the visit ends none and asks about none.
   **A sign-in and a sign-out of one client go one after the other** (`after`), in the order they were called: at
   once, the sign-out removed the cookies of a session it had not seen. The second waits for the first no longer than
   that one may take, from when its turn came, and then has its own time: 5 s for a sign-in, which has no limit but
   is given up on then, and 10 s for a sign-out. So any number of them go in order, and each waits for all before it.
   So a route that gives up on a sign-in after 3 s and signs out waits 2 s more, and none after 5. Nothing says that
   the route no longer wants it: supabase-js takes no `signal` there. A session that comes of it before the sign-out
-  ends is ended too, in a time of its own (up to 5 s more); one that comes later is written, and the visitor is
-  signed in, as in 0.1.7.
+  removes the cookies is ended too, in a time of its own (up to 5 s more), and what was still to be written of it is
+  not (`closed`); one that comes later is written, and the visitor is signed in, as in 0.1.7.
     - Which calls are sign-ins is known by their names (`isSignIn`), and not by what they ask (`givesSession`): the
       turn is given when they are called, before they ask anything, and nothing says later which call a request is of.
       The names are a pattern, so that a new `signIn…` or `verify…` is in it, and a test of `sign-ins` calls all that
       supabase-js has and fails when one that asks for a session does not take its turn.
-    - `refreshSession()` takes none, nor with the token of the session there is (`isRenewal`): it gives no other, and a
-      sign-out awaited where supabase-js tells of it, or it where that tells of a sign-out, would wait for a limit.
+    - `refreshSession()` takes none, nor with the token of the session there is, which the cookies say, also to the
+      first call of a client (`isOwnToken`): it gives no other, and a sign-out awaited where supabase-js tells of it, or
+      it where that tells of a sign-out, would wait for a limit. So with a sign-out called at once both run at the same
+      time, and it may return «Refresh Token Not Found», as the sign-out has ended its session. That one is over in
+      any case.
 - **The copy of the session.** Every sign-in keeps one of the session it writes. So does a visit, of the one it
   renews, when it drops others, when it writes for the domain a session no cookie with the mark had (the first
   renewal of one of 0.1.7, or of one of this host alone), and when it renews one long before its time (`isEarly`),
@@ -412,11 +422,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase
       shortens it.
     - **A refresh token Supabase has deleted,** a day after it was used, in a project that does so: the answer
-      (`refresh_token_not_found`) is the one for a session that is over. So where the only cookie of a session the
-      browser sends is that old, and another host has it renewed in a cookie of its own alone, which this one does not
-      see, a sign-out gives no error and the session stays valid. A visit before it does the same: it removes the
-      cookie. As in 0.1.7. An error would be false for every session that ended elsewhere more than a day before, which
-      is what that answer means nearly always. It closes with the cookies of one host alone.
+      (`refresh_token_not_found`) is the one for a session that is over. So where that is the only token the browser
+      sends of a session that goes on, a sign-out gives no error and the session stays valid. A visit before it does
+      the same: it removes the cookie. An error would be false for every session that ended elsewhere more than a day
+      before, which is what that answer means nearly always. As in 0.1.7, there are three ways to get there:
+        - another host has the session renewed in a cookie of its own alone, which this one does not see. It closes
+          with the cookies of one host alone;
+        - a renewal wrote nothing to the browser, as in a server component of a route without `proxy.ts` (below), or
+          when that route gives up on a sign-in before it is answered. It closes with `proxy.ts` on every route;
+        - Supabase renewed the session and its answer never came, or not in time. Nobody has the new token, so nothing
+          here closes it.
     - **A planted cookie with an old refresh token of the visitor, when it is the one read** and its
       token has run out: the renewal sends it, and Supabase ends the visitor's session. Nothing in the
       cookie says whose the refresh token is. Whoever has it can send it to Supabase with no cookie.
@@ -493,7 +508,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       late. So update first the site that signs people in (home) and never put it back to an older version while
       the others have this one; it closes with every site updated.
     - **A renewal that wrote nothing to the browser** (the route answered before it ended, as with one that
-      supabase-js began by itself) leaves there the token before, which Supabase still takes. As in 0.1.7.
+      supabase-js began by itself) leaves there the token before, which Supabase still takes: for a day, where it
+      deletes them. As in 0.1.7.
     - **A sign-out may take 10 s,** as in 0.1.7, when the token of any of the sessions has expired, not
       only of the one read, and its renewal and its sign-out both come just in time: with one limit for
       the two, a slow renewal would leave the session valid. And up to 5 s more when the same client was signing
