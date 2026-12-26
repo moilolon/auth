@@ -1225,10 +1225,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // And when Supabase refuses it, the renewal, which waited for that answer, is written after: the route would
   // answer without the token it gave.
   async function saved<T>(answer: Promise<T>): Promise<T> {
-    await answer;
+    const result = await answer;
     if (state.unwritten) await by(state.unwritten.done, performance.now() + timeoutMs);
     await saving;
-    return answer;
+    return result;
   }
   const client = createServerClient(url, config.publishableKey, {
     cookieOptions: cookieOptions(config),
