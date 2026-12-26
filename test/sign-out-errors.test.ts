@@ -16,9 +16,12 @@ import {
   sessionCookie,
   sessionsAtSupabase,
   signToken,
+  standStill,
   SUPABASE_URL,
   testConfig,
 } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -30,7 +33,7 @@ afterEach(() => {
 });
 
 /** Signs out from a browser that sends those cookies. */
-async function signOut(cookies: { name: string; value: string }[], scope?: "local") {
+async function signOut(cookies: { name: string; value: string }[], scope?: "global" | "local" | "others") {
   const cookie = cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
   const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
   return createRouteClient(request, NextResponse.json(null)).auth.signOut(scope && { scope });
@@ -40,7 +43,7 @@ describe("a sign-out whose renewal is refused", () => {
   // [status, body, whether the session is over]
   const answers: [number, Record<string, unknown>, boolean][] = [
     [400, { code: "refresh_token_not_found", message: "Invalid Refresh Token: Refresh Token Not Found" }, true],
-    [400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }, true],
+    [400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }, false],
     [400, { code: "session_expired", message: "Invalid Refresh Token: Session Expired" }, true],
     [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, true],
     [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, true],
@@ -73,9 +76,16 @@ describe("a sign-out whose renewal is refused", () => {
   it("says so when a client signs out, gets another session of the same person and cannot end it", async () => {
     const key = await makeKey();
     const [first, second] = [await signToken(key, { session_id: "a" }), await signToken(key, { session_id: "b" })];
+    let isOver = false;
     const supabase = fakeSupabase({
       token: () => json(200, decodeCookie(sessionCookie(second).value)),
-      logout: (token) => (token === first ? new Response(null, { status: 204 }) : json(429, {})),
+      logout: (token) => {
+        if (token !== first) return json(429, {});
+        // Once it is over, no call with its token ends the others of that person.
+        if (isOver) return json(403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" });
+        isOver = true;
+        return new Response(null, { status: 204 });
+      },
     });
     const { store } = memoryStore([sessionCookie(first)]);
     const { client } = createSessionClient(testConfig(), store, { fetch: supabase.fetch });
@@ -84,8 +94,7 @@ describe("a sign-out whose renewal is refused", () => {
     assert.equal((await client.auth.signOut()).error?.status, 429);
   });
 
-  it("says nothing when proxy.ts was refused the renewal: there is no session left to find", async (t) => {
-    // The README says so. supabase-js takes any refusal for the end of the session.
+  it("revokes the session when proxy.ts was refused the renewal for a reason that is not the session", async (t) => {
     const supabase = await sessionsAtSupabase();
     const session = await supabase.issue("a", "expired");
     const url = "https://moilolon.com/logout";
@@ -94,23 +103,88 @@ describe("a sign-out whose renewal is refused", () => {
       t.mock.method(globalThis, "fetch", async () => json(status, { message: "Refused" }));
       const cookie = session.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
       const request = forwarded(url, await updateSession(new NextRequest(url, { headers: { cookie } })));
-      const fetch = t.mock.method(globalThis, "fetch", supabase.fetch);
+      t.mock.method(globalThis, "fetch", supabase.fetch);
       assert.equal((await createRouteClient(request, NextResponse.json(null)).auth.signOut()).error, null);
-      assert.equal(fetch.mock.callCount(), 0);
-      assert.deepEqual([...supabase.valid.keys()], ["a"]);
+      assert.deepEqual(supabase.revoked, ["a"]);
     }
   });
 
-  it("says nothing when it is the sign-out that is refused: supabase-js takes it for done", async (t) => {
-    // The README says so: with a publishable key that is refused, nothing is revoked.
-    const supabase = await sessionsAtSupabase();
-    const session = await supabase.issue("a", "live");
-    for (const status of [401, 403, 404]) {
-      supabase.start([session]);
-      t.mock.method(globalThis, "fetch", async () => json(status, { message: "Invalid API key" }));
-      assert.equal((await signOut(session.cookies)).error, null);
-      assert.deepEqual([...supabase.valid.keys()], ["a"]);
+});
+
+describe("a sign-out that is itself refused, which supabase-js takes for done", () => {
+  // [status, body, whether there is an error]
+  const answers: [number, Record<string, unknown>, boolean][] = [
+    [401, { message: "Invalid API key" }, true],
+    [403, { message: "Forbidden" }, true],
+    [404, { message: "no Route matched with those values" }, true],
+    [403, { code: "user_banned", message: "User is banned" }, true],
+    [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, false],
+    [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, false],
+  ];
+  for (const [status, body, told] of answers) {
+    for (const scope of ["global", "local", "others"] as const) {
+      it(`${told ? "says so" : "says nothing"}: ${status} ${body.code ?? "without a code"} (${scope})`, async (t) => {
+        const supabase = await sessionsAtSupabase();
+        const session = await supabase.issue("a", "live");
+        t.mock.method(globalThis, "fetch", async () => json(status, body));
+        const { error } = await signOut(session.cookies, scope);
+        assert.deepEqual(error && [error.name, error.status, error.message], told ? ["AuthApiError", status, body.message] : null);
+      });
     }
+  }
+
+  // Supabase says that it is done with a 204 and nothing else: a page of a gateway may be a 200.
+  for (const scope of ["global", "local", "others"] as const) {
+    it(`says so: a 200 (${scope})`, async (t) => {
+      const supabase = await sessionsAtSupabase();
+      const session = await supabase.issue("a", "live");
+      t.mock.method(globalThis, "fetch", async () => new Response("<h1>Hello</h1>"));
+      assert.match((await signOut(session.cookies, scope)).error?.message ?? "", /not one of Supabase/);
+    });
+  }
+
+  // A forged cookie and a mix of chunks get this, and so does a good session whose token Supabase no
+  // longer takes: it ran out on the way or by another clock, or its key was revoked. Its refresh token
+  // says which. [what the renewal gets, the sign-out with its token, the error, whether it is revoked]
+  const renewals: [string, () => Response | undefined, number, string | undefined, boolean][] = [
+    ["is renewed and revoked", () => undefined, 204, undefined, true],
+    ["is renewed, and the new token is refused as well", () => undefined, 403, "invalid JWT", false],
+    ["is over", () => json(400, { code: "refresh_token_not_found", message: "Not Found" }), 204, undefined, false],
+    ["had its refresh token used", () => json(400, { code: "refresh_token_already_used", message: "Already Used" }), 204, "Already Used", false],
+    ["may be valid, as the renewal gets a 429", () => json(429, { code: "over_request_rate_limit", message: "Too many" }), 204, "Too many", false],
+    ["may be valid, as the renewal gets a 5xx", () => json(500, { message: "Down" }), 204, "Down", false],
+  ];
+  for (const scope of ["global", "local", "others"] as const) {
+    for (const [what, renewal, again, message, isRevoked] of renewals) {
+      it(`${message ? "says so" : "says nothing"}: bad_jwt, and the session ${what} (${scope})`, async (t) => {
+        const supabase = await sessionsAtSupabase();
+        const session = await supabase.issue("a", "live");
+        supabase.start([session]);
+        let signOuts = 0;
+        t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+          const url = String(args[0]);
+          if (url.includes("/auth/v1/logout") && (signOuts++ === 0 || again === 403)) return json(403, { code: "bad_jwt", message: "invalid JWT" });
+          return (url.includes("/auth/v1/token") ? renewal() : undefined) ?? supabase.fetch(...args);
+        });
+        const { error } = await signOut(session.cookies, scope);
+        assert.equal(error?.message, message);
+        assert.deepEqual(supabase.revoked, isRevoked && scope !== "others" ? ["a"] : []);
+        assert.ok(signOuts <= 2);
+      });
+    }
+  }
+
+  it("says so for one of two sessions, and nothing the next time, when it is not", async (t) => {
+    const key = await makeKey();
+    const [a, b] = [await signToken(key, { session_id: "a", sub: "a" }), await signToken(key, { session_id: "b", sub: "b" })];
+    let refused = true;
+    const logout = (token: string) => (refused && token === a ? json(401, { message: "No" }) : new Response(null, { status: 204 }));
+    t.mock.method(globalThis, "fetch", fakeSupabase({ logout }).fetch);
+    const cookie = [a, b].map((token) => `${COOKIE_NAME}=${sessionCookie(token).value}`).join("; ");
+    const { auth } = createRouteClient(new NextRequest("https://moilolon.com/logout", { headers: { cookie } }), NextResponse.json(null));
+    assert.equal((await auth.signOut()).error?.status, 401);
+    refused = false;
+    assert.equal((await auth.signOut()).error, null);
   });
 });
 
@@ -130,8 +204,9 @@ describe("a sign-out from two live sessions, when Supabase fails for one", () =>
       for (const order of ["first", "last"]) {
         it(`${over ? "says nothing" : "says so"}: ${what}, ${status || "network error"}, the ${order}`, async (t) => {
           const key = await makeKey();
-          const good = await signToken(key, { ...ended, jti: 1 });
-          const bad = await signToken(key, { ...failed, jti: 2 });
+          const exp = Math.floor(Date.now() / 1000) + 3600; // Of one session, neither is the newest.
+          const good = await signToken(key, { ...ended, exp, jti: 1 });
+          const bad = await signToken(key, { ...failed, exp, jti: 2 });
           const supabase = fakeSupabase({
             logout: async (token) => {
               if (token === good) return new Response(null, { status: 204 });

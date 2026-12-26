@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { NextRequest } from "next/server.js";
 import { NEXT_HEADER, updateSession } from "../src/next.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, SUPABASE_URL } from "./helpers.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, sessionCookie, signToken, standStill, SUPABASE_URL } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -33,14 +35,15 @@ describe("the cookies updateSession forwards after a renewal", () => {
   const cases: [string, "session" | "junk" | undefined][] = [
     ["the renewed one, when it was the only session", undefined],
     ["the renewed one, when the other cookie of its name held no session", "junk"],
-    ["those the browser sent and then the renewed one, when it sent two sessions", "session"],
+    ["the renewed one, and the other one in a cookie of its own, when it sent two", "session"],
   ];
   for (const [what, first] of cases) {
     it(what, async () => {
       const key = await makeKey();
       const exp = expiredAt();
-      const read = sessionCookie(await signToken(key, { exp, session_id: "read" })).value;
-      const other = first === "session" ? sessionCookie(await signToken(key, { session_id: "other" })).value : first;
+      const read = sessionCookie(await signToken(key, { exp, session_id: "read" }), { of_domain: true }).value;
+      const token = await signToken(key, { session_id: "other" });
+      const other = first === "session" ? sessionCookie(token).value : first;
       const access_token = await signToken(key, { session_id: "read" });
       const supabase = fakeSupabase({
         keys: [key],
@@ -51,8 +54,14 @@ describe("the cookies updateSession forwards after a renewal", () => {
       const response = await updateSession(request, { fetch: supabase.fetch });
       const pairs = response.headers.get("x-middleware-request-cookie")?.split("; ") ?? [];
       const values = pairs.filter((pair) => pair.startsWith(`${COOKIE_NAME}=`)).map((pair) => pair.slice(COOKIE_NAME.length + 1));
-      assert.equal(decodeCookie(values.pop() ?? "").refresh_token, "refresh-token-2");
-      assert.deepEqual(values, first === "session" ? [other, read] : []);
+      assert.deepEqual(values.map((value) => decodeCookie(value).refresh_token), ["refresh-token-2"]);
+      const kept = pairs.filter((pair) => pair.startsWith(`${COOKIE_NAME}-kept-`)).map((pair) => pair.split("=")[1]);
+      const pairOf = (value: string) => [decodeCookie(value).access_token, decodeCookie(value).refresh_token].join(".");
+      const both = first === "session" ? [pairOf(other ?? ""), `${access_token}.refresh-token-2`] : [];
+      assert.deepEqual(kept, both);
+      // The browser gets the one it would lose, and what a visit to another host may write over.
+      const set = setCookies(response).filter((line) => line.startsWith(`${COOKIE_NAME}-kept-`));
+      assert.deepEqual(set.map((line) => line.split(/[=;]/)[1]), both);
       assert.deepEqual(pairs.filter((pair) => pair.startsWith("theme=")), ["theme=a%3Bb"]);
     });
   }

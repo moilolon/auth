@@ -1,0 +1,375 @@
+// What a visit does with the sessions it takes from the session cookies: which one the visitor goes on
+// with, which it ends, which it keeps and in what, and how many calls that is. From every state of two
+// sessions it is in `sign-out-visits`, over many renewals in `sign-out-renewals` and with two hosts in
+// `sign-out-hosts`.
+import assert from "node:assert/strict";
+import { after, before, describe, it, mock } from "node:test";
+import { AUTH_TIMEOUT_MS } from "../src/client.ts";
+import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
+import { cookieValueOf, keptCookiesOf, keptSessions, storedSessions, type Cookie } from "../src/stored-session.ts";
+import { COOKIE_NAME, forge, hang, json, standStill, SUPABASE_URL, timed, type HeldSession } from "./helpers.ts";
+import { clientWith, idsOf, KEPT, ofDomain, SIGNED_OUT, SOMEONE_ELSE, supabase, visit, type Answer } from "./visit-harness.ts";
+
+standStill();
+
+before(() => void mock.method(console, "error", () => {})); // supabase-js prints each renewal that fails.
+after(() => mock.restoreAll());
+
+const [a, b, dead, over] = [
+  await supabase.issue("a", "expired"),
+  await supabase.issue("b", "live"),
+  await supabase.issue("b", "dead"),
+  await supabase.issue("a", "dead"),
+];
+const [expiredB, theirs] = [await supabase.issue("b", "expired", { ago: 90 }), await supabase.issue("b", "live", { user: SOMEONE_ELSE })];
+const [lower, lowerTheirs] = [await supabase.issue("a", "live"), await supabase.issue("a", "live", { user: SOMEONE_ELSE })];
+const [closed, closedLower] = [await supabase.issue("b", "closed"), await supabase.issue("a", "closed")];
+
+describe("a visit that takes the cookies of another session", () => {
+  // [the one read, the other, the call about the other, what is kept besides the one read, what ends]
+  const cases: [HeldSession, HeldSession, string[], string[], string[]][] = [
+    [expiredB, lower, ["logout"], [], ["a"]],
+    [a, b, ["user"], ["b"], []],
+    [a, theirs, ["user"], ["b"], []],
+    [expiredB, lowerTheirs, ["user"], ["a"], []],
+    [a, expiredB, [], ["b"], []],
+    [expiredB, a, [], ["a"], []],
+    [a, closed, ["user"], [], []],
+    [expiredB, closedLower, ["logout"], [], []],
+  ];
+  it("ends it if its id is the lesser one, its token is good and it is of the same person, or keeps it", async () => {
+    for (const [read, other, calls, keeps, ends] of cases) {
+      const what = `${read.id}, then ${other.kind} ${other.id} of ${other.user}`;
+      const { kept, paths, who } = await visit([other, read]);
+      assert.deepEqual([who, paths, supabase.revoked], [read.id, ["token", ...calls], ends], what);
+      // The one read is kept too: another host may write over the cookie of the domain.
+      assert.deepEqual(idsOf(kept).sort(), [read.id, ...keeps].sort(), what);
+      const copy = keptSessions([kept], SUPABASE_URL).find(({ id }) => id === read.id);
+      assert.ok(copy && !supabase.isSpent(copy.refreshToken) && supabase.isPair(copy), what);
+    }
+  });
+
+  it("asks about eight at most", async () => {
+    const many = await Promise.all(Array.from({ length: 12 }, (_, i) => supabase.issue(`${i}`, "live")));
+    const { paths } = await visit([...many, a]);
+    assert.deepEqual([paths.length, supabase.revoked.length, supabase.valid.size], [9, 8, 5]);
+  });
+
+  it("keeps it, and the visitor is the same, when what it asks fails", async () => {
+    const failures: Record<string, () => Response | Promise<Response>> = {
+      "a 429": () => json(429, { code: "over_request_rate_limit" }),
+      "a 500": () => json(500, {}),
+      "a 403 of a hook": () => json(403, { code: "unknown" }),
+      "no JSON": () => new Response("<h1>Hello</h1>", { status: 404 }),
+      // Of somebody in between: Supabase says that a session is over with a 204, and of a user who it is.
+      "a 200 of a page": () => new Response("<h1>Hello</h1>"),
+      "a 200 with no user": () => json(200, {}),
+      "the network": () => { throw new TypeError("fetch failed"); },
+      "no answer": hang,
+    };
+    for (const [what, fails] of Object.entries(failures)) {
+      for (const [read, other] of [[expiredB, lower], [a, theirs]] as const) {
+        const { kept, who, took } = await visit([other, read], { answer: (path) => (path === "logout" || path === "user" ? fails() : undefined) });
+        assert.deepEqual([who, idsOf(kept).sort(), supabase.revoked], [read.id, ["a", "b"], []], what);
+        assert.ok(took <= AUTH_TIMEOUT_MS, `${what}: ${took} ms`);
+      }
+    }
+  });
+
+  it("that drops none makes no more calls and writes no more", async () => {
+    const older = await supabase.issue("a", "expired", { ago: 4000 });
+    // But for an older copy, once a mark says which cookie is of the domain: that one goes, or it would
+    // stay in the cookie of this host alone.
+    const cases = [[[ofDomain(a)], [COOKIE_NAME], 0], [[older, ofDomain(a)], [COOKIE_NAME, `${COOKIE_NAME} `], 0], [[a], [COOKIE_NAME], 1], [[older, a], [COOKIE_NAME], 1]] as const;
+    for (const [sent, written, copies] of cases) {
+      const { paths, writes, kept } = await visit([...sent], { known: [older, a] });
+      assert.deepEqual([paths, writes.filter(({ name }) => !name.startsWith(KEPT)).map(({ name }) => name)], [["token"], written]);
+      // The first time it is written for the domain the other hosts may not know of it yet.
+      assert.deepEqual(idsOf(kept), copies ? ["a"] : []);
+    }
+  });
+
+  it("removes the copy it kept once it is not the newest, and writes another one only beside another session", async () => {
+    const older = await supabase.issue("a", "expired", { ago: 4000 });
+    const copy = await keptCookiesOf(storedSessions([older.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+    const { writes } = await visit([...copy, ofDomain(a)], { known: [older, a] });
+    assert.deepEqual(writes.filter(({ name }) => name.startsWith(KEPT)).map(({ name, value }) => [name, value]), [[copy[0]?.name, ""]]);
+  });
+
+  it("keeps it where it may not lose it, and no copy", async () => {
+    // Through `cookies()`, when the one read is over, the other may still be there.
+    const store = { keepsHostOnly: true };
+    const exception = await visit([theirs, over], { store });
+    assert.deepEqual([idsOf(exception.kept), exception.paths], [["b"], ["token"]]);
+    assert.ok(exception.writes.every(({ name }) => !name.endsWith(" ")));
+    // When it is renewed the browser goes on with it, and only with it.
+    const renewed = await visit([b, ofDomain(a)], { store, known: [a, b] });
+    assert.ok(renewed.writes.some(({ name, value }) => name === `${COOKIE_NAME} ` && value === ""));
+    // Without a domain, the other one is of a domain this site does not write.
+    const noDomain = await visit([b, a], { domain: "" });
+    assert.deepEqual([idsOf(noDomain.kept), noDomain.paths], [["b"], ["token"]]);
+  });
+
+  it("keeps nothing where nothing can be written, as in a server component", async () => {
+    const { kept, paths, who } = await visit([b, a], { store: { setAll: () => false } });
+    assert.deepEqual([kept, paths, who, supabase.revoked], [[], ["token"], "a", []]);
+  });
+
+  // Supabase ends a session when an old refresh token of it comes back.
+  it("does not send an old refresh token of the visitor that is planted beside a token of somebody else", async () => {
+    const [older, newer] = [await supabase.issue("a", "expired", { ago: 4000 }), a];
+    const [mine, other] = [older, theirs].map(({ cookies }) => storedSessions([cookies], SUPABASE_URL)[0]!);
+    const expiredTheirs = storedSessions([(await supabase.issue("b", "expired", { user: SOMEONE_ELSE })).cookies], SUPABASE_URL)[0]!;
+    for (const token of [other!, expiredTheirs]) {
+      const planted = { name: COOKIE_NAME, value: cookieValueOf({ ...token, refreshToken: mine!.refreshToken }) };
+      const { who, paths } = await visit([planted, ...newer.cookies], { known: [await supabase.issue("a", "expired", { ago: 9000 }), older, newer, theirs] });
+      assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", token === other ? ["token", "user"] : ["token"], true]);
+    }
+  });
+});
+
+// The process forgets the signing keys after ten minutes: each of these begins later than the last one.
+let aged = 0;
+describe("the session the visitor goes on with", () => {
+  it("is, of two copies of one, the newest that Supabase signed, wherever it is", async () => {
+    const [oldest, older] = [await supabase.issue("a", "expired", { ago: 9000 }), await supabase.issue("a", "expired", { ago: 4000 })];
+    const { kept } = await visit([b, a]);
+    const copy = kept.filter((cookie) => idsOf([cookie])[0] === "a");
+    // As another host left them: in the other cookie, or only kept.
+    const live = await supabase.issue("a", "live");
+    for (const [sent, calls] of [[[a, oldest], ["token"]], [[live, oldest], []]] as const) {
+      const { who, paths } = await visit([...sent], { known: [oldest, older, sent[0]] });
+      assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", calls, true]);
+    }
+    supabase.start([a, b], "families");
+    const { client, paths } = clientWith([...copy, ...oldest.cookies]);
+    assert.deepEqual([(await client.auth.getClaims()).data?.claims.session_id, paths], ["a", []]);
+  });
+
+  // Supabase takes the refresh token before the last one, and another host may be sending it now.
+  it("is the older of two copies when both need a renewal, unless the newer one is of the whole domain", async () => {
+    const older = await supabase.issue("a", "expired", { ago: 4000 });
+    const mine = storedSessions([a.cookies], SUPABASE_URL)[0]!;
+    // As a kept copy is: with two hosts at once, the cookie of the domain may be of the one that ended first.
+    const copy = await keptCookiesOf(mine, SUPABASE_URL);
+    const between = await supabase.issue("a", "expired", { ago: 2000 });
+    for (const [newer, isOlderSent, known] of [
+      [a.cookies, true, [older, a]],
+      [[ofDomain(a)], false, [older, a]],
+      [copy, false, [older, a]],
+      [[...copy, ofDomain(between)], false, [older, between, a]],
+      [[...copy, ...a.cookies], false, [older, a]],
+    ] as const) {
+      const { who, writes, paths } = await visit([...newer, ...older.cookies], { known: [...known] });
+      const renewed = storedSessions([writes.filter(({ name }) => !name.endsWith(" "))], SUPABASE_URL)[0]!;
+      // To the older one Supabase gives the refresh token it gave before.
+      assert.deepEqual([who, paths, renewed.refreshToken === mine.refreshToken, renewed.isOfDomain], ["a", ["token"], isOlderSent, true]);
+    }
+  });
+
+  it("is not a forged one that says to be newer, nor one that supabase-js cannot read", async () => {
+    const session = storedSessions([a.cookies], SUPABASE_URL)[0]!;
+    const broken = { name: COOKIE_NAME, value: JSON.stringify({ ...JSON.parse(cookieValueOf(session)), user: true }) };
+    for (const planted of [forge(a, 7200), [broken]]) {
+      const { who, paths } = await visit([...planted, ...a.cookies], { known: [a] });
+      assert.deepEqual([who, paths], ["a", ["token"]]);
+    }
+  });
+
+  // Such a token names no key of the project's, so only Supabase can say that it is none of its own.
+  for (const [what, header] of Object.entries({ "no key": { alg: "RS256" }, "a secret": { alg: "HS256", kid: "k1" }, "no algorithm": { alg: "none" } })) {
+    it(`is the good one under a forged one that names ${what}, whether or not the process has the keys`, async () => {
+      for (const hasTheKeys of [true, false]) {
+        const { value: { who, writes } } = await timed(async () => {
+          const good = await supabase.issue("b", "live");
+          supabase.start([good], "families");
+          // As another visit of the same process: two copies of one session make it ask for the keys.
+          if (hasTheKeys) await clientWith([...good.cookies, ...(await supabase.issue("b", "expired", { ago: 4000 })).cookies]).client.auth.getClaims();
+          const { client, writes } = clientWith([...good.cookies, ...forge(lower, 7200, { header })]);
+          return { value: undefined, who: (await client.auth.getClaims()).data?.claims.session_id, writes };
+        }, ++aged * 11 * 60_000);
+        assert.deepEqual([who, writes], ["b", []], hasTheKeys ? "with the keys" : "without them");
+      }
+    });
+  }
+
+  it("is another one of the same person when the one read is over", async () => {
+    // One with a good token is asked about, as it may have been signed out from another device.
+    for (const [other, calls] of [[b, ["token", "user"]], [expiredB, ["token", "token"]]] as const) {
+      const { who, paths, writes } = await visit([other, over]);
+      assert.deepEqual([who, paths, supabase.revoked], ["b", calls, []]);
+      const cookie = writes.findLast(({ name }) => name === COOKIE_NAME);
+      assert.equal(storedSessions([[cookie!]], SUPABASE_URL)[0]?.id, "b");
+    }
+    // Kept by an earlier visit, too.
+    const kept = await keptCookiesOf(storedSessions([b.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+    assert.equal((await visit([...kept, over], { known: [b, over] })).who, "b");
+  });
+
+  it("is none, and never one of somebody else or a forged one, when there is no other", async () => {
+    for (const [sent, ids] of [[[theirs, over], ["b"]], [[dead, over], []]] as const) {
+      const { who, kept, writes } = await visit([...sent]);
+      assert.deepEqual([who, idsOf(kept)], [undefined, ids]);
+      assert.equal(writes.findLast(({ name }) => name === COOKIE_NAME)?.value, "");
+    }
+    assert.equal((await visit([...forge(b, 7200), ...over.cookies], { known: [over] })).who, undefined);
+  });
+
+  it("is unknown, and the cookies stay, when the other one cannot be renewed now", async () => {
+    let renewals = 0;
+    const answer: Answer = (path) => (path === "token" && renewals++ > 0 ? json(429, { code: "over_request_rate_limit" }) : undefined);
+    const { who, writes } = await visit([expiredB, over], { answer });
+    assert.deepEqual([who, writes], [undefined, []]);
+  });
+});
+
+describe("a session that was signed out", () => {
+  const mark = (ids: string) => ({ name: SIGNED_OUT, value: ids });
+
+  it("is left by its id, for as long as an access token lasts, and by nothing else", async () => {
+    supabase.start([a, b], "families");
+    const { client, writes } = clientWith([...b.cookies, ...a.cookies]);
+    assert.equal((await client.auth.signOut()).error, null);
+    const left = [...new Map(writes.map((cookie) => [cookie.name, cookie])).values()].filter(({ value }) => value);
+    assert.deepEqual(left.map(({ name, value }) => [name, value.split(".").sort().join(".")]), [[SIGNED_OUT, "a.b"]]);
+    assert.deepEqual([left[0]?.options.maxAge, left[0]?.options.httpOnly, left[0]?.options.domain], [3600, true, ".moilolon.com"]);
+  });
+
+  // A visit that was still running wrote it after the sign-out, and its token would be good for an hour.
+  it("is nobody when a visit writes it back, and its cookies are removed once Supabase says it is over", async () => {
+    const { who, paths, writes, kept } = await visit([mark("x.b"), ...b.cookies], { known: [] });
+    assert.deepEqual([who, paths, kept], [undefined, ["user"], []]);
+    assert.equal(writes.findLast(({ name }) => name === COOKIE_NAME)?.value, "");
+  });
+
+  it("is nobody, and its cookies stay, while Supabase does not say", async () => {
+    for (const fails of [() => json(500, {}), hang]) {
+      const { who, writes } = await visit([mark("b"), ...b.cookies], { answer: (path) => (path === "user" ? fails() : undefined) });
+      assert.deepEqual([who, writes], [undefined, []]);
+    }
+  });
+
+  it("goes on when it is still valid, as anybody may plant that cookie, and nothing is written", async () => {
+    const { who, writes, paths } = await visit([mark("b"), ...b.cookies], { known: [b] });
+    assert.deepEqual([who, writes, paths], ["b", [], ["user"]]);
+    // With an expired token its renewal says it.
+    const renewed = await visit([mark("b"), ...expiredB.cookies], { known: [expiredB] });
+    assert.deepEqual([renewed.who, renewed.paths], ["b", ["token"]]);
+  });
+
+  it("is one of 32 at most, whatever the cookies say", async () => {
+    supabase.start([a], "families");
+    const ids = Array.from({ length: 200 }, (_, i) => `${i}`.padStart(64, "0")).join(".");
+    const { client, writes } = clientWith([mark(ids), ...a.cookies]);
+    await client.auth.signOut();
+    const value = writes.find(({ name, value }) => name === SIGNED_OUT && value)?.value ?? "";
+    assert.ok(value.split(".")[0] === "a" && value.length <= 32 * 37, `${value.length}`);
+  });
+
+  it("gives way to one somebody signed in with later", async () => {
+    const { who, paths } = await visit([mark("b"), ...(await supabase.issue("c", "live")).cookies, ...b.cookies], { known: [await supabase.issue("c", "live")] });
+    assert.deepEqual([who, paths], ["c", ["user", "user"]]);
+  });
+});
+
+describe("the time limit", () => {
+  it("holds for a sign-out from more sessions than it asks for without looking", async () => {
+    const many = await Promise.all(Array.from({ length: 12 }, (_, i) => supabase.issue(`${i}`, "live")));
+    supabase.start(many, "families");
+    const { client, writes } = clientWith(many.flatMap(({ cookies }) => cookies), { answer: hang });
+    const { value: { error }, took } = await timed(() => client.auth.signOut());
+    assert.ok(error && took <= AUTH_TIMEOUT_MS, `${error}, ${took} ms`);
+    assert.equal(writes.findLast(({ name }) => name === COOKIE_NAME)?.value, "");
+  });
+});
+
+describe("the cookie that keeps a session", () => {
+  it("has its two tokens and the attributes and the lifetime of a session cookie, and is not read", async () => {
+    const { kept: both, writes } = await visit([b, a]);
+    const kept = both.filter((cookie) => idsOf([cookie])[0] === "b");
+    const [session] = storedSessions([b.cookies], SUPABASE_URL);
+    assert.deepEqual(kept.map(({ value }) => value), [`${session?.accessToken}.${session?.refreshToken}`]);
+    assert.match(kept[0]?.name ?? "", /-kept-[0-9a-f]{16}$/);
+    assert.deepEqual(kept[0]?.options, writes.find(({ name, value }) => name === COOKIE_NAME && value)?.options);
+    assert.equal(kept[0]?.options.maxAge, 400 * 24 * 60 * 60);
+    assert.deepEqual(storedSessions([kept], SUPABASE_URL), []);
+    // Alone, it is nobody and asks for nothing.
+    const alone = await visit(kept, { known: [b] });
+    assert.deepEqual([alone.who, alone.paths, alone.writes], [undefined, [], []]);
+    // Written again when its session cookie is lost, as another host may be removing it, and not when it is not.
+    const next = await visit([...b.cookies, ...kept, ...a.cookies], { known: [a, b] });
+    assert.deepEqual(idsOf(next.kept).toSorted(), ["a", "b"]);
+    const later = await visit([...kept, ofDomain(a)], { known: [a, b] });
+    assert.deepEqual(idsOf(later.kept), []);
+  });
+
+  it("lasts as long as an access token when Supabase says that its refresh token had been used", async () => {
+    const answer: Answer = (path) => (path === "token" ? json(400, { code: "refresh_token_already_used", message: "Used" }) : undefined);
+    const { kept, who } = await visit([a], { answer });
+    assert.deepEqual([who, idsOf(kept), kept[0]?.options.maxAge], [undefined, ["a"], 3600]);
+  });
+
+  it("is in chunks when it is long", async () => {
+    const long = await supabase.issue("b", "live", { pad: 2100, user: SOMEONE_ELSE });
+    const { kept } = await visit([long, over]);
+    assert.deepEqual(kept.map(({ name }) => name.slice(-2)), [".0", ".1"]);
+    assert.ok(kept.every(({ value }) => value.length <= 3180));
+    assert.deepEqual(idsOf(kept), ["b"]);
+  });
+
+  it("has only the refresh token when there is no room for more, and a sign-out ends that session", async () => {
+    const many = await Promise.all(Array.from({ length: 12 }, (_, i) => supabase.issue(`${i}`, "live", { user: `person ${i}` })));
+    const { kept } = await visit([...many, ofDomain(a)], { known: [a, ...many] });
+    assert.ok(lengthOf(kept) <= MAX_KEPT_LENGTH, `${lengthOf(kept)}`);
+    const sessions = keptSessions([kept], SUPABASE_URL);
+    assert.ok(sessions.some(({ accessToken }) => accessToken === "") && sessions.some(({ accessToken }) => accessToken !== ""));
+    assert.deepEqual(sessions.map(({ id }) => id).filter((id) => id !== "a").sort(), many.map(({ id }) => id).sort());
+    supabase.start(many, "families");
+    const { client } = clientWith(kept);
+    assert.equal((await client.auth.signOut()).error, null);
+    assert.equal(supabase.valid.size, 0);
+  });
+
+  // The header has to have room for both until the next renewal.
+  // This host may have two session cookies, when nothing says which is of the domain, or another one, unseen here.
+  it("has only the refresh token when two session cookies as long would leave no room in the header", async () => {
+    for (const [size, isShort] of [[1500, false], [4000, true]] as const) {
+      const [one, other] = [await supabase.issue("a", "expired", { size }), await supabase.issue("b", "live", { size, user: SOMEONE_ELSE })];
+      for (const [sent, isKnown] of [[one.cookies, false], [[ofDomain(one)], true]] as const) {
+        const { kept, writes } = await visit([...other.cookies, ...sent], { known: [one, other] });
+        assert.deepEqual(keptSessions([kept], SUPABASE_URL).map(({ accessToken }) => accessToken === ""), [isShort, isShort]);
+        assert.equal(writes.some(({ name }) => name.endsWith(" ")), isKnown);
+      }
+    }
+  });
+
+  it("stays in the limit with the ones kept before, and when some do not fit the next sign-out says so", async () => {
+    const many = await Promise.all(Array.from({ length: 40 }, (_, i) => supabase.issue(`${i}`.padStart(36, "0"), "live", { user: `${i}`.padStart(36, "1") })));
+    const { kept } = await visit([...many, a]);
+    assert.ok(kept.some(({ name }) => name === `${KEPT}more`) && lengthOf(kept) <= MAX_KEPT_LENGTH, `${lengthOf(kept)}`);
+    const again = await visit([...many.flatMap(({ cookies }) => cookies), ...kept, ...a.cookies], { known: [a, ...many] });
+    const now = new Map([...kept, ...again.writes].filter(({ name }) => name.startsWith(KEPT)).map(({ name, value }) => [name, value]));
+    assert.ok(lengthOf([...now].map(([name, value]) => ({ name, value })).filter(({ value }) => value)) <= MAX_KEPT_LENGTH);
+    supabase.start(many, "families");
+    assert.match((await clientWith(kept).client.auth.signOut()).error?.message ?? "", /more sessions/);
+  });
+});
+
+it("a sign-out ends a session of which only the refresh token is left, as when its first chunk was written over", async () => {
+  const { refresh_token, expires_at } = JSON.parse(cookieValueOf(storedSessions([b.cookies], SUPABASE_URL)[0]!));
+  for (const [refreshToken, left] of [[refresh_token, 0], ["of-nobody", 1]] as const) {
+    supabase.start([b]);
+    const value = JSON.stringify({ access_token: "no token {", refresh_token: refreshToken, expires_at });
+    const { error } = await clientWith([{ name: COOKIE_NAME, value }]).client.auth.signOut();
+    assert.deepEqual([error, supabase.valid.size], [null, left]);
+  }
+});
+
+it("a sign-in keeps the session it replaces, for the next sign-out", async () => {
+  const [session] = storedSessions([(await supabase.issue("c", "live")).cookies], SUPABASE_URL);
+  const answer = { access_token: session?.accessToken, refresh_token: session?.refreshToken, token_type: "bearer", expires_in: 3600, user: { id: "x" } };
+  const { client, writes, paths } = await visit([b], { answer: (path) => (path === "token" ? json(200, answer) : undefined) });
+  await client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+  assert.deepEqual([paths, supabase.revoked], [["token"], []]);
+  assert.ok(idsOf(writes.filter(({ name }) => name.startsWith(KEPT))).includes("b"));
+});

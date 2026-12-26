@@ -9,12 +9,13 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { cookies, headers } from "next/headers.js";
 import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
-import { createSessionClient, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
+import { createSessionClient, MAX_SESSIONS, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
-import { cookieRemoval, hostOnlyRemovals, isSessionCookie, isVerifierCookie } from "./cookies.ts";
+import { cookieRemoval, hostOnlyRemovals, isKeptCookie, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, signedInCookieName } from "./cookies.ts";
+import { lengthOf } from "./keep.ts";
 import { isRefreshable } from "./matcher.ts";
 import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
-import { isSame, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
+import { distinct, keptCookiesOf, keptSessions, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
 
 /**
  * The request header `updateSession` fills with the URL asked for, so `requireRole` can send it as
@@ -64,11 +65,13 @@ export async function createClient(): Promise<SupabaseClient> {
     setAll: (list) => {
       try {
         for (const { name, value, options } of list) jar.set(name, value, options);
+        return true;
       } catch {
-        // A server component: see above.
+        return false; // A server component: see above.
       }
     },
     seen: async () => [parseCookieHeader(incoming.get("cookie"))],
+    target: jar,
     keepsHostOnly: true,
   };
   const skipRenewal = skipsRenewal(incoming);
@@ -106,6 +109,7 @@ export function createRouteClient(request: NextRequest | Request, response: Next
         return [sent]; // Not inside a request of Next.js.
       }
     },
+    target: response,
   };
   const skipRenewal = skipsRenewal(request.headers);
   return createSessionClient(config, store, { skipRenewal }).client;
@@ -168,32 +172,56 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   const writtenHeaders: Record<string, string> = {};
   // `request.cookies` keeps the last cookie of each name, and renewing or removing the session it
   // reads also removes the cookies of another one stored in another way (one whole, one in chunks).
-  // A sign-out in the page has to know of every session the browser sent, so when there was one
-  // that is not the one read here, the session cookies it sent go on, before the rest: `cookies()`
-  // and the clients read the last of a name, which is the renewed one or, for one removed here, an
-  // empty one.
-  const sent = parseCookieHeader(request.headers.get("cookie")).filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
-  const forwardedCookies = () => {
-    const read = readStoredSession([...sent].reverse(), config.supabaseUrl);
-    const others = storedSessions([sent], config.supabaseUrl).some((session) => !read || !isSame(session, read));
+  // A sign-out in the page has to know of every session the browser sent, so the ones that are not the
+  // one left go on as a visit keeps them, each in a cookie of its own: the chunks as they came would be
+  // put together with the ones of the renewed session. So do the ones a visit before had kept: this one may have
+  // no room for all of them, and the page is the last to know. Not the ones Supabase said are over, or gave
+  // another one for. All that take no more than what the browser sent, as each one is shorter kept than in
+  // its own cookie: only planted chunks, of which a few make thousands, may leave some out, and then a mark
+  // makes the sign-out say so. The names that are no longer there go on empty, for the sign-out to remove them all: Next.js
+  // drops the ones it cannot decode.
+  const all = parseCookieHeader(request.headers.get("cookie"));
+  const sent = all.filter(({ name }) => isSessionCookie(name, config.supabaseUrl));
+  const sentKept = all.filter(({ name }) => isKeptCookie(name, config.supabaseUrl));
+  const forwardedCookies = async () => {
+    const now = readStoredSession(request.cookies.getAll(), config.supabaseUrl);
+    const known = [...state.done, ...(now ? [now] : [])];
+    const toKeep = distinct([...storedSessions([sent], config.supabaseUrl), ...keptSessions([sentKept], config.supabaseUrl)], known);
+    const kept: Cookie[] = [];
+    let room = lengthOf([...sent, ...sentKept]);
+    for (const [i, session] of toKeep.entries()) {
+      const cookies = await keptCookiesOf(session, config.supabaseUrl);
+      room -= lengthOf(cookies);
+      if (i > MAX_SESSIONS && room < 0) {
+        kept.push({ name: keptCookieName(NOT_ALL_KEPT, config.supabaseUrl), value: "1" });
+        break;
+      }
+      kept.push(...cookies);
+    }
+    // Of two ids of the last sign-in one was planted, for this host alone: the page reads the session read here.
+    const signedIn = signedInCookieName(config.supabaseUrl);
+    const isRead = all.some(({ name, value }) => name === signedIn && value === now?.id);
+    const rest = request.cookies.getAll().filter(({ name }) => !kept.some((one) => one.name === name))
+      .map((one) => (one.name === signedIn && isRead ? { name: signedIn, value: now?.id ?? "" } : one));
     const removed = [...new Set(sent.map(({ name }) => name))].filter((name) => !request.cookies.has(name));
-    const pair = ({ name, value }: Cookie) => `${name}=${encodeURIComponent(value)}`;
-    return [
-      ...(others ? sent : []).map(pair),
-      ...request.cookies.getAll().map(pair),
-      ...removed.map((name) => pair({ name, value: "" })),
-    ].join("; ");
+    return [...kept, ...rest, ...removed.map((name) => ({ name, value: "" }))].map(({ name, value }) => `${name}=${encodeURIComponent(value)}`).join("; ");
   };
   const store: CookieStore = {
     getAll: () => request.cookies.getAll(),
-    setAll: (list: CookieToSet[], extraHeaders) => {
+    seen: async () => [all],
+    target: request,
+    setAll: async (list: CookieToSet[], extraHeaders) => {
       for (const cookie of list) {
-        if (cookie.value === "") request.cookies.delete(cookie.name);
-        else request.cookies.set(cookie.name, cookie.value);
         written.set(cookie.name, cookie);
+        // The page gets the sessions the browser sent, so it is told of this one empty: only to remove
+        // it in a sign-out.
+        if (cookie.name === keptCookieName(NOT_ALL_KEPT, config.supabaseUrl)) {
+          if (!request.cookies.has(cookie.name)) request.cookies.set(cookie.name, "");
+        } else if (cookie.value === "") request.cookies.delete(cookie.name);
+        else request.cookies.set(cookie.name, cookie.value);
       }
       Object.assign(writtenHeaders, extraHeaders);
-      requestHeaders.set("cookie", forwardedCookies());
+      requestHeaders.set("cookie", await forwardedCookies());
       response = NextResponse.next({ request: { headers: requestHeaders } });
       writeCookies(response, written.values());
       for (const [key, value] of Object.entries(writtenHeaders)) response.headers.set(key, value);
@@ -209,8 +237,8 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   } catch {
     // no session
   }
-  // With a verified token, the call that ran out of time can only be the renewal: the page verifies
-  // the token for itself, and is only told not to wait for that renewal again.
+  // With a verified token, only the renewal may have been missing: the page verifies the token for itself,
+  // and is only told not to wait for that renewal again.
   if (state.timedOut) {
     requestHeaders.set(verified ? SKIP_RENEWAL_HEADER : UNREACHABLE_HEADER, "1");
     // The request headers Next.js forwards are written on the response; the cookies already there

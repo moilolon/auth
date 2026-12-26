@@ -17,11 +17,15 @@ import {
   nameOf,
   sessionCookie,
   sessionsAtSupabase,
+  settled,
   signToken,
+  standStill,
   SUPABASE_URL,
   type HeldSession,
   type Kind,
 } from "./helpers.ts";
+
+standStill();
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -204,8 +208,9 @@ describe("a sign-out", () => {
     const both = [...(await supabase.session("a", "live")).cookies, ...(await supabase.session("b", "live")).cookies];
     const response = NextResponse.json(null);
     await createRouteClient(visit(both.map(({ name, value }) => `${name}=${value}`).join("; ")), response).auth.signOut({ scope: "others" });
-    assert.equal(supabase.calls.length, 1);
-    assert.match(supabase.calls[0]?.url ?? "", /logout\?scope=others$/);
+    // Besides the keys, to know that Supabase signed the one it reads.
+    const calls = supabase.calls.filter(({ url }) => !url.endsWith("/jwks.json"));
+    assert.deepEqual(calls.map(({ url }) => url.split("/v1/")[1]), ["logout?scope=others"]);
     assert.deepEqual(response.headers.getSetCookie(), []);
   });
 
@@ -250,7 +255,7 @@ describe("a sign-out", () => {
     const jar = browserJar(HOST);
     jar.receive([...lines(await supabase.session("a", "live")), ...lines(await supabase.session("b", "live"), DOMAIN)]);
     t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await settled();
       return supabase.fetch(...args);
     });
     const response = NextResponse.json(null);
@@ -297,6 +302,8 @@ describe("a sign-out", () => {
       };
       const [a, b] = [chunksOf("a", "_"), chunksOf("b", "P")];
       const supabase = fakeSupabase({
+        // A mix that can be sent has the refresh token of one of them, which gives that one again.
+        token: ({ body }) => json(200, { access_token: (body as { refresh_token: string }).refresh_token === "a" ? a.token : b.token, refresh_token: "next", expires_in: 3600, user: { id: "u" } }),
         logout: (token) => {
           if (token !== a.token && token !== b.token) return json(403, { code: "bad_jwt", message: "invalid JWT" });
           revoked.push(token === a.token ? "a" : "b");
@@ -362,7 +369,7 @@ describe("a sign-out", () => {
         const { error } = await createRouteClient(visit(cookie), NextResponse.json(null)).auth.signOut();
         assert.equal(error, null);
         assert.deepEqual(supabase.revoked, ["a"]);
-        assert.ok(calls <= 3, `${calls} calls`);
+        assert.ok(calls <= 4, `${calls} calls`); // The forged one is also asked for by its refresh token.
       }
     });
   }
@@ -396,9 +403,20 @@ describe("a sign-out", () => {
 
 describe("updateSession, when the browser sends two sessions and Supabase refuses the one it reads", () => {
   for (const size of [0, 3000]) {
-    it(`leaves the page without a session, not with the other one (${size ? "chunks" : "one cookie"})`, async (t) => {
+    it(`the page goes on with the other one if it is of the same person (${size ? "chunks" : "one cookie"})`, async (t) => {
       const supabase = await supabaseWithSessions(t);
       const both = [...(await supabase.session("a", "live", size)).cookies, ...(await supabase.session("b", "dead", size)).cookies];
+      const cookie = both.map(({ name, value }) => `${name}=${value}`).join("; ");
+      const request = forwarded(url, await updateSession(new NextRequest(url, { headers: { cookie } })));
+      const { data } = await createRouteClient(request, NextResponse.json(null)).auth.getClaims();
+      assert.equal(data?.claims.session_id, "a");
+    });
+
+    it(`the page has no session if it is of somebody else (${size ? "chunks" : "one cookie"})`, async (t) => {
+      const supabase = await supabaseWithSessions(t);
+      const sessions = [await supabase.issue("a", "live", { size, user: "somebody else" }), await supabase.issue("b", "dead", { size })];
+      supabase.start(sessions);
+      const both = sessions.flatMap(({ cookies }) => cookies);
       const cookie = both.map(({ name, value }) => `${name}=${value}`).join("; ");
       const request = forwarded(url, await updateSession(new NextRequest(url, { headers: { cookie } })));
       // What `cookies()` and the clients read: the last of each name.

@@ -1,14 +1,40 @@
 import { createServerClient } from "@supabase/ssr";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { AuthApiError, AuthError, type SupabaseClient } from "@supabase/supabase-js";
 import type { AuthConfig } from "./config.ts";
-import { cookieOptions, cookieRemoval, hostOnlyName, hostOnlyRemovals, isSessionCookie, isVerifierCookie, sessionCookieName } from "./cookies.ts";
+import {
+  cookieOptions,
+  cookieRemoval,
+  hostOnlyName,
+  hostOnlyRemovals,
+  isKeptCookie,
+  isSessionCookie,
+  isVerifierCookie,
+  keptCookieName,
+  NOT_ALL_KEPT,
+  personCookieName,
+  sessionCookieName,
+  signedInCookieName,
+  signedOutCookieName,
+} from "./cookies.ts";
+import { keeping, lengthOf, lengthWithBoth, MAX_LENGTH, MAX_WITH_SHORT } from "./keep.ts";
+import { hasKeys, rememberKeys, signatureChecker } from "./keys.ts";
 import {
   claimsOf,
   cookieValueOf,
+  distinct,
+  isId,
+  isOfOneCookie,
+  isReadable,
   isSame,
+  keptCookiesOf,
+  keptNamesOf,
+  keptSessions,
   readableCookies,
   readStoredSession,
+  refreshTokenIn,
   storedSessions,
+  toRenew,
+  userOf,
   type Cookie,
   type StoredSession,
   type TokenClaims,
@@ -32,14 +58,17 @@ export interface CookieToSet {
 export interface CookieStore {
   /** The cookies the client works with, those `setAll` wrote among them. */
   getAll(): Cookie[];
-  setAll(cookies: CookieToSet[], headers: Record<string, string>): void | Promise<void>;
+  /** Returns `false` when nothing can be written here, as in a server component. */
+  setAll(cookies: CookieToSet[], headers: Record<string, string>): void | boolean | Promise<void | boolean>;
   /**
-   * Every cookie this request has seen, one list per place it was seen in: what the browser sent, a
-   * repeated name as many times as it came, and what other clients wrote where `getAll` does not
-   * look. `getAll` gives the one session the client works with; a sign-out revokes and removes the
-   * ones here too.
+   * Every cookie this request has seen, one list per place it was seen in: what other clients wrote
+   * where `getAll` does not look and, the last, what the browser sent, a repeated name as many times
+   * as it came. `getAll` gives the one session the client works with; a sign-out revokes and
+   * removes the ones here too, and a visit keeps those it writes over.
    */
   seen?(): Promise<Cookie[][]>;
+  /** What `setAll` writes on, the same object for every client that writes there. */
+  target?: object;
   /**
    * Whether only a sign-out removes the cookies of the host alone here, and not a session that is
    * over or renewed: they may be of another session, which a sign-out has to find later.
@@ -72,11 +101,16 @@ export interface ClientDeps {
    * makes to revoke the other sessions, which would otherwise look for others in turn.
    */
   onlyItsSession?: boolean;
+  /**
+   * The only person a sign-out with the scope `global` may end the sessions of. When the token it is asked
+   * with turns out to be of somebody else, as a renewal may say, it ends that one session.
+   */
+  onlyOf?: string;
 }
 
 /** What Supabase answered to one client. */
 export interface RefreshState {
-  /** The refresh failed for a reason that says nothing about the token (429, 5xx, network). */
+  /** The refresh failed, and nobody said that the session is over (429, 5xx, network, a hook…). */
   transientFailure: boolean;
   /** A call that has the time limit got no answer within it. */
   timedOut?: boolean;
@@ -87,13 +121,84 @@ export interface RefreshState {
    */
   asked?: TokenClaims;
   /**
-   * What a sign-out of this client ended: a session (`id`), or with the scope `global` all those
-   * of a user. It comes from a token Supabase accepted, so it is sure.
+   * What a sign-out of this client ended, or was told that is over: a session (`id`), or with the scope
+   * `global` all those of a user. It comes from a token Supabase accepted, so it is sure.
    */
   ended?: { id?: string; user?: string };
+  /** The refusal of a sign-out that supabase-js takes for done, when the session may be valid. */
+  refused?: AuthError;
+  /** The refresh tokens Supabase gave another one for, and the ones of a session that is over. */
+  used: Set<string>;
+  over: Set<string>;
+  /** The one Supabase refused because it had been used: its session may not be over. */
+  spentToken?: string;
+  /** The last refresh token Supabase gave this client, or the one it began with. */
+  refreshToken?: string;
+  /** The users Supabase has just given with a token, by that token: nobody has to ask about them again. */
+  users: Map<string, object>;
+  /** The tokens Supabase has just said that the session of is over. */
+  endedTokens: Set<string>;
+  /**
+   * When the time runs out of the last renewal, or of the call that said whose the session read is, or that it is
+   * over: what a visit asks about other sessions has what is left. supabase-js calls `getSession` in between, which
+   * starts the one of the client again. None after `updateUser()`, which has no limit.
+   */
+  until?: number;
+  /** The sessions of the browser that are over, that a renewal replaced or that a visit ended. */
+  done: StoredSession[];
+  /**
+   * Somebody signed in with this client: the session, as Supabase gave it or as it was renewed since. What
+   * it writes from then on says nothing of the session read before.
+   */
+  signedIn?: { refresh_token: string; access_token: string };
+  /** The session the site has given, while supabase-js takes it: Supabase has just given it, or said that it is good. */
+  given?: { refresh_token: string };
+  /**
+   * Every session somebody signed in with, as it was last given. Of several sign-ins at once supabase-js writes
+   * one, and the others are kept.
+   */
+  entered: StoredSession[];
+  /** A sign-in on its way, until its answer has been read. */
+  signingIn?: Promise<void>;
+  /** What a renewal that had to wait for a sign-in gave, until supabase-js writes it. */
+  unwritten?: { done: Promise<void>; end: () => void };
+  /**
+   * The renewal on its way, or the last there was, until its answer is here, and what each session is after its last
+   * one. Whoever signs in meanwhile writes over them, and keeps them.
+   */
+  renewing?: Promise<void>;
+  renewed: StoredSession[];
+}
+
+export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), endedTokens: new Set(), done: [], entered: [], renewed: [] });
+
+interface Tokens {
+  access_token: string;
+  refresh_token: string;
+}
+const asStored = ({ access_token, refresh_token }: Tokens): StoredSession => ({ accessToken: access_token, refreshToken: refresh_token, ...claimsOf(access_token) });
+
+const withLast = (sessions: StoredSession[], last: StoredSession) => [...sessions.filter(({ id }) => id !== last.id), last];
+
+function enterWith(state: RefreshState, session: Tokens): void {
+  state.signedIn = session;
+  state.entered = withLast(state.entered, asStored(session));
+}
+
+/** Has a renewal wait for a sign-in, which is on its way until `answer` is here and what it gives is in the state. */
+async function signingIn<T>(state: RefreshState, answer: Promise<T>): Promise<T> {
+  const done = answer.then(() => undefined, () => undefined);
+  state.signingIn = done;
+  try {
+    return await answer;
+  } finally {
+    if (state.signingIn === done) state.signingIn = undefined;
+  }
 }
 
 const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
+// What gives a session besides the token endpoint: an account somebody makes, a code, a second factor or a passkey.
+const givesSession = (url: string) => isTokenUrl(url) || /\/auth\/v1\/(signup|(.+\/)?verify)$/.test(new URL(url).pathname);
 const isRefreshUrl = (url: string) => isTokenUrl(url) && url.includes("grant_type=refresh_token");
 
 const isLogoutUrl = (url: string) => new URL(url).pathname.endsWith("/auth/v1/logout");
@@ -105,6 +210,13 @@ function hasTimeLimit(url: string, method: string): boolean {
   if (path.endsWith("/auth/v1/user")) return method === "GET";
   if (isLogoutUrl(url)) return true;
   return isRefreshUrl(url);
+}
+
+// What is left until a time. A timer of Node.js leaves out the fraction and may end up to a millisecond before, by this
+// clock: less than two is nothing, or one more call would be sent with no time for its answer.
+function msUntil(end: number): number {
+  const ms = end - performance.now();
+  return ms < 2 ? 0 : ms;
 }
 
 // `fetch` that gives up after `ms`, on the headers or on the body: the body is read here, inside
@@ -136,6 +248,12 @@ async function fetchWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0],
   }
 }
 
+// The same, for what is of no use without its answer: with no time left it is not sent.
+async function askWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> {
+  if (ms <= 0) throw new DOMException("There is no time left to ask Supabase", "TimeoutError");
+  return fetchWithin(base, ms, input, init);
+}
+
 function requestUrl(input: Parameters<Fetch>[0]): string {
   if (typeof input === "string") return input;
   if (input instanceof URL) return input.href;
@@ -151,6 +269,57 @@ function transientRefreshFailure(): Response {
     { status: 429, headers: { "content-type": "application/json" } },
   );
 }
+
+// The answers that say the session is over, so there is nothing left to revoke. Only by their code: a
+// 400, 403 or 404 may also be of a gateway, a hook of the project or a banned user, and then the
+// session is still there.
+const OVER = [
+  "refresh_token_not_found",
+  "refresh_token_already_used",
+  "session_expired",
+  "session_not_found",
+  "user_not_found",
+];
+
+// Of those, the ones that leave nothing to revoke. A refresh token that comes back used says that no
+// refresh token of the session is good, or with the rotation turned off not even that: an access token
+// given before may still be.
+const GONE = OVER.filter((code) => code !== "refresh_token_already_used");
+
+interface ErrorBody {
+  code?: unknown;
+  error_code?: unknown;
+  message?: unknown;
+}
+
+// What an answer that is not a 2xx says. The code is in one field or the other, by the version of
+// the API.
+async function errorOf(response: Response): Promise<{ code?: string; message?: string }> {
+  try {
+    const { code, error_code, message }: ErrorBody = await response.clone().json();
+    const text = (value: unknown) => (typeof value === "string" ? value : undefined);
+    return { code: text(code) ?? text(error_code), message: text(message) };
+  } catch {
+    return {}; // Not JSON, or not an object: it is not of Supabase Auth.
+  }
+}
+
+// Whether a renewal answered with a 2xx has a session, by what supabase-js looks for. For one that
+// has none it would drop the session of the cookies, or try again for 30 s.
+async function hasTokens(response: Response): Promise<boolean> {
+  try {
+    const { access_token, refresh_token, expires_in } = await response.clone().json();
+    return Boolean(access_token && refresh_token && expires_in);
+  } catch {
+    return false;
+  }
+}
+
+// Whether Supabase says that a sign-out is done: only with a 204. Any other 2xx is of somebody in between.
+const isDone = ({ status }: Response) => status === 204;
+
+// The refusals of a sign-out supabase-js returns no error for.
+const TAKEN_FOR_DONE = [401, 403, 404];
 
 // The GitHub provider token is what lets whoever holds it act on GitHub as the user. Nothing of
 // this package needs it, so it never reaches the session cookie: it is cut from the answer
@@ -176,84 +345,307 @@ async function withoutProviderTokens(response: Response): Promise<Response> {
   });
 }
 
+// The user in the body of an answer, or nothing when it has none.
+async function userIn(response: Response, read = (body: any) => body): Promise<{ id: string } | undefined> {
+  try {
+    const user = read(await response.clone().json());
+    return typeof user?.id === "string" ? user : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** What `guardFetch` may be told besides its time limit. */
+export interface GuardOptions {
+  /** What is left of the time all the calls of what the client is doing share. Without it, each has its own. */
+  left?: () => number;
+  skipRenewal?: () => Promise<boolean>;
+  keysWithRenewal?: () => boolean;
+  /** Gets what the project answers about its signing keys. */
+  onKeys?: (response: Response) => void;
+  /**
+   * What to answer to a renewal whose session is over: the tokens of another session
+   * the visitor goes on with, or why it could not be asked for. Nothing when there is no other.
+   */
+  instead?: (refreshToken: string, until: number) => Promise<Response | undefined>;
+  /**
+   * What to answer to a renewal nobody answered, or that failed for no reason of the session, of a copy of a
+   * session when the browser has the newest one with a token that is still good.
+   */
+  newest?: () => Promise<Response | undefined>;
+  /**
+   * Whether what Supabase gives is written for every host of the domain, which its cookie then says.
+   */
+  isOfDomain?: () => boolean;
+  /** Waits for something as long as there is time. Without it, for as long as it takes. */
+  inTime?: (done: Promise<void>) => Promise<void>;
+  /** `ClientDeps.onlyOf`. */
+  onlyOf?: string;
+  /** Resolves when supabase-js has read the session it begins with. */
+  started?: () => Promise<unknown>;
+}
+
 /**
  * Wraps `fetch` so that (1) a call that verifies the visitor, or the sign-out, fails after
- * `timeoutMs`, (2) a refresh that fails with a 429, a 5xx, a network error or that time limit is
- * recorded in `state` and, unless it was the 429, turned into a final answer, and (3) the GitHub
- * provider token is cut from what the token endpoint returns. When `skipRenewal` says so, a refresh
- * is not sent: it fails at once as in (2). With `keysWithRenewal`, a refresh also asks for the
- * signing keys, and the next call for them gets that answer. `state` also gets what a sign-out
- * ended.
+ * `timeoutMs`, (2) a refresh that fails for anything but the end of the session is recorded in
+ * `state` and, when supabase-js would try it again (a 5xx, a network error, that time limit, an
+ * answer with no session), turned into a final answer, and (3) the GitHub provider token is cut from
+ * what the token endpoint returns. When `skipRenewal` says so, a refresh is not sent: it fails at
+ * once as in (2). With `keysWithRenewal`, a refresh also asks for the signing keys, and whoever asks for
+ * them while that call is on its way, or right after, gets its answer. `state` also gets what a sign-out ended, or why it was refused; one
+ * whose token is refused is asked for again with a new one.
  */
 export function guardFetch(
   base: Fetch,
   state: RefreshState,
   timeoutMs: number = AUTH_TIMEOUT_MS,
-  options: { skipRenewal?: () => Promise<boolean>; keysWithRenewal?: boolean } = {},
+  { left = () => timeoutMs, skipRenewal, keysWithRenewal, onKeys, instead, newest, isOfDomain = () => false, inTime = (done) => done, onlyOf, started }: GuardOptions = {},
 ): Fetch {
-  let keys: { url: string; answer: Promise<Response> } | undefined;
-  return async (input, init) => {
-    const url = requestUrl(input);
-    const refresh = isRefreshUrl(url);
-    if (refresh && (await options.skipRenewal?.())) {
-      state.transientFailure = true;
-      return transientRefreshFailure();
-    }
-    if (isLogoutUrl(url)) state.asked = claimsOf(new Headers(init?.headers).get("authorization") ?? "");
-    const limited = hasTimeLimit(url, init?.method ?? "GET");
-    if (refresh && options.keysWithRenewal) {
-      const keysUrl = new URL(".well-known/jwks.json", url).href;
-      const apikey = new Headers(init?.headers).get("apikey");
-      const answer = fetchWithin(base, timeoutMs, keysUrl, apikey ? { headers: { apikey } } : undefined);
-      // Nobody may ask for them (no session is left): a failure then is nobody's.
-      answer.catch(() => undefined);
-      keys = { url: keysUrl, answer };
-    }
-    const ahead = keys?.url === url ? keys.answer : undefined;
-    if (ahead) keys = undefined;
+  let keys: Promise<Response> | undefined;
+  // One call for the keys, whoever needs them. The one of a renewal may be the only one that wants it.
+  function askForKeys(url: string, init?: RequestInit): Promise<Response> {
+    const answer = (keys ??= askWithin(base, left(), url, init));
+    const forget = () => {
+      if (keys === answer) keys = undefined;
+    };
+    answer.then((response) => (response.ok ? onKeys?.(response.clone()) : forget()), forget);
+    return answer.then((response) => response.clone());
+  }
+  // A session Supabase gives is for every host when its cookie is, and `choose` needs to know. The mark goes
+  // before the tokens, in their chunk: at the end, a mix of chunks would give it to another one.
+  const marked = <T extends object>(session: T): T => (isOfDomain() ? { of_domain: true, ...session } : session);
+
+  async function failing(answer: Response): Promise<Response> {
+    const other = await newest?.();
+    if (other) return Response.json(marked(await other.json()));
+    state.transientFailure = true;
+    return answer;
+  }
+
+  // Whether somebody has signed in since this session was read. supabase-js reads the one of the cookies as
+  // soon as there is a client, and may be renewing it then: what comes of that would take the place of the
+  // new one.
+  const isReplaced = (refreshToken: string) => state.signedIn !== undefined && state.signedIn.refresh_token !== refreshToken;
+
+  async function signIn(input: Parameters<Fetch>[0], init: RequestInit | undefined): Promise<Response> {
+    const response = await base(input, init);
+    if (!response.ok) return response;
+    const session = await withoutProviderTokens(response);
+    if (!(await hasTokens(session))) return session;
+    const given = marked(await session.json());
+    // supabase-js may still be removing the session it began with, as when it is over: that would take the new one.
+    // And a sign-in answered while it starts returns before its session is written, so the route could answer with
+    // no cookie. No limit here: what the start asks for has its own, and a busy process may find that one gone.
+    if (started) await started();
+    enterWith(state, given);
+    return Response.json(given);
+  }
+
+  async function renew(url: string, init: RequestInit | undefined, refreshToken: string): Promise<Response> {
+    if (state.given?.refresh_token === refreshToken) return Response.json(state.given);
+    const asking = isReplaced(refreshToken) ? undefined : askToRenew(url, init, refreshToken);
+    if (asking) state.renewing = asking.then(() => undefined, () => undefined);
+    const response = await asking;
+    let end = () => {};
+    const done = new Promise<void>((resolve) => (end = resolve));
+    if (response?.ok && state.signingIn) state.unwritten = { done, end };
+    // supabase-js keeps one session, so what comes of this renewal could take the place of the new one between
+    // its being kept and written, and nothing of the sign-in would reach the browser.
+    if (state.signingIn) await inTime(state.signingIn);
+    if (response && !isReplaced(refreshToken)) return response;
+    end();
+    return Response.json(state.signedIn);
+  }
+
+  async function askToRenew(url: string, init: RequestInit | undefined, refreshToken: string): Promise<Response> {
     let response: Response;
+    const ms = left();
+    const until = (state.until = performance.now() + ms);
     try {
-      response = limited
-        ? await (ahead ?? fetchWithin(base, timeoutMs, input, init))
-        : await base(input, init);
+      response = await askWithin(base, ms, url, init);
     } catch (error) {
       // Only the time limit: an error that fails at once has no wait to spare the next client.
-      if (limited && (error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
-      if (!refresh) throw error;
-      state.transientFailure = true;
-      return transientRefreshFailure();
+      if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
+      return failing(transientRefreshFailure());
     }
-    if (refresh && response.status === 429) {
-      state.transientFailure = true;
-    } else if (refresh && response.status >= 500) {
-      state.transientFailure = true;
-      return transientRefreshFailure();
+    if (response.status >= 500 || (response.ok && !(await hasTokens(response)))) return failing(transientRefreshFailure());
+    if (response.ok) {
+      state.used.add(refreshToken);
+      const session = await response.json();
+      state.refreshToken = session.refresh_token;
+      state.renewed = withLast(state.renewed, asStored(session));
+      if (typeof session.user?.id === "string") state.users.set(session.access_token, session.user);
+      // supabase-js keeps the mark in the cookie with the rest.
+      const given = marked(session);
+      if (state.signedIn?.refresh_token === refreshToken) enterWith(state, given);
+      return Response.json(given);
     }
-    if (state.asked && isLogoutUrl(url) && response.ok) {
-      const { id, user } = state.asked;
-      state.ended = new URL(url).searchParams.get("scope") === "global" ? { user } : { id };
+    const { code } = await errorOf(response);
+    if (response.status === 429 || !OVER.includes(code ?? "")) return failing(response);
+    if (GONE.includes(code ?? "")) state.over.add(refreshToken);
+    else state.spentToken = refreshToken;
+    const other = await instead?.(refreshToken, until);
+    return other?.ok ? Response.json(marked(await other.json())) : (other ?? response);
+  }
+
+  // What an answer to a sign-out says: what is over, or why Supabase refused it when its session may be
+  // valid. supabase-js takes a 401, a 403 or a 404 for done.
+  async function record(response: Response, asked: TokenClaims, isGlobal: boolean): Promise<void> {
+    state.refused = undefined;
+    const { code, message = "Supabase refused the sign-out" } = response.ok ? {} : await errorOf(response);
+    if (isDone(response)) state.ended = isGlobal ? { user: asked.user } : { id: asked.id };
+    else if (response.ok) state.refused = new AuthError("The answer to the sign-out is not one of Supabase");
+    else if (GONE.includes(code ?? "")) state.ended = { id: asked.id };
+    else if (TAKEN_FOR_DONE.includes(response.status)) state.refused = new AuthApiError(message, response.status, code);
+  }
+
+  async function signOut(url: string, init: RequestInit | undefined): Promise<Response> {
+    const until = performance.now() + left();
+    const ms = () => Math.max(until - performance.now(), 0);
+    const ask = async (token?: string) => {
+      const headers = new Headers(init?.headers);
+      if (token) headers.set("authorization", `Bearer ${token}`);
+      state.asked = claimsOf(headers.get("authorization") ?? "");
+      const to = new URL(url);
+      if (onlyOf !== undefined && state.asked.user !== onlyOf) to.searchParams.set("scope", "local");
+      const response = await fetchWithin(base, ms(), to.href, { ...init, headers });
+      await record(response, state.asked, to.searchParams.get("scope") === "global");
+      return response;
+    };
+    const response = await ask();
+    // What a forged cookie or a mix of chunks gets, which have no session, but also a good one whose
+    // token Supabase no longer takes: it ran out on the way or by another clock, or its key was
+    // revoked. The refresh token tells them apart, as only Supabase gives one that is good.
+    if (state.refused?.code !== "bad_jwt" || !state.refreshToken) return response;
+    try {
+      const apikey = new Headers(init?.headers).get("apikey") ?? "";
+      const renewal = await fetchWithin(base, ms(), ...refreshRequest(new URL("/auth/v1/", url).href, apikey, state.refreshToken));
+      if (renewal.ok && (await hasTokens(renewal))) {
+        state.used.add(state.refreshToken);
+        return await ask((await renewal.json()).access_token);
+      }
+      const { code, message = "Supabase refused the renewal" } = await errorOf(renewal);
+      state.refused = GONE.includes(code ?? "") ? undefined : new AuthApiError(message, renewal.status, code);
+    } catch {
+      state.refused = new AuthError("Supabase did not say whether the session is over");
     }
-    if (isTokenUrl(url) && response.ok) return withoutProviderTokens(response);
     return response;
+  }
+
+  return async (input, init) => {
+    const url = requestUrl(input);
+    if (isRefreshUrl(url)) {
+      if (await skipRenewal?.()) {
+        state.transientFailure = true;
+        return transientRefreshFailure();
+      }
+      if (keysWithRenewal?.()) {
+        const apikey = new Headers(init?.headers).get("apikey");
+        // Nobody may want them (no session is left): a failure then is nobody's.
+        askForKeys(new URL(".well-known/jwks.json", url).href, apikey ? { headers: { apikey } } : undefined).catch(() => undefined);
+      }
+      return withoutProviderTokens(await renew(url, init, refreshTokenOf(init)));
+    }
+    if (isLogoutUrl(url)) return signOut(url, init);
+    if (!hasTimeLimit(url, init?.method ?? "GET")) {
+      if (new URL(url).pathname.endsWith("/auth/v1/user")) state.until = undefined;
+      if (!givesSession(url)) return base(input, init);
+      return signingIn(state, signIn(input, init));
+    }
+    const token = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /i, "");
+    const user = state.users.get(token);
+    if (user) return Response.json(user);
+    try {
+      if (url.endsWith("/jwks.json")) return await askForKeys(url, init);
+      const ms = left();
+      const until = performance.now() + ms;
+      const response = await askWithin(base, ms, input, init);
+      // A renewal on its way has its own, which no other call of the site makes longer.
+      state.until = msUntil(state.until ?? 0) > 0 ? Math.min(state.until!, until) : until;
+      if (response.ok) return response;
+      if (GONE.includes((await errorOf(response.clone())).code ?? "")) state.endedTokens.add(token);
+      return response;
+    } catch (error) {
+      if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
+      throw error;
+    }
   };
 }
 
-// Whether the token of the session cookie is still good, by the `expires_at` supabase-js goes by.
-// It only decides whether to renew: who is visiting is always read from the verified token.
-function hasUnexpiredToken(config: AuthConfig, cookies: Cookie[]): boolean {
-  const { expiresAt = 0 } = readStoredSession(cookies, config.supabaseUrl) ?? {};
-  return expiresAt * 1000 > Date.now();
+// The call supabase-js makes to renew a session.
+const refreshRequest = (authUrl: string, apikey: string, refreshToken: string): [url: string, init: RequestInit] => [
+  `${authUrl}token?grant_type=refresh_token`,
+  {
+    method: "POST",
+    headers: { apikey, "content-type": "application/json;charset=UTF-8" },
+    body: JSON.stringify({ refresh_token: refreshToken }),
+  },
+];
+
+function refreshTokenOf(init: RequestInit | undefined): string {
+  try {
+    return String(JSON.parse(String(init?.body)).refresh_token);
+  } catch {
+    return "";
+  }
 }
 
-// How many sessions a sign-out revokes besides its own. A browser holds two at most, or three with
-// one renewed on the way, and a few mixes when chunks of two are read together: the bound is for a
-// header made to send Supabase a call per cookie.
-const MAX_OTHER_SESSIONS = 8;
+// Whether a session is over when Supabase does not have its refresh token. It deletes one a day after it was used,
+// so of a session given longer ago than that nothing says whether it was renewed since, in another cookie, and goes
+// on. An hour less, for a clock that is behind.
+const isSurelyOver = ({ exp = 0, life = Infinity }: StoredSession) => Date.now() / 1000 - (exp - life) < 23 * HOUR;
 
-// The answers to a renewal that say the session is over, so there is nothing left to revoke. Only
-// by their code: a 400, 403 or 404 may also be of a gateway, a hook of the project or a banned
-// user, and then the session is still there. supabase-js takes `session_not_found` for no error.
-const OVER = ["refresh_token_not_found", "refresh_token_already_used", "session_expired", "user_not_found"];
+// Whether the token of the session is still good, by the `expires_at` supabase-js goes by. It only
+// decides whether to renew: who is visiting is always read from the verified token.
+const isUnexpired = ({ expiresAt = 0 }: Partial<StoredSession> = {}) => expiresAt * 1000 > Date.now();
+
+/**
+ * How many sessions a sign-out revokes besides its own when it cannot tell that Supabase signed their
+ * tokens. A browser holds a few: the bound is for a header made to send Supabase a call per cookie.
+ */
+export const MAX_OTHER_SESSIONS = 8;
+
+/**
+ * How many it revokes one by one in all. A header of 16 KB, the most Node.js takes, does not hold as many.
+ * Of the ones Supabase signed beyond them, it signs out of everywhere the people they are of (`endAll`).
+ */
+export const MAX_SESSIONS = 32;
+
+/** How many calls that takes at most, and so how many people. */
+const MAX_PEOPLE = 8;
+
+/** What the ids a sign-out leaves may take: the ones of `MAX_SESSIONS`, each a UUID. */
+const MAX_SIGNED_OUT_LENGTH = MAX_SESSIONS * 37;
+
+// How long an access token may last at Supabase: an hour by default and a week at most.
+const [HOUR, WEEK] = [60 * 60, 7 * 24 * 60 * 60];
+const lifeOf = (sessions: StoredSession[]) => Math.min(WEEK, Math.max(HOUR, ...sessions.map(({ life = 0 }) => life)));
+
+// supabase-js renews a session with less than this left.
+const RENEWAL_MARGIN = 90;
+const needsRenewal = ({ exp = 0 }: StoredSession) => exp - Date.now() / 1000 < RENEWAL_MARGIN;
+// Whether the expiry of a cookie is the one of its token, as Supabase gives them. A kept one has the token's.
+const isAsGiven = ({ expiresAt, exp, text }: StoredSession) => text === undefined || expiresAt === exp;
+const newestFirst = (a: StoredSession, b: StoredSession) => (b.exp ?? 0) - (a.exp ?? 0);
+
+/**
+ * What part of the time limit a renewal waits for the signing keys, to know whose cookie to read, before
+ * it goes on as if there were one: it has to have the rest. They are asked for only if this process has none.
+ */
+const PATIENCE = 1 / 20;
+// Whether nothing was issued between two copies of a session: a renewal waits for a token to be about to
+// expire, so a copy in between would put them two lives apart.
+function isNextOf(newer: StoredSession, older: StoredSession): boolean {
+  const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
+  return older.exp !== undefined && older.exp === older.expiresAt &&
+    issuedAt(newer) - issuedAt(older) < 2 * ((older.life ?? 0) - RENEWAL_MARGIN);
+}
+
+// What a client has written the session cookies on. The sessions the browser sent are dealt with by
+// then: a sign-out revoked them, or a visit kept them.
+const written = new WeakSet<object>();
+
+const LEFT_OUT = "The browser holds more sessions than one sign-out revokes: some may still be valid";
 
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
@@ -267,27 +659,590 @@ export interface SessionClient {
  *
  * @supabase/ssr clears the cookie whenever supabase-js drops the session, and supabase-js drops
  * it after a refresh that fails with a 429 (spike S2 saw it). This client never writes a
- * removal after a transient refresh failure, so the cookie stays and the next request tries
- * again; only a refresh Supabase answers with an invalid token (or a sign-out) clears it.
+ * removal after a refresh that failed for anything but the end of the session, so the cookie stays
+ * and the next request tries again; only Supabase saying that it is over, by the code of its answer
+ * (or a sign-out), clears it.
  */
 export function createSessionClient(config: AuthConfig, store: CookieStore, deps: ClientDeps = {}): SessionClient {
-  const state: RefreshState = { transientFailure: false };
-  const { skipRenewal = false, keysWithRenewal, onlyItsSession = false } = deps;
+  const state: RefreshState = newRefreshState();
+  const { skipRenewal = false, keysWithRenewal, onlyItsSession = false, timeoutMs = AUTH_TIMEOUT_MS, onlyOf } = deps;
+  const url = config.supabaseUrl;
+  const base = deps.fetch ?? fetch;
+  const isSession = ({ name }: Cookie) => isSessionCookie(name, url);
   const ofThisProject = (name: string) =>
-    isSessionCookie(name, config.supabaseUrl) || isVerifierCookie(name, config.supabaseUrl);
+    [personCookieName(url), signedInCookieName(url)].includes(name) || [isSessionCookie, isKeptCookie, isVerifierCookie].some((is) => is(name, url));
   // Its removals are then the ones the sign-out writes at the end.
   let signingOut = false;
+  // While supabase-js signs out, with any scope: a renewal then is for a token to do it with.
+  let isRevoking = false;
+  // What supabase-js read last: its writes are what changes from there.
+  let given: Cookie[] = [];
+  // The host has a cookie of its own whose chunks are mixed with those of somebody else's for the domain:
+  // what is renewed goes on in that one, and the hosts that read the other keep it.
+  let isApart = false;
   const isHostOnly = ({ options }: CookieToSet) => config.cookieDomain !== undefined && !options.domain;
-  const getAll = () => readableCookies(store.getAll(), config.supabaseUrl);
-  const client = createServerClient(config.supabaseUrl, config.publishableKey, {
+  const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
+  // The places that still say what the browser has: not what it sent, once a client has written.
+  const lists = async () => (store.target && written.has(store.target) ? [store.getAll()] : await seen());
+  const write = async (list: CookieToSet[], headers: Record<string, string>): Promise<boolean> => {
+    if ((await store.setAll(list, headers)) === false) return false;
+    if (store.target && list.some(isSession)) written.add(store.target);
+    return true;
+  };
+
+  // All that a call of the site to this client asks Supabase shares one time limit, from the first thing it does.
+  // With several calls of the site at once, that of the last one (`isNew`): what another has used is not its own.
+  // A sign-out has a second one once it has renewed the token: it is what ends the session. What has no limit,
+  // as a sign-in or a data query, takes no part in it: it would use up the one of the rest.
+  let doing = 0;
+  let deadline = 0;
+  const restart = () => void (deadline = performance.now() + timeoutMs);
+  const left = () => (doing > 0 ? msUntil(deadline) : timeoutMs);
+  async function sharing<T>(work: () => Promise<T>, isNew = false): Promise<T> {
+    if (doing++ === 0 || isNew) restart();
+    try {
+      return await work();
+    } finally {
+      // No timer may have said it: a process that was busy finds the time gone when an answer comes.
+      if (left() <= 0) state.timedOut = true;
+      doing--;
+    }
+  }
+  const guarded = guardFetch(base, state, timeoutMs, {
+    left,
+    skipRenewal: async () => (skipRenewal === "unexpired" ? isUnexpired(readStoredSession(given, url)) : skipRenewal),
+    // Not when nobody will verify a token, nor when supabase-js has them already. A sign-out counts from the
+    // start: supabase-js may have begun a renewal by itself, which gets here while the cookies are read.
+    keysWithRenewal: () => keysWithRenewal ?? !(onlyItsSession || signingOut || isRevoking || hasKeys(url)),
+    onKeys: (response) => void rememberKeys(url, response),
+    instead: goOnWithAnother,
+    newest: goOnWithNewest,
+    isOfDomain: () => config.cookieDomain !== undefined && !isApart,
+    // A sign-out has waited for the sign-in already (`after`), and ends what still comes of it.
+    inTime: async (done) => void (isRevoking || (await by(done, deadline))),
+    onlyOf,
+    started: () => client.auth.initialize(),
+  });
+  const { isSigned, load: loadKeys } = signatureChecker(url, (...args) => verifying(...args), () =>
+    guarded(`${url}/auth/v1/.well-known/jwks.json`, { headers: { apikey: config.publishableKey } }));
+  // The same, but `undefined` when it is not known by then: the call for the keys goes on.
+  const isSignedBy = (token: string, until: number) => by(isSigned(token), until);
+  // Of two timers that end together either may be the first, so the one that runs out says it too: whoever
+  // reads the state then does not wait for the other.
+  async function by<T>(answer: Promise<T>, until: number): Promise<T | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => {
+        if (doing > 0 && left() <= 0) state.timedOut = true;
+        resolve(undefined);
+      }, Math.ceil(Math.max(until - performance.now(), 0)));
+    });
+    try {
+      return await Promise.race([answer, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * The cookies supabase-js reads. Of a name sent twice they have the last one, and that session is the
+   * one the visitor goes on with, but for this:
+   * - A host may hold an older copy of a session that another host has renewed. Its refresh token was
+   *   used, and Supabase ends a session when one comes back: the newest copy is read instead.
+   * - What is no session, or has a token Supabase did not sign, is not one to go on with when another
+   *   cookie has one. Without another, it stays as it is.
+   * - Nor is what a visit wrote after a sign-out, which that sign-out left the id of
+   *   (`signedOutCookieName`). Anybody can plant that cookie, so it decides nothing: Supabase is asked
+   *   whether the session is over, and only then it is removed.
+   * - Where the cookie of the host alone was of somebody else than the one of the domain, a visit left the
+   *   id of its session (`personCookieName`): that one is read, wherever it is, while the browser has it.
+   * - And before all that, the session of the last sign-in, when it left its id (`signedInCookieName`): a
+   *   host may have a cookie of its own, or a visit that was still running write over the one of the sign-in.
+   * Only a session whose token Supabase signed takes the place of the one read: any host of the
+   * domain can plant a cookie that says to be newer.
+   */
+  async function choose(): Promise<Cookie[]> {
+    const cookies = readableCookies(store.getAll(), url);
+    if (onlyItsSession) return cookies;
+    const without = cookies.filter((cookie) => !isSession(cookie));
+    const giving = (session: StoredSession) =>
+      [...without, { name: sessionCookieName(url), value: session.text ?? cookieValueOf(session) }];
+    const last = readStoredSession(cookies, url);
+    const all = await lists();
+    const signedOut = signedOutIn(all);
+    const good = storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? ""));
+    const kept = keptSessions(all, url);
+    const both = [...good, ...kept.filter(({ accessToken }) => accessToken)];
+    const latest = signingOut ? [] : latestIn(all);
+    const isIn = (one?: StoredSession) => one?.id !== undefined && latest.includes(one.id);
+    const hasLatest = [...both, ...kept].some(isIn);
+    const owner = last || signingOut || hasLatest ? undefined : ownerIn(good);
+    isApart = owner !== undefined;
+    const pinned = signingOut ? undefined : pinnedIn(all);
+    // Its chunks may be mixed with those of a visit that ended later, in a site with an older version.
+    const isLastIn = isIn(last) && isAsGiven(last!);
+    const isOwn = hasLatest ? (one: StoredSession) => !isLastIn && isIn(one)
+      : owner ? ({ id }: StoredSession) => id === owner.id
+      : ({ id }: StoredSession) => pinned !== undefined && pinned.user !== last?.user && id === pinned.id;
+    const own = both.filter(isOwn).toSorted(newestFirst);
+    // One kept with no room for its access token has to be renewed first: Supabase gives another, or says why not.
+    const found = signingOut ? undefined : kept.find((one) => !one.accessToken && isOwn(one));
+    const short = found && toRenew(found);
+    // After a renewal that hung there is no time to ask for anything: the token is verified later.
+    if (skipRenewal) return own[0] || short ? giving(own[0] ?? short!) : cookies;
+    // A sign-out asks for all the copies, and one with a good token ends the session as well as another.
+    const first = own[0] ?? short ?? last;
+    if (signingOut && first && !needsRenewal(first)) return cookies;
+
+    // A renewal has to have most of the time. A token that needs none is verified with the same keys.
+    const end = performance.now() + left();
+    const upTo = (part: number) => (first && !needsRenewal(first) ? end : end - timeoutMs * (1 - part));
+    // Without the keys too: the others are of somebody else.
+    const mine = await firstSigned(own, upTo(PATIENCE), true);
+    if (!mine && short) return giving(short);
+    const read = mine ?? last;
+    const isMarked = !signingOut && read?.id !== undefined && signedOut.includes(read.id) && (read.exp ?? 0) * 1000 > Date.now();
+    const isOut = isMarked && (await isOver(read, needsRenewal(read) ? left() / 2 : left()));
+    // Supabase did not say: this request has no session, and nothing is written.
+    if (isMarked && isOut === undefined) return without;
+    if (isOut) {
+      state.until = end;
+      state.done.push(...both.filter(({ id }) => id === read.id));
+      const next = await nextOf(read, all, end);
+      // `{}` is what supabase-js takes for a session that is broken, and removes.
+      if (!next) return [...without, { name: sessionCookieName(url), value: "{}" }];
+      return next === "unknown" ? without : giving(next);
+    }
+    const asRead = read === last ? cookies : giving(read!);
+    const newer = both.filter(({ id, exp = 0 }) => id && id === read?.id && exp > (read.exp ?? 0));
+    // When the last cookie has none, the chunks sent may be of two people. Then only the session every host
+    // has will do: another would be written for the domain, and the hosts that read that one would change
+    // accounts.
+    const isOfTwo = new Set(good.map(({ user }) => user)).size > 1;
+    const others = good.filter((one) => one.id && !signedOut.includes(one.id) && !(read && isSame(one, read)) && (read || !isOfTwo || one.isOfDomain));
+    // Not in a sign-out, which asks for all of them.
+    if (others.length > 0 && !signingOut && (!read || (await isForged(read, upTo(PATIENCE))))) {
+      // The one the browser would show without the forged one, or the choice might change with each renewal.
+      const under = read && lastIn((all.at(-1) ?? []).filter(({ value }) => !read.text?.includes(value)));
+      const copies = both.filter(({ id }) => id && id === under?.id);
+      const other = (await firstSigned(copies, upTo(PATIENCE))) ?? (await firstSigned(others, upTo(PATIENCE)));
+      return other ? giving(other) : asRead;
+    }
+    // The newer one may be of this host alone. Then the others have the older one, and may send it at the
+    // same time: Supabase takes the refresh token before the last one, but not the one before that. So
+    // when both copies need a renewal the older is sent, and every host gets the same session. But a kept copy
+    // is of the whole domain, as one with the mark.
+    const isEverywhere = (one: StoredSession) => one.isOfDomain || (config.cookieDomain !== undefined && kept.some((its) => isSame(its, one)));
+    const isSentAnyway = (one: StoredSession) => read && needsRenewal(one) && !isEverywhere(one) && isNextOf(one, read);
+    // A sign-out does not wait for the keys: it asks for the others too, so a forged one hides none.
+    const known = upTo(signingOut ? PATIENCE : 1 / 2);
+    const chosen = newer.every(isSentAnyway) ? undefined : await firstSigned(newer, known, signingOut);
+    if (chosen && isSentAnyway(chosen) && (await isSignedBy(read!.accessToken, known))) return asRead;
+    return chosen ? giving(chosen) : asRead;
+  }
+  // The session in the cookie of the host alone, when its chunks are mixed with those of somebody else's for the
+  // domain: the one with no mark while the other has it. Not another one of the same person, as a kept one: it
+  // would be written over this one, which nobody would know of any more.
+  function ownerIn(good: StoredSession[]): StoredSession | undefined {
+    const ofDomain = good.find(({ isOfDomain }) => isOfDomain);
+    return ofDomain && good.filter(({ id, user, isOfDomain }) => !isOfDomain && id && user && user !== ofDomain.user).toSorted(newestFirst)[0];
+  }
+  // Whether Supabase did not sign the token of a session. When its key is not one of the project, only
+  // Supabase can say, and it is asked while the token has not run out; a renewal says it of the others.
+  async function isForged(session: StoredSession, until: number): Promise<boolean> {
+    const signed = await isSignedBy(session.accessToken, until);
+    // A token that names no key says nothing of the project's, and without them nobody would ask.
+    if (signed === undefined && !needsRenewal(session) && !hasKeys(url)) await by(loadKeys(), until);
+    if (signed !== undefined || needsRenewal(session) || !hasKeys(url)) return signed === false;
+    return (await askAbout(session, left())).code === "bad_jwt";
+  }
+  // What Supabase says of an access token: whose it is, or the code of its refusal, or nothing. A refresh
+  // token beside it may be of another session, which would end if it were an old one, so it is not sent.
+  // Once for each token, as supabase-js reads the cookies several times.
+  type About = { user?: string; code?: string };
+  const asked = new Map<string, Promise<About>>();
+  function askAbout({ accessToken }: StoredSession, ms: number): Promise<About> {
+    const answer = asked.get(accessToken) ?? askUser(accessToken, ms);
+    asked.set(accessToken, answer);
+    return answer;
+  }
+  async function askUser(accessToken: string, ms: number): Promise<About> {
+    const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
+    try {
+      const response = await askWithin(base, ms, `${url}/auth/v1/user`, { headers });
+      if (!response.ok) return await errorOf(response);
+      const user = await userIn(response);
+      if (user) state.users.set(accessToken, user);
+      return { user: user?.id };
+    } catch (error) {
+      if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
+      return {};
+    }
+  }
+  // Whether a session is over. `undefined` when Supabase did not say.
+  async function isOver(session: StoredSession, ms: number): Promise<boolean | undefined> {
+    const { user, code = "" } = await askAbout(session, ms);
+    return user ? false : GONE.includes(code) || undefined;
+  }
+  // Ends one session, with its access token alone, and says whether it is over.
+  async function end({ accessToken }: StoredSession, ms: number): Promise<boolean> {
+    const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
+    try {
+      const response = await fetchWithin(base, ms, `${url}/auth/v1/logout?scope=local`, { method: "POST", headers });
+      return isDone(response) || GONE.includes((await errorOf(response)).code ?? "");
+    } catch {
+      return false;
+    }
+  }
+  // The newest one with a token Supabase signed, or that nobody can tell by then if `takesUnknown`.
+  async function firstSigned(sessions: StoredSession[], until: number, takesUnknown = false): Promise<StoredSession | undefined> {
+    for (const session of sessions.toSorted(newestFirst).slice(0, MAX_OTHER_SESSIONS)) {
+      const signed = session.accessToken ? await isSignedBy(session.accessToken, until) : false;
+      if (signed || (takesUnknown && signed === undefined)) return session;
+    }
+    return undefined;
+  }
+  // The session the visitor goes on with when the one read is over: the newest one of the same person,
+  // never of somebody else, as the visitor would change accounts and not know. The person may have signed
+  // out everywhere from another device, so Supabase is asked about a token that is still good; with one
+  // that has run out, `renew` asks it. "unknown" when there is one and Supabase did not say by `until`: one time for
+  // them all, whatever other call starts its own meanwhile.
+  async function nextOf(read: StoredSession, all: Cookie[][], until: number, renew?: (session: StoredSession, ms: number) => Promise<"over" | "unknown" | "good">): Promise<StoredSession | "unknown" | undefined> {
+    const rest = () => msUntil(until);
+    const signedOut = signedOutIn(all);
+    const others = [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
+      .filter(({ id, user, accessToken, refreshToken }) =>
+        accessToken && user && user === read.user && id && id !== read.id && !signedOut.includes(id) && refreshToken !== read.refreshToken)
+      .toSorted(newestFirst);
+    // The newest copy of each: Supabase ends a session when an old refresh token comes back.
+    const newest = others.filter(({ id }, i) => others.findIndex((one) => one.id === id) === i);
+    for (const other of newest.slice(0, MAX_OTHER_SESSIONS)) {
+      const signed = await isSignedBy(other.accessToken, until);
+      if (rest() <= 0 || (signed === undefined && state.timedOut)) return "unknown";
+      if (signed === false) continue;
+      if ((other.exp ?? 0) * 1000 > Date.now()) {
+        const over = await isOver(other, rest());
+        if (over === false) return other;
+        if (over === undefined && signed) return "unknown";
+        if (over) state.done.push(other);
+      } else if (signed) {
+        const answer = (await renew?.(other, rest())) ?? "good";
+        if (answer !== "over") return answer === "good" ? other : answer;
+      }
+    }
+    return undefined;
+  }
+  // The session of the last cookie of each name, which is the one everybody reads.
+  const lastIn = (cookies: Cookie[]) => readStoredSession([...new Map(cookies.map((cookie) => [cookie.name, cookie])).values()], url);
+  const valuesOf = (wanted: string, all: Cookie[][]) => all.flat().filter(({ name, value }) => name === wanted && value).map(({ value }) => value);
+  // The last sign-in. A site without the domain cannot write that cookie, so its own sign-in would count for nothing.
+  const latestIn = (all: Cookie[][]) => (config.cookieDomain === undefined ? [] : valuesOf(signedInCookieName(url), all).filter(isId));
+  const signedOutIn = (all: Cookie[][]) => valuesOf(signedOutCookieName(url), all).flatMap((value) => value.split("."));
+  // The session this host goes on with, by the id it left. With none of that id in the browser the cookie is
+  // of no use: somebody signed out, here or in another host, or the session is over. Nor when somebody has
+  // signed in since, in any host: this one would write its own over that. The cookie has the id of the last
+  // sign-in there was, and no time: each host has a clock of its own. Nor without the domain, where nobody
+  // writes it.
+  function pinnedIn(all: Cookie[][]): StoredSession | undefined {
+    if (config.cookieDomain === undefined) return undefined;
+    const pins = valuesOf(personCookieName(url), all).map((value) => value.split("."));
+    if (pins.length === 0) return undefined;
+    const latest = latestIn(all);
+    return [...storedSessions(all, url).filter(isAsGiven), ...keptSessions(all, url)].toSorted(newestFirst).find(({ id, user }) =>
+      id && user && pins.some(([its, seen]) => its === id && latest.every((one) => one === seen)));
+  }
+  // supabase-js reads them several times in each call: the answer is the same while they are.
+  let chosenFrom = "";
+  const getAll = async () => {
+    const from = JSON.stringify([signingOut, store.getAll()]);
+    if (from !== chosenFrom) given = await sharing(choose);
+    chosenFrom = from;
+    return given;
+  };
+
+  // The session read is over, but the browser may hold another one of the same person, and nobody
+  // asked to sign out: supabase-js gets that one, as if it were what the renewal gave. When Supabase does
+  // not say of it, the visitor is unknown, and the cookies stay for the next request.
+  async function goOnWithAnother(refreshToken: string, until: number): Promise<Response | undefined> {
+    const read = readStoredSession(given, url);
+    if (onlyItsSession || signingOut || !read) return undefined;
+    let renewed: Response | undefined;
+    // In what is left of the time of the renewal that said it.
+    const next = await nextOf({ ...read, refreshToken }, await lists(), until, async (other, ms) => {
+      const its: RefreshState = { ...newRefreshState(), used: state.used, over: state.over, users: state.users };
+      renewed = await guardFetch(base, its, ms)(...refreshRequest(`${url}/auth/v1/`, config.publishableKey, other.refreshToken));
+      if (its.timedOut) state.timedOut = true;
+      if (renewed.ok) return "good";
+      return its.transientFailure ? "unknown" : "over";
+    });
+    if (next === "unknown") {
+      state.transientFailure = true;
+      return transientRefreshFailure();
+    }
+    if (!next) return undefined;
+    if (renewed?.ok) {
+      state.renewed = withLast(state.renewed, asStored(await renewed.clone().json()));
+      return renewed;
+    }
+    return answerOf(next);
+  }
+
+  // The renewal of an older copy failed, as when the keys came too late to choose the newest: that one, when
+  // Supabase signed its token and it is still good.
+  async function goOnWithNewest(): Promise<Response | undefined> {
+    const read = readStoredSession(given, url);
+    if (onlyItsSession || signingOut || !read?.id || !hasKeys(url)) return undefined;
+    const all = await lists();
+    const newer = [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
+      .filter((one) => one.accessToken && one.id === read.id && !needsRenewal(one) && (one.exp ?? 0) > (read.exp ?? 0))
+      .toSorted(newestFirst).slice(0, MAX_OTHER_SESSIONS);
+    // No call: the keys are here.
+    for (const one of newer) if (await isSigned(one.accessToken)) return answerOf(one);
+    return undefined;
+  }
+  // A session the browser has, as if a renewal had given it.
+  function answerOf(session: StoredSession): Response {
+    const { accessToken: access_token, refreshToken: refresh_token, exp: expires_at = 0 } = session;
+    const user = userOf(session) ?? state.users.get(access_token) ?? { id: session.user };
+    const expires_in = expires_at - Math.floor(Date.now() / 1000);
+    return Response.json({ access_token, refresh_token, token_type: "bearer", expires_in, expires_at, user });
+  }
+
+  // Writing a session, or removing one that is over, takes the cookies of the others the browser
+  // holds: those of the same names, and all the chunks when the one read is a single cookie. No
+  // sign-out could find them later, so each is ended (`ending`) or its tokens are kept in cookies of
+  // their own, for a sign-out.
+  // Returns what gives, once `list` is written, the cookies to write then.
+  async function settling(list: CookieToSet[]): Promise<() => Promise<CookieToSet[]>> {
+    if (onlyItsSession || signingOut || !list.some(isSession)) return async () => [];
+    const cookies = afterWriting(list);
+    const now = readStoredSession(cookies, url);
+    const read = readStoredSession(given, url);
+    const all = await lists();
+    const last = readStoredSession(store.getAll(), url);
+    // Which of two cookies of one name the browser sent last, by what it sent: the one of the domain says
+    // so, once this version has written it, and then the other one is of the host alone.
+    const sent = all.at(-1) ?? [];
+    const sentLast = lastIn(sent);
+    const ofDomain = storedSessions([sent], url).filter((one) => one.isOfDomain && isAsGiven(one));
+    const isOwnLast = !(sentLast ?? read)?.isOfDomain && ofDomain.length > 0;
+    const pinned = pinnedIn(all);
+    const hasPin = all.flat().some(({ name }) => name === personCookieName(url));
+    const latest = latestIn(all);
+    // Whether the last one is of no use: it is over, or Supabase never gave it.
+    const isLastBad = !sentLast || !isAsGiven(sentLast) ||
+      state.over.has(sentLast.refreshToken) || state.spentToken === sentLast.refreshToken || state.done.some((one) => isSame(one, sentLast)) ||
+      (!(read && isSame(read, sentLast)) && (await isSignedBy(sentLast.accessToken, performance.now())) === false);
+    // Supabase answered about the one read: it is over, or renewed. But what is read may be chunks of
+    // two sessions, and then the answer was about one of them.
+    const isReadOver = read && state.over.has(read.refreshToken) && read.expiresAt === read.exp;
+    const isRenewed = read && state.used.has(read.refreshToken) && read.id === now?.id;
+    if (isReadOver || isRenewed) state.done.push(read);
+    // A token that says it is of the session Supabase has just given either is, and that one stays, or
+    // has no session.
+    const isOfNow = ({ id }: StoredSession) => id !== undefined && id === now?.id;
+    const stored = storedSessions(all, url);
+    // The ones before, as they were renewed while somebody signed in: no cookie has them, and the tokens they have were
+    // used. Both tokens tell them apart, as Supabase may give the same refresh token again.
+    const renewed = state.signedIn ? state.renewed : [];
+    state.done.push(...[...stored, ...keptSessions(all, url)].filter((one) => state.used.has(one.refreshToken) && renewed.some((its) => its.id === one.id && !isSame(its, one))));
+    state.done.push(...stored.filter(({ refreshToken, expiresAt, exp }) => state.over.has(refreshToken) && expiresAt === exp));
+    // The copy a sign-in left of it has an older refresh token, which the next visit would send for nothing. But
+    // only when it is of the session that is over: Supabase signed the token that says it, and no chunk of
+    // another session has the refresh token. And when the session is: the copy may be the one that was renewed.
+    if (isReadOver && isSurelyOver(read) && isOfOneCookie(read, all.flat()) && (await isSignedBy(read.accessToken, performance.now() + Math.min(left(), timeoutMs * PATIENCE)))) {
+      state.done.push(...keptSessions(all, url).filter(({ id }) => id === read.id));
+    }
+    const known = [...state.done, ...(now ? [now] : [])];
+    const dropped = distinct([...stored, ...state.entered, ...renewed].filter((session) => !isOfNow(session)), known);
+    const names = [...new Set(all.flat().filter(isSession).map(({ name }) => name))];
+    // Cookies supabase-js did not read, when another session took the place of the one they have.
+    const unread = store.getAll().filter((one) => isSession(one) && !cookies.some(({ name }) => name === one.name) && !list.some(({ name }) => name === one.name));
+    return async () => {
+      // Whether the browser loses the others for sure. Through `cookies()` when the one read is over it
+      // may not: the one of the host alone stays there, and the visitor may go on with it. Nor
+      // without a domain: what is written is of the host alone, and the other one, of a domain, stays.
+      const isLosing = config.cookieDomain !== undefined && !(store.keepsHostOnly && !now);
+      const lost = isLosing && !state.signedIn ? await ending(dropped, now) : dropped;
+      state.done.push(...dropped.filter((one) => !lost.includes(one)));
+      const gone = [...state.done, ...(now ? [now] : [])];
+      // Those kept before that are now the session of the browser, as it was, or that are over. The one read may
+      // be among them: `before`, below.
+      const stale = keptNamesOf((one) => isOfNow(one) || gone.some(({ refreshToken }) => refreshToken === one.refreshToken), all, url);
+      // The host alone may have a session cookie, and which one it reads is by which was there first, that
+      // of the domain or its own. Another host may write somebody else's for the domain at any time. So
+      // when the host reads its own, the id of its session stays in its place (`personCookieName`): without it,
+      // the visitor would change accounts here. One for the domain was planted, and goes too: a sign-in would
+      // not be read under it. And while nothing says which one it reads, both stay: what is
+      // written now has the mark that says it at the next renewal.
+      // But not when both would not fit in the header: the server would refuse this host from then on, and nothing
+      // here would run to shorten it. The visitor goes on with the one read, whichever it was.
+      const others = lengthOf(sent.filter((one) => !isSession(one) && !isKeptCookie(one.name, url)));
+      const isTooLong = others + lengthWithBoth(sent.filter(isSession), cookies) > MAX_WITH_SHORT;
+      const isHostKnown = Boolean(state.signedIn || isOwnLast || sentLast?.isOfDomain || isLastBad || isTooLong);
+      const isOwnGone = isOwnLast || (isTooLong && !sentLast?.isOfDomain);
+      // Nor for the session of the last sign-in, which every host reads. That one leaves its id: a host may
+      // have another in a cookie of its own, which nobody sees here, or be writing it now (`choose`).
+      const goesOn = !state.signedIn && isId(now?.id) && !latest.includes(now.id) && (isOwnGone || (pinned && pinned.user === now.user)) ? now.id : undefined;
+      const ofHost = { ...config, cookieDomain: undefined };
+      const signedIn = claimsOf(state.signedIn?.access_token ?? "").id;
+      const whose: CookieToSet[] = isLosing && isId(signedIn) ? [{ name: signedInCookieName(url), value: signedIn, options: { ...cookieOptions(config) } }] : [];
+      // One of the host alone was planted: this package writes it for the domain, and no other host sees that one.
+      if (isLosing && (isId(signedIn) || all.flat().some(({ name }) => name === signedInCookieName(url)))) whose.push(...hostOnlyRemovals([signedInCookieName(url)], config));
+      if (isLosing && (goesOn || hasPin)) whose.push(
+        goesOn ? { name: personCookieName(url), value: `${goesOn}.${latest[0] ?? ""}`, options: { ...cookieOptions(ofHost) } } : cookieRemoval(personCookieName(url), ofHost),
+        // Another name for Next.js, as `hostOnlyName` says.
+        ...(hasPin ? [cookieRemoval(hostOnlyName(personCookieName(url)), config)] : []),
+      );
+      // Also with none to keep, when the visitor goes on with another session or another copy of it than
+      // the last cookie has: that one would stay in the cookie of the host alone, and be read again.
+      const isAnother = now !== undefined && (read?.id !== now.id || (last && !(read && isSame(last, read))));
+      // Nor when the browser has an older copy of it, which would stay in this host for good.
+      const hasOlder = isLosing && stored.some((one) => isOfNow(one) && !(read && isSame(one, read)));
+      // A sign-in always leaves a copy: what may write over it is a visit or a sign-in still running, maybe of a
+      // host with a cookie of its own, and nothing here says that there is any. So does its renewal long before
+      // its time, as in a host whose clock is ahead: they may be running yet. The times are of its two tokens,
+      // both of Supabase.
+      const isEarly = Boolean(isRenewed && now?.exp && read.exp && now.exp - read.exp < (now.life ?? 0) / 2);
+      // Nor did the other hosts see one that was not for the domain, so what they are writing keeps nothing of it.
+      // And a visit to another host at the same time does not see the cookie of this host alone, and may
+      // write its own answer over the one of the domain, which is now the only one with the session
+      // the browser goes on with. So that one is kept too, where nobody else writes: a sign-out finds it.
+      const isMoved = now?.id !== undefined && !stored.some((one) => isOfNow(one) && one.isOfDomain);
+      const copy = isLosing && (state.signedIn || isEarly || isMoved || dropped.length > 0) ? now : undefined;
+      // The copy there was of the one read stays until the next renewal, with no access token. Whoever signs in
+      // while this visit runs keeps that session in the same cookie, and removing it now would leave none.
+      const before = !copy && isRenewed && keptSessions(all, url).some(({ id, refreshToken }) => id === read.id && refreshToken === read.refreshToken)
+        ? { accessToken: "", refreshToken: read.refreshToken, id: read.id, user: read.user } : undefined;
+      // @supabase/ssr writes only the chunks that change. Somebody may have signed in meanwhile, and the browser would
+      // have some of each: so all are written.
+      const unchanged = cookies.filter(({ name }) => !list.some((cookie) => cookie.name === name))
+        .map((cookie) => ({ ...cookie, options: { ...cookieOptions(config) } }));
+      const rest = all.map((cookies) => cookies.filter(({ name }) => !stale.includes(name)));
+      const beside = others + (isHostKnown ? lengthOf(cookies) : lengthWithBoth(sent.filter(isSession), cookies));
+      const isFull = beside + lengthOf((rest.at(-1) ?? []).filter(({ name }) => isKeptCookie(name, url))) > MAX_LENGTH;
+      const removing = (kept: Cookie[]) => [...stale, ...unread.map(({ name }) => name)]
+        .filter((name) => !kept.some((one) => one.name === name)).map((name) => cookieRemoval(name, config));
+      if (!copy && dropped.length === 0 && !isAnother && !hasOlder && !isFull) {
+        const kept = before ? await keptCookiesOf(before, url) : [];
+        return [...removing(kept), ...whose, ...unchanged, ...kept.map((one) => ({ ...one, options: { ...cookieOptions(config) } }))];
+      }
+      const toKeep = [...lost, ...(before ? [before] : [])].map((session) => ({ session, maxAge: maxAgeOf(session) }));
+      // Twice, as another host may have one of its own as long, which nobody sees here.
+      const elsewhere = isHostKnown ? beside + lengthOf(cookies) : beside;
+      const { cookies: kept, areAll } = await keeping(config, toKeep, copy, rest, { beside, elsewhere }, state.signedIn ? MAX_OTHER_SESSIONS : 0);
+      // The browser is left with one session in the session cookies: one of the host alone that is read
+      // before the renewed one would be renewed on every visit. So every chunk is written, also those
+      // that are the same in the cookies read, which may be the ones of the host alone, and those are
+      // removed. Not when a session did not fit: it may be there. But for a header that would be too long, and then
+      // the mark says it.
+      return [
+        ...(isLosing && (areAll || isTooLong) && isHostKnown ? hostOnlyRemovals(names, config) : []),
+        ...whose,
+        ...removing(kept),
+        ...unchanged,
+        ...kept,
+      ] as CookieToSet[];
+    };
+    // Supabase refused its refresh token because it was used, and then no refresh token of that session
+    // is good: what may be is an access token somebody got before, for as long as those last.
+    function maxAgeOf({ refreshToken }: StoredSession): number | undefined {
+      return state.spentToken === refreshToken ? lifeOf(stored) : undefined;
+    }
+  }
+
+  // The session cookies as they will be. @supabase/ssr writes only the chunks that change, and the last one,
+  // the end of the `user`, often does not: what is written alone may not read as a session.
+  function afterWriting(list: CookieToSet[]): Cookie[] {
+    const after = new Map(given.filter(isSession).map(({ name, value }) => [name, value]));
+    for (const cookie of list.filter(isSession)) {
+      if (isRemoval(cookie)) after.delete(cookie.name);
+      else after.set(cookie.name, cookie.value);
+    }
+    return [...after].map(([name, value]) => ({ name, value }));
+  }
+
+  // The sessions somebody signed in with that a sign-out ends and removes the cookies of. One it no longer waited for may
+  // be on its way to the browser, which would show it, over as it is.
+  let closed: StoredSession[] = [];
+
+  // Whether what is to be written is not of the session somebody has signed in with since: the one before,
+  // or its removal. Or it is of one of those.
+  function isOutdated(list: CookieToSet[]): boolean {
+    if (!state.signedIn || !list.some(isSession)) return false;
+    const written = readStoredSession(afterWriting(list), url);
+    if (closed.some(({ id }) => id !== undefined && id === written?.id)) return true;
+    const { refresh_token: current } = state.signedIn;
+    if (signingOut || state.over.has(current) || state.spentToken === current) return false;
+    return written?.refreshToken !== current;
+  }
+
+  // What a visit writes, for this host alone and with none of the chunks it had there.
+  async function ofHostAlone(list: CookieToSet[]): Promise<CookieToSet[]> {
+    const set = list.filter((cookie) => !isRemoval(cookie)).map(({ name, value }) =>
+      ({ name, value, options: { ...cookieOptions({ ...config, cookieDomain: undefined }) } }));
+    const names = [...new Set((await lists()).flat().filter(isSession).map(({ name }) => name))];
+    return [...hostOnlyRemovals(names.filter((name) => !set.some((one) => one.name === name)), config), ...set];
+  }
+
+  // Ends the sessions the browser has just lost, all at once and in what is left of the time of the
+  // renewal, or of the call that said whose the one read is, and returns the ones to keep. Only one of the
+  // person who goes on, and with a token that is still good, as `isOver` says; of the others, it only asks whether
+  // they are over, and one whose token has expired is kept with no call.
+  // Another host may go on with one of them from a cookie of its own, which nobody sees here. It then
+  // goes on with this one (`goOnWithAnother`), but not if it had ended this one at the same time: so a
+  // session never ends one with a greater id, and of any number of them one is always left.
+  async function ending(dropped: StoredSession[], now?: StoredSession): Promise<StoredSession[]> {
+    const sessions = dropped.filter(({ accessToken }) => !state.endedTokens.has(accessToken));
+    const ms = msUntil(state.until ?? performance.now() + timeoutMs / 2);
+    if (ms <= 0) return sessions;
+    const isMine = ({ id, user }: StoredSession) => Boolean(now?.id && now.user && user === now.user && id && id < now.id);
+    const asked = sessions.filter(({ accessToken, id, exp = 0 }) => accessToken && id && exp * 1000 > Date.now()).slice(0, MAX_OTHER_SESSIONS);
+    const over = (await Promise.all(asked.map(async (one) => ((await (isMine(one) ? end(one, ms) : isOver(one, ms))) ? one.id : undefined)))).filter(Boolean);
+    return sessions.filter(({ id }) => !over.includes(id));
+  }
+
+  // A client that holds one session and nothing else.
+  function clientOf(session: StoredSession, own: ClientDeps): SessionClient {
+    const cookie = { name: sessionCookieName(url), value: cookieValueOf(session) };
+    // The proxy's renewal that hung was not this session's, so an expired one is renewed.
+    const all = { ...own, skipRenewal: skipRenewal && ("unexpired" as const), onlyItsSession: true };
+    return createSessionClient(config, { getAll: () => [cookie], setAll: () => {} }, all);
+  }
+  // One write after another. supabase-js may save the session of a sign-in twice, for the sign-in and for the
+  // renewal it had begun by itself, which gets the new one too. When both are written at the same time the
+  // second finds nothing left to keep and ends before the first, and the route would answer without the
+  // cookies of the others.
+  let writing: Promise<void> | undefined;
+  function inTurn(run: () => Promise<void>): Promise<void> {
+    writing = writing ? writing.then(run, run) : run();
+    return writing;
+  }
+  // The last of what the client is writing. When the renewal of the session before is answered beside a sign-in,
+  // supabase-js saves the new session for that one, and the call that signs in finds nothing left to write: it would
+  // return first, and the route answer without the cookies of the others.
+  let saving: Promise<void> | undefined;
+  // And when Supabase refuses it, the renewal, which waited for that answer, is written after: the route would
+  // answer without the token it gave.
+  async function saved<T>(answer: Promise<T>): Promise<T> {
+    const result = await answer;
+    if (state.unwritten) await by(state.unwritten.done, performance.now() + timeoutMs);
+    await saving;
+    return result;
+  }
+  const client = createServerClient(url, config.publishableKey, {
     cookieOptions: cookieOptions(config),
     cookies: {
       getAll,
-      setAll: (cookies, headers) => {
+      setAll: (cookies, headers) => (saving = sharing(() => inTurn(async () => {
+        if ((cookies as CookieToSet[]).some(isSession)) state.unwritten?.end();
         // supabase-js removes a session it signs out several times, with every chunk each time, and
         // Next.js writes all the lines again for each one: with hundreds it takes seconds.
+        // After a renewal that failed nothing is removed, but for the chunks a session written now has no use for:
+        // somebody signed in, and the new one would not read with them.
+        const hasSession = (cookies as CookieToSet[]).some((cookie) => isSession(cookie) && !isRemoval(cookie));
         const toWrite = (cookies as CookieToSet[]).filter((cookie) => !isRemoval(cookie) ||
-          !(state.transientFailure || signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
+          !((state.transientFailure && !hasSession) || signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
         if (toWrite.length === 0) return;
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
@@ -296,16 +1251,132 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
           const name = isHostOnly(cookie) ? hostOnlyName(cookie.name) : cookie.name;
           return { ...cookie, name, options: { ...cookie.options, expires: new Date(0) } };
         });
-        return store.setAll(list, headers);
-      },
+        if (isApart && !state.signedIn && !signingOut) return void (await write(await ofHostAlone(list), headers));
+        const settle = await settling(list);
+        // Somebody may sign in meanwhile, and what is then written is of the session before, which the sign-in keeps.
+        if (isOutdated(list)) return;
+        if (!(await write(list, headers))) return;
+        const more = await settle();
+        // By now the session of a sign-in may have been renewed, as when the clock of the host is an hour ahead,
+        // and that write come first. It no longer saw the ones this one took the cookies of: they are kept all
+        // the same, and the id of the sign-in left.
+        const isLeft = (one: CookieToSet) => !isRemoval(one) && (isKeptCookie(one.name, url) || one.name === signedInCookieName(url));
+        const after = isOutdated(list) ? more.filter(isLeft) : more;
+        if (after.length > 0) await write(after, headers);
+      }).then(async () => {
+        // The renewal of the session before may still be on its way, and only its answer has the token that one goes on
+        // with. The new one is written by now, so a route that gives up on the sign-in answers with it all the same.
+        const list = cookies as CookieToSet[];
+        // A code of a sign-in goes before the session, and waits for nothing. Nor does what a sign-out removes.
+        if (!state.signedIn || !state.renewing || signingOut || !list.some(isSession)) return;
+        await state.renewing;
+        await inTurn(async () => void (isOutdated(list) || (await write(await (await settling(list))(), headers))));
+      }))),
     },
     global: {
-      fetch: guardFetch(deps.fetch ?? fetch, state, deps.timeoutMs, {
-        skipRenewal: async () => (skipRenewal === "unexpired" ? hasUnexpiredToken(config, getAll()) : skipRenewal),
-        keysWithRenewal,
-      }),
+      fetch: (input, init) => (hasTimeLimit(requestUrl(input), init?.method ?? "GET") ? sharing(async () => {
+        // With the scope `local` supabase-js says that nobody is signed in, and waits for whoever hears of it, before
+        // it asks. What they took is not of what ends the session.
+        if (isRevoking && isLogoutUrl(requestUrl(input)) && left() <= 0) restart();
+        const response = await guarded(input, init);
+        if (isRevoking && isRefreshUrl(requestUrl(input))) restart();
+        return response;
+      }) : guarded(input, init)),
     },
   });
+  // For what this client verifies by itself, which has the time of the call it is for.
+  // With a token nothing here can tell it calls `getUser`, which is then no new call: it gets the one of supabase-js.
+  const verifying = client.auth.getClaims.bind(Object.create(client.auth, { getUser: { value: client.auth.getUser.bind(client.auth) } }) as typeof client.auth);
+  const { setSession, refreshSession } = client.auth;
+  // What a site calls to know who is visiting. supabase-js makes several calls for each, and calls some of these by
+  // itself too, which then start the time again as well.
+  for (const [name, its] of Object.entries({
+    getClaims: verifying,
+    getUser: client.auth.getUser.bind(client.auth),
+    getSession: client.auth.getSession.bind(client.auth),
+    refreshSession: refreshSession.bind(client.auth),
+  })) Object.assign(client.auth, { [name]: (...args: unknown[]) => sharing(() => (its as (...args: unknown[]) => Promise<unknown>)(...args), true) });
+  // Whoever is given a session signs in with it. Supabase is asked first, by a client that holds nothing and
+  // writes nowhere: until it says yes, nothing of what this one does, as a renewal supabase-js began by itself,
+  // knows of that session, and when it says no the visitor is who it was.
+  type Auth = typeof client.auth;
+  type Entered = ReturnType<Auth["setSession"]>;
+  async function enter(ask: (auth: Auth) => Entered): Entered {
+    const trial = createSessionClient(config, { getAll: () => [], setAll: () => {} },
+      { ...deps, skipRenewal: false, onlyItsSession: true, timeoutMs: left() });
+    // The renewal of the one before waits for this, as for any sign-in: supabase-js would remove the new one when that
+    // fails at the same time.
+    const answer = await signingIn(state, ask(trial.client.auth as unknown as Auth).then((answer) => {
+      const { session, user } = answer.data;
+      if (answer.error || !session) return answer;
+      enterWith(state, session);
+      closed = closed.filter(({ id }) => id !== claimsOf(session.access_token).id);
+      // supabase-js asks whose it is again or, where the clock of the host is an hour ahead, for its renewal: the
+      // answers are here, so nothing can fail by now.
+      if (user) state.users.set(session.access_token, user);
+      state.given = session;
+      return answer;
+    }));
+    const { session } = answer.data;
+    if (answer.error || !session) return answer;
+    const isIt = ({ data }: Awaited<Entered>) => data.session && claimsOf(data.session.access_token).id === claimsOf(session.access_token).id;
+    let entered = await setSession.call(client.auth, session);
+    // With a renewal of the one before on its way, supabase-js answers with what comes of that one.
+    if (!isIt(entered)) entered = await setSession.call(client.auth, session);
+    state.given = undefined;
+    // And on a host whose clock is an hour ahead, with the one that somebody signs in with at the same time.
+    return entered.error || isIt(entered) ? entered : answer;
+  }
+  // Whether a refresh token is of the session the client has, as when none is given.
+  const isOwnToken = async (its?: string) =>
+    !its || [readStoredSession(await getAll(), url)?.refreshToken, state.refreshToken, state.signedIn?.refresh_token].includes(its);
+  if (!onlyItsSession) Object.assign(client.auth, {
+    setSession: (tokens: Parameters<Auth["setSession"]>[0]) => sharing(() => enter((auth) => auth.setSession(tokens)), true),
+  });
+  // A sign-in and a sign-out of one client go one after the other, in the order they were called: at once, the
+  // sign-out would remove the cookies of a session it had not seen, and nobody would end it. Each has its own time.
+  // They wait no longer than what the other may take, from when its own turn came: a sign-in has no limit, so it has
+  // the one of any other call, and a sign-out has two. Whoever hears of one from supabase-js may do the other there,
+  // and be waited for. With `isNone` a call may turn out to be neither: then it waits for nobody, nor anybody for it.
+  interface Running {
+    /** When its turn came. */
+    began: Promise<number>;
+    done: Promise<void>;
+  }
+  const [entering, leaving]: [Running[], Running[]] = [[], []];
+  function after<T>(others: Running[], limit: number, own: Running[], call: () => Promise<T>, isNone?: Promise<boolean>): Promise<T> {
+    const all = others.length > 0 ? Promise.all(others.map(async ({ began, done }) => by(done, (await began) + limit))) : undefined;
+    const turn = isNone ? isNone.then((is) => (is ? undefined : all)) : all;
+    const began = turn ? turn.then(() => performance.now()) : Promise.resolve(performance.now());
+    const answer = turn ? began.then(call) : call();
+    const done = answer.then(() => undefined, () => undefined);
+    own.push({ began, done: isNone ? isNone.then((is) => (is ? undefined : done)) : done });
+    return answer;
+  }
+  type Call = (...args: unknown[]) => Promise<unknown>;
+  const { auth } = client;
+  // By their names, as the turn is given when they are called: what they ask (`givesSession`) comes later, and
+  // nothing says then whose call it is of. A test calls all that supabase-js has, and goes by what they ask.
+  const isSignIn = (name: string) => /^(signIn|signUp$|exchangeCodeForSession$|linkIdentity|setSession$|verify|challengeAndVerify$)/.test(name);
+  for (const on of [auth, auth.mfa, auth.mfa.recoveryCodes, auth.passkey] as unknown as Record<string, Call>[]) {
+    const names = new Set<string>();
+    for (let its = on; its && its !== Object.prototype; its = Object.getPrototypeOf(its)) for (const name of Object.getOwnPropertyNames(its)) names.add(name);
+    for (const name of names) if (isSignIn(name)) {
+      const own = on[name]!.bind(on);
+      on[name] = (...args) => after(leaving, 2 * timeoutMs, entering, () => saved(own(...args)));
+    }
+  }
+  // `refreshSession` is one only with the token of another session. What it gives otherwise is of the session a
+  // sign-out ends whichever is first, and each would wait for the other where supabase-js tells of it.
+  if (!onlyItsSession) auth.refreshSession = (tokens) => sharing(() => {
+    const isOwn = isOwnToken(tokens?.refresh_token);
+    const hasToWait = leaving.length > 0;
+    return after(leaving, 2 * timeoutMs, entering, async () => {
+      if (await isOwn) return refreshSession.call(client.auth, tokens);
+      if (hasToWait) restart();
+      return saved(enter((its) => its.refreshSession(tokens)));
+    }, isOwn);
+  }, true);
   // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
   // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
   // the network, or if the sign-out itself gets no answer in time, it returns without removing the
@@ -313,57 +1384,192 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
   // of a session renewed on the way too, which may have other names (one cookie, or chunks).
   // supabase-js revokes the one session it reads. All the others the request has seen (`seen`) are
-  // revoked at the same time, each by a client of its own that holds nothing else. None is left out
-  // for what its token or another one says (that it was renewed, that it expired): a forged cookie
-  // could say it of a session that is still valid.
-  const signOut = client.auth.signOut.bind(client.auth);
-  type SignOut = typeof signOut;
-  client.auth.signOut = async (...args: Parameters<SignOut>) => {
+  // revoked too, each by a client of its own that holds nothing else. None is left out for what its
+  // token or another one says (that it was renewed, that it expired): a forged cookie could say it of
+  // a session that is still valid.
+  const supabaseSignOut = client.auth.signOut.bind(client.auth);
+  type SignOut = typeof supabaseSignOut;
+  // The session supabase-js signs out: the one it reads or, where it tells of a sign-in, the new one, whose cookies
+  // may not be written yet.
+  function own(cookies: Cookie[]): StoredSession | undefined {
+    const read = readStoredSession(cookies, url);
+    const entered = state.entered.find(({ refreshToken }) => refreshToken === state.signedIn?.refresh_token);
+    return entered ? { ...entered, expiresAt: entered.exp } : read;
+  }
+  const signOut = async (...args: Parameters<SignOut>) => {
+    state.refused = undefined;
+    state.refreshToken = own(await getAll())?.refreshToken;
+    isRevoking = true;
+    try {
+      const { error } = await supabaseSignOut(...args);
+      return { error: error ?? state.refused ?? null };
+    } finally {
+      isRevoking = false;
+    }
+  };
+  client.auth.signOut = (...args: Parameters<SignOut>) => after(entering, timeoutMs, leaving, () => sharing(async () => {
+    const before = [...closed, ...state.entered];
+    const { error } = await signOutOfAll(...args);
+    if (onlyItsSession || args[0]?.scope === "others") return { error };
+    // Of a sign-in it no longer waited for, and that came meanwhile: its cookies may be removed by now. It has a
+    // time of its own, as this sign-out may have used up the one it has.
+    const late = closed.filter((one) => !before.some((other) => isSame(one, other)));
+    if (late.length > 0) restart();
+    const ofLate = await Promise.all(late.map((one) => revoke(one, args, left())));
+    return { error: error ?? ofLate.find((one) => one.error)?.error ?? null };
+  }, true));
+  async function signOutOfAll(...args: Parameters<SignOut>): ReturnType<SignOut> {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
     if (onlyItsSession || args[0]?.scope === "others") return signOut(...args);
     state.asked = state.ended = undefined; // Of an earlier sign-out of this client.
     signingOut = true;
-    const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
-    const read = readStoredSession(getAll(), config.supabaseUrl);
-    // supabase-js goes by the `expires_at` of the cookie. If it is not the `exp` of the token, it
-    // may not renew when it has to, or see no session: then this one is also asked for apart.
-    const others = storedSessions(await seen(), config.supabaseUrl)
-      .filter((session) => !(read && read.expiresAt === read.exp && isSame(session, read)))
-      .slice(0, MAX_OTHER_SESSIONS);
-    const revoking = Promise.all(others.map((session) => revoke(session, args)));
+    const start = performance.now();
+    const all = await seen();
+    let current: StoredSession[] = [];
+    let endedIds: (string | undefined)[] = [];
     try {
-      const { error } = await settled(signOut(...args));
-      const results = [{ session: read, error, state }, ...(await revoking)];
+      const cookies = await getAll();
+      const read = own(cookies);
+      // A mix of chunks may have a refresh token beside what is no token of Supabase. Whatever comes of
+      // that one says nothing, but the refresh token may be all there is left of a session.
+      const refreshToken = read ? undefined : refreshTokenIn(cookies, url);
+      const rest = refreshToken ? [{ accessToken: "", refreshToken }] : [];
+      // supabase-js goes by the `expires_at` of the cookie. If it is not the `exp` of the token, it
+      // may not renew when it has to, or see no session: then this one is also asked for apart.
+      const known = read && read.expiresAt === read.exp ? [read] : [];
+      const stored = storedSessions(all, url);
+      // Of a sign-in whose cookies are not written yet, as where supabase-js tells of it, too.
+      // And the one before as it was renewed meanwhile, which no cookie may have, or only a kept one.
+      const inCookies = distinct([...stored, ...rest, ...state.entered, ...state.renewed], known);
+      current = [...known, ...inCookies, ...distinct(keptSessions(all, url), [...known, ...inCookies])];
+      const { asking, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
+      // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
+      // sign it out. So the older copies of a session wait for the first ones, but not for long: what a
+      // cookie says to be may be a lie, and the session behind it has to be asked for too.
+      const isOlder = (one: StoredSession, i: number) => one.id !== undefined && [...known, ...asking.slice(0, i)].some(({ id }) => id === one.id);
+      const [first, older] = [asking.filter((one, i) => !isOlder(one, i)), asking.filter(isOlder)];
+      const ms = () => timeoutMs - (performance.now() - start);
+      // When somebody signs in with this client meanwhile, supabase-js signs that session out, and the one read
+      // has to be asked for apart.
+      const isPassedOver = () => read && state.signedIn && state.asked?.id !== read.id;
+      const ofRead = settled(signOut(...args)).then(async ({ error }) => [
+        { session: read, error: read ? error : null, state },
+        ...(read && isPassedOver() ? [await revoke(read, args, ms())] : []),
+      ]);
+      const firstDone = Promise.all([ofRead, ...first.map(async (session) => [await revoke(session, args, ms())])]).then((all) => all.flat());
+      const everywhere = endAll(beyond, ms);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const half = new Promise((resolve) => {
+        if (older.length > 0) timer = setTimeout(resolve, ms() / 2);
+      });
+      const olderDone = older.length === 0 ? [] : Promise.race([firstDone, half]).then(() => {
+        clearTimeout(timer);
+        return Promise.all(older.map((session) => revoke(session, args, ms())));
+      });
+      const ofPeople = await everywhere;
+      const results = [...(await firstDone), ...(await olderDone), ...ofPeople];
+      endedIds = results.map(({ state: { ended, asked } }) => ended?.id ?? (ended && asked?.id));
       // A call that failed matters while its session may be valid: not when Supabase says it is
       // over, nor when another call ended it, as with what a renewed session was before. A token
-      // that lies about whose it is has no session, so believing it here hides nothing. What
-      // supabase-js reads may be no session but chunks of two: its error is of nobody, unless it
-      // was renewed.
-      const over = ({ id, user }: TokenClaims) =>
-        results.some(({ state: { ended } }) => (id && id === ended?.id) || (user && user === ended?.user));
-      const failed = results.find(({ session, error, state: { asked = session } }) =>
-        asked && error && !OVER.includes(error.code ?? "") && !over(asked));
-      return { error: failed?.error ?? null };
+      // that lies about whose it is has no session, so believing it here hides nothing. But when the
+      // renewal failed the session is the one of the refresh token, and chunks of two sessions may have
+      // it beside the token of the other: then all that it may be have to be over.
+      // What `endAll` ended says nothing of a session nobody knows to be of that person: without the
+      // signature, its refresh token may be of another one.
+      const isOfPeople = new Set(ofPeople.map(({ state }) => state));
+      const over = ({ id, user }: TokenClaims, session?: StoredSession) => results.some(({ state }) =>
+        (id && id === state.ended?.id) ||
+        (user && user === state.ended?.user && (!isOfPeople.has(state) || (session && good.includes(session)))));
+      const isEnded = async (session: StoredSession, code?: string) => {
+        if (results.some(({ state: { ended, used } }) => ended && used.has(session.refreshToken))) return true;
+        // A mix of chunks others explain is none of them: the one its refresh token is of is here too.
+        const same = stored.filter((one) => !one.isMix && one.refreshToken === session.refreshToken && !isSame(one, session));
+        if ([session, ...same].every((one) => over(one, one === session ? one : good.find((other) => isSame(one, other))))) return true;
+        // An old refresh token beside a token Supabase did not sign, as a planted chunk leaves it: the
+        // browser had no such session, and the one the refresh token is of is in another cookie.
+        return code === "refresh_token_already_used" && (await isSignedBy(session.accessToken, performance.now() + left())) === false;
+      };
+      let failed: AuthError | undefined;
+      for (const { session, error, state: { asked } } of results) {
+        if (failed || !error || !(asked ?? session) || GONE.includes(error.code ?? "") || (asked && over(asked, session))) continue;
+        if (!(session && (await isEnded(session, error.code)))) failed = error;
+      }
+      // The ones beyond the bound were not asked for, nor the ones an earlier visit had no room to
+      // keep. Of a visit of this request, the browser sent them all.
+      const isMissing = leftOut.some((session) => !over(session, session)) ||
+        all.at(-1)?.some(({ name, value }) => value && name === keptCookieName(NOT_ALL_KEPT, url));
+      return { error: failed ?? (isMissing ? new AuthError(LEFT_OUT) : null) };
     } finally {
       signingOut = false;
+      closed.push(...state.entered);
+      state.entered = [];
+      state.renewed = [];
       const names = [...new Set((await seen()).flat().map(({ name }) => name))].filter(ofThisProject);
       const removals: CookieToSet[] = [
         ...hostOnlyRemovals(names, config),
         ...names.map((name) => cookieRemoval(name, config)),
       ];
-      if (removals.length > 0) await store.setAll(removals, { "Cache-Control": "no-store" });
+      // A visit that is still running may write one of these sessions after this, renewed.
+      const ids = [...new Set([...endedIds, ...current.map(({ id }) => id), ...signedOutIn(all)])].filter(isId).slice(0, MAX_SESSIONS);
+      while (ids.join(".").length > MAX_SIGNED_OUT_LENGTH) ids.pop();
+      const signedOut = { name: signedOutCookieName(url), value: ids.join("."), options: { ...cookieOptions(config), maxAge: lifeOf(current) } };
+      if (removals.length > 0) await write([...removals, ...(ids.length > 0 ? [signedOut] : [])], { "Cache-Control": "no-store" });
     }
-  };
+  }
+  // Which sessions a sign-out asks for. When there are more than it asks for without looking, first the
+  // ones Supabase signed the token of: forged ones cannot take their place. When those are more than
+  // `MAX_SESSIONS`, `beyond` has the others, by person. What counts is the sessions, by their ids, and not
+  // the cookies: planted chunks can make any number of copies of a token that is good.
+  async function bounded(sessions: StoredSession[], read?: StoredSession) {
+    if (sessions.length <= MAX_OTHER_SESSIONS) return { asking: sessions, leftOut: [], good: [], beyond: [] };
+    const until = performance.now() + left() / 2;
+    const signed = await Promise.all(sessions.map(({ accessToken }) => (accessToken ? isSignedBy(accessToken, until) : undefined)));
+    const good = sessions.filter((_, i) => signed[i]);
+    const rest = sessions.filter((_, i) => !signed[i]).slice(0, MAX_OTHER_SESSIONS);
+    let first = good;
+    let beyond: StoredSession[][] = [];
+    if (good.length > MAX_SESSIONS) {
+      const ids = new Set(read && (await isSignedBy(read.accessToken, until)) ? [read.id] : []);
+      const each = good.toSorted(newestFirst).filter(({ id }) => id && !ids.has(id) && ids.add(id));
+      const people = new Map<string | undefined, StoredSession[]>();
+      for (const one of each) people.set(one.user, [...(people.get(one.user) ?? []), one]);
+      // The people with the fewest go first, and of those the visitor: so the ones to sign out of everywhere
+      // are as few as can be, and whoever plants many sessions of their own is one of them. Of each one,
+      // the newest go last, as a token that is still good needs no renewal.
+      const inOrder = [...people.values()].toSorted((a, b) => a.length - b.length || Number(b[0]?.user === read?.user) - Number(a[0]?.user === read?.user));
+      const others = inOrder.flatMap((ofOne) => ofOne.toReversed());
+      const isBeyond = new Set(others.slice(MAX_SESSIONS));
+      beyond = inOrder.map((ofOne) => ofOne.filter((one) => one.user && isBeyond.has(one))).filter(({ length }) => length > 0);
+      first = [...others, ...good.filter((one) => !others.includes(one))];
+    }
+    const asking = [...first, ...rest].slice(0, MAX_SESSIONS);
+    return { asking, leftOut: sessions.filter((one) => !asking.includes(one)), good, beyond };
+  }
+  // Signs out of everywhere (`global`) the people with sessions beyond the ones a sign-out asks for, whatever
+  // its scope: it takes one call for each of them, with the token of one of those sessions. When that one was
+  // over, another of the same person may not be: it is asked for next, while there are calls and time left.
+  async function endAll(people: StoredSession[][], ms: () => number) {
+    let calls = MAX_PEOPLE;
+    const ofEach = await Promise.all(people.toReversed().map(async (sessions) => {
+      const results: Awaited<ReturnType<typeof revoke>>[] = [];
+      for (const session of sessions) {
+        if (calls <= 0 || ms() <= 0) break;
+        calls--;
+        const one = await revoke(session, [{ scope: "global" }], ms(), session.user);
+        results.push(one);
+        if (one.state.ended?.user || (one.error && !OVER.includes(one.error.code ?? ""))) break;
+      }
+      return results;
+    }));
+    return ofEach.flat();
+  }
   // What supabase-js throws is one more error: a sign-out that ended there would not wait for the
   // others, and a site would lose the removals with the answer.
   function settled(signingOut: ReturnType<SignOut>): ReturnType<SignOut> {
     return signingOut.catch((error) => ({ error }));
   }
-  async function revoke(session: StoredSession, args: Parameters<SignOut>) {
-    const cookie = { name: sessionCookieName(config.supabaseUrl), value: cookieValueOf(session) };
-    // The proxy's renewal that hung was not this session's, so an expired one is renewed.
-    const own = { ...deps, skipRenewal: skipRenewal && ("unexpired" as const), onlyItsSession: true };
-    const other = createSessionClient(config, { getAll: () => [cookie], setAll: () => {} }, own);
+  async function revoke(session: StoredSession, args: Parameters<SignOut>, time: number, onlyOf?: string) {
+    const other = clientOf(session, { ...deps, onlyOf, timeoutMs: Math.max(time, 0) });
     const { error } = await settled(other.client.auth.signOut(...args));
     return { session, error, state: other.state };
   }

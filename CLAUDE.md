@@ -17,7 +17,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   are in the README (*What it includes*, *Configuration*): that table is the contract, and a
   change to it changes every site that installs the package.
 - The package holds no key and knows no table. It never clears a session because a renewal
-  failed on a rate limit (429) or on the network: only a token Supabase calls invalid does.
+  failed on a rate limit (429), on the network or on a refusal of something else (a hook, a
+  gateway): only Supabase saying, by its code, that the session is over does.
 - **Compiled, not sources.** It publishes `dist/` (JavaScript as ES modules, with `.d.ts`),
   built by `tsc` in `prepack`. Sources would make every site list it in `transpilePackages` and
   compile TypeScript from `node_modules`, and Node refuses to type-strip files there. Source
@@ -28,21 +29,27 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `test/fixtures/next-app`). TypeScript is limited to syntax
   Node can strip (`erasableSyntaxOnly`), so the tests run the sources directly.
 - **`npm test`** is the whole check: `tsc` on `src/` and `test/`, the build, and `node --test`
-  (`node:test`, tests in TypeScript). No network: Supabase is a fake `fetch` that serves the
-  signing keys and answers the token endpoint, and the tokens are signed in the test with a key
-  made there. `checks.yml` is the workbench template, unchanged: it runs `npm ci` and `npm test`.
+  (`node:test`, tests in TypeScript), first `next-build` by itself, as it measures times. No network:
+  Supabase is a fake `fetch` that serves the signing keys and answers the token endpoint, and the
+  tokens are signed in the test with a key made there. `checks.yml` is the workbench template, unchanged: it runs
+  `npm ci` and `npm test`.
 - **Layout.** The logic takes what it needs as arguments and does not import `next`:
   `config.ts` (the environment), `cookies.ts` (cookie options), `client.ts` (the Supabase client
   and the refresh guard), `session.ts` (`getClaims`, `requireRoleWith`, the redirects),
-  `stored-session.ts` (the sessions some cookies hold), `safe-next.ts`, `matcher.ts`. Only
+  `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the other
+  sessions), `keys.ts` (whether Supabase signed a token), `safe-next.ts`, `matcher.ts`. Only
   `next.ts` imports Next.js (`cookies()`, `headers()`, `redirect`, `NextResponse`) and binds the
   rest to a request.
 - **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
-  the session, and supabase-js drops it after a 429 (spike S2). The client wraps `fetch`: a
-  refresh that answers 429 or 5xx, or throws, is recorded, and from then on its cookie removals
-  are not written. A network error or 5xx is also turned into a final 429, because supabase-js
-  would otherwise retry for up to 30 s. A refresh Supabase rejects (400/401,
-  `refresh_token_not_found`…) still clears. **A sign-out always clears:** `createSessionClient`
+  the session, and supabase-js drops it after a 429 (spike S2) and after any other refusal. The
+  client wraps `fetch`: a refresh that fails is recorded, and from then on its cookie removals are
+  not written, unless Supabase says that the session is over, by the code of its answer (`OVER`:
+  `refresh_token_not_found`…; never by the status). A 401, a 404, a 408, a 422 `hook_timeout`, the
+  403 of a hook or a ban, or a 200 with no session, keep the cookie as a 429 does: the visitor is
+  unknown, not nobody. No header says it, so the page tries again. A network error, a 5xx or a 200
+  with no session is also turned into a final 429, because supabase-js would otherwise retry for up
+  to 30 s; the other refusals reach it as they came, for the error of `signOut`.
+  **A sign-out always clears:** `createSessionClient`
   wraps `client.auth.signOut`, so that whatever the sign-out did (with an expired token it
   refreshes first, and that refresh may get a 429, a 5xx or the network, with scope `global` or
   `local`), the session cookies (`sb-<ref>-auth-token` and its chunks, only of the project of
@@ -58,19 +65,44 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   response again on each one, so it carries over what the earlier ones wrote. The same wrapper
   cuts `provider_token` and `provider_refresh_token` from the token endpoint's answers, so the
   GitHub token never reaches the cookie.
-- **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s): the signing keys, the refresh, `GET
-  /auth/v1/user` and the sign-out fail after it, body included (a sign-out that fails still clears
-  the cookies: see above; but without an answer the refresh token may stay valid at Supabase until
-  it expires). A refresh that times out is a network error to the guard, so the cookie stays. The
-  rest (code exchange, data queries) has no limit.
-  `ClientDeps.timeoutMs` overrides it, for the tests. When a call of the proxy
-  runs out of time (not on an instant network error, a 429 or a 5xx: the page tries again) and it
-  verifies nobody, it forwards `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and
-  `getSession` and `requireRole` answer no session without calling Supabase: the page costs
-  about 5 s at worst, because `updateSession` asks for the keys together with a renewal
-  (`ClientDeps.keysWithRenewal`: `guardFetch` starts that call and hands its answer to supabase-js,
-  which verifies as always). That is one more call for the keys when supabase-js had them cached.
-  The header only denies; never put a session, user or role in one.
+- **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site to a client asks
+  (the signing keys, the refresh, `GET /auth/v1/user`, what a visit asks about other sessions) shares one
+  deadline (`sharing`, `left`), from the first thing it does; no call has a limit of its own, and with no
+  time left nothing is sent (`askWithin`). The body counts. A refresh that times out is a network error
+  to the guard, so the cookie stays. The rest (a sign-in, data queries) has no limit and does not take part in
+  the deadline, or it would use up the one of who asks while it runs. Of several calls of the site at once, each new
+  one starts it again (`isNew`), as what the first has used is not its own: nothing says to `fetch` which one a call
+  is for, so the first then has longer too. Not for the search of another session, which makes one call after another:
+  all of them end when the time of the renewal that said that the one read is over does (`nextOf`), and so does what a
+  visit asks about the others when it writes (`RefreshState.until`; after `updateUser()`, which has no limit, half of
+  one). The `getUser` that `getClaims` calls by itself is no new call (`verifying`); any of the site is, with a token or
+  without.
+  `ClientDeps.timeoutMs` overrides it, for the tests.
+    - **A sign-out has two**, as in 0.1.7: one for the renewal an expired token needs and one, from there,
+      for what ends the sessions, or a slow renewal would leave them valid. One that fails still clears the
+      cookies (see above), but without an answer the refresh token may stay valid at Supabase.
+    - **The keys and a renewal are asked for at once** (`keysWithRenewal`: `guardFetch` starts that call
+      and hands its answer to whoever wants the keys): in `proxy.ts` always, which is one more call when
+      supabase-js had them cached, and in the other clients when the process has none (`hasKeys`), never
+      to sign out (but when the site awaits something else between making the client and `signOut()`:
+      supabase-js renews an expired token by itself, and nobody knows yet what it is for). To choose which
+      cookie to read, a renewal waits for the keys a twentieth of the limit (`PATIENCE`, 250 ms) and then goes
+      on as if they said nothing; half of it when the browser has a newer copy, as sending the old one could
+      end the session. A token that needs no renewal waits it all, as nothing is known without the keys. A
+      sign-out waits the twentieth and takes the newest copy, as it asks for the others too; it waits half
+      only to sort more than nine sessions (`bounded`).
+    - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
+      client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
+      for no reason of the session and by then the keys came, the visit goes on with the newest copy if
+      its token is still good, with no other call (`goOnWithNewest`). Of two timers that run out at once
+      either may be the first, so each one says that the time is over (`by`), and a process that was busy
+      may find it gone before any timer runs, so the end of the call says it too (`sharing`). A timer may also end a
+      little before its time: less than 2 ms is none (`msUntil`), or the keys would be asked for twice. A page
+      behind `proxy.ts` costs 5 s at worst too: when a call of the proxy runs out of time (not on an
+      instant network error, a 429 or a 5xx: the page tries again) and it verifies nobody, it forwards
+      `UNREACHABLE_HEADER` (`next.ts`, `x-moilolon-auth-unreachable`), and `getSession` and `requireRole`
+      answer no session without calling Supabase. The header only denies; never put a session, user or
+      role in one.
 - **A renewal that hangs on a still-valid token** forwards `SKIP_RENEWAL_HEADER` instead
   (`next.ts`, `x-moilolon-auth-skip-renewal`). `createClient` and `createRouteClient` read it and
   pass `ClientDeps.skipRenewal`, with which `guardFetch` answers the refresh itself, as one that
@@ -109,7 +141,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   a cookie with the real `session_id` and a later `exp`. So one that another seems the renewal of is
   asked for as well (one more call after a renewal), and only a pair of tokens already in the list
   is left out. The one supabase-js reads is asked for apart when the `expires_at` of its cookie is
-  not the `exp` of its token, as in a mix of chunks: supabase-js goes by the first. The client that
+  not the `exp` of its token, as in a mix of chunks: supabase-js goes by the first. When what is beside
+  the refresh token cannot be a token of Supabase, that one alone is used (`refreshTokenIn`). The client that
   revokes another session has `onlyItsSession`: it looks for no others, or a forged claim could make
   it ask for its own again and again.
 - **A planted cookie may hold anything.** supabase-js throws on some JSON that is no session it
@@ -123,38 +156,414 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   short ones from using it up. A sign-out writes each removal once (`signingOut`), because Next.js
   writes every line again for each cookie and hundreds took seconds.
 - **A visit is not a sign-out.** A request that only reads who is visiting may write what the answer
-  to a renewal makes it write, and nothing else: a cookie removed there is a session no sign-out can
-  find later. A mix of chunks that is no JSON is no reason to remove them. Through `cookies()` it
-  does not remove those of the host alone either (`CookieStore.keepsHostOnly`), as they may be of
-  another session. `sign-out-visits` holds it. The limit, in the README: the renewal of one session,
-  or its end, writes over or removes the cookies of another with the same names, and all its chunks
-  when the one read is a single cookie.
-- **The error of a sign-out.** A failed call is an error unless Supabase says the session is over,
-  by `error.code` (`OVER`; never by the status, which a hook, a ban or a gateway share), or another
-  call ended it. What a call ended comes from the token Supabase accepted (`RefreshState.ended`):
-  its `session_id` or, with the scope `global`, its `sub`, as that ends every session of the user.
-  The session of a failed sign-out is the one of the token it was asked with
-  (`RefreshState.asked`), not of the cookie: a mix may hold the refresh token of another session.
-  supabase-js itself takes for done a `session_not_found` and any 401, 403 or 404 to the sign-out.
-  The README has the limits that stay: more than eight other sessions (`MAX_OTHER_SESSIONS`), and an
-  error for a mix of chunks with everything revoked, when the access token is cut (over some 2,362
-  characters: what a first chunk of 3,180 holds), so that its claims cannot be read.
-- **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes
-  the cookies of another one off the request. When the browser sent a session that is not the one it
-  read, it forwards the session cookies it drops or replaces, before the rest, and an empty one for
-  each it removes, so that a sign-out behind `proxy.ts` finds them and the page still reads the
-  last.
-- **Tests of a sign-out.** `sign-out-states` goes through every state of two sessions of one person
-  in every kind of route, with the scope `local` so that each needs a call of its own;
-  `sign-out-scopes` signs out of everywhere (`global`) from sessions of two people;
+  to a renewal makes it write, or to the question about a session signed out, and nothing else.
+  A mix of chunks that is no JSON is no reason to remove them. Through `cookies()` it does not remove those of the
+  host alone either (`CookieStore.keepsHostOnly`), as they may be of another session.
+- **Which session is read** (`choose` in `client.ts`). When the browser sends two session cookies of
+  one name, every client, `proxy.ts` and the pages read the last one, but for this:
+    - **Of two copies of one session, the newest** (session cookies and kept ones), because Supabase
+      ends a session when an old refresh token comes back. A renewal marks the session as written for
+      the whole domain (`of_domain`, before the tokens: at the end, a mix of chunks would give it to
+      another one), and so does a sign-in. Without that mark, and when it is not a kept one,
+      which is of the whole domain too, the newer one may be of this host alone, and
+      the others have the older: when both need a renewal and, by their times, nothing was issued between
+      them, the older one is sent, as 0.1.7 did. Supabase takes the token before the last one and gives
+      the last, so every host gets the same session.
+    - **The one of the last sign-in,** before all the rest (`latestIn`). A sign-in leaves its `session_id`,
+      and no token, in `sb-<ref>-auth-token-signed-in` (`signedInCookieName`), for the whole domain, and every
+      host reads that session while the browser has it, in a session cookie or in a kept one: every sign-in keeps
+      a copy of its session (below). So nothing brings back the person before: neither a cookie of one host alone,
+      nor a visit that ends after the sign-in and writes over the cookie of the domain, or removes it. But for a
+      sign-in in a site with a version before this one, and session cookies so long that there is no room for
+      the copy (*The limits that stay*). When the
+      copy had no room for its access token, it is renewed to be read (`toRenew`), and until Supabase answers
+      the visitor is nobody, never the one of the cookie.
+      **No clock is compared, of two hosts nor of one:** which sign-in is the last is which one wrote that
+      cookie last in the browser, as with the session cookie. Of two at once, the last answer to get there.
+        - A sign-in is any answer of Supabase with a session that is no renewal (`givesSession`: `/token`,
+          `/signup`, and any `/verify`, of a code, a second factor or a passkey), and `setSession` or
+          `refreshSession` with the tokens of another session. A renewal keeps the `session_id`, so the cookie
+          goes on being good, and no visit writes it.
+        - **A session the site gives** (`enter`, for those two) is asked about first by a client of its own, which
+          holds nothing and writes nowhere, with what is left of the time. Only when Supabase takes it is it a
+          sign-in, with no call more: supabase-js asks again, and gets that answer (`RefreshState.given`). When it
+          does not, nothing has changed: the error is that of supabase-js and the visitor is who it was, also when
+          supabase-js would have removed the session, as it does on hearing that the one given is over.
+        - It counts for nothing without `AUTH_COOKIE_DOMAIN`: that site could not write its own. A sign-out
+          removes it. When its session is over it chooses nothing, and stays until the next sign-in.
+        - A planted one only chooses among the sessions the browser has, as the person cookie below. One for the
+          domain does it until somebody signs in or out, on any host. One of a host alone does it there, and
+          no other host sees it: a sign-in or a sign-out on that host removes it, and so does its next renewal,
+          whatever is read. Until that renewal, beside the one of the domain, the newest token of the two sessions
+          is read. When the one it names is over, the visitor is nobody for one visit.
+    - **When the host reads its own cookie and not the one of the domain,** and they are of two people, a
+      visit writes over the one of the domain and removes its own, and the next host to renew writes its
+      own person there. So it leaves which session it was in `sb-<ref>-auth-token-person`
+      (`personCookieName`: `<session_id>.<id of the last sign-in>`, the second empty when there is none,
+      no token, of the host alone), and from then on that session is read in its newest copy, also a kept
+      one. Each renewal writes it again. Which of the two is its own is known by the mark in what the
+      browser sent; until one has it (cookies of 0.1.7) both stay, for one renewal more, and an ended
+      session may stay there with them. But not when both would not fit in the header (`isTooLong`): then the
+      one read is written for the domain, the one of the host alone goes and the id is left all the same, unless the
+      one read has the mark.
+        - **It counts for nothing** (`pinnedIn`) when the browser does not have that session, when
+          the last sign-in is not the one it names (somebody has signed in since), or without
+          `AUTH_COOKIE_DOMAIN`. Another host cannot remove it, so that is what ends it: after a sign-out
+          anywhere the session is not there, and after a sign-in anywhere the new one is read. A sign-in, a
+          sign-out and a renewal that finds it of no use remove it here, and one for the domain, which this
+          package never writes, goes too.
+        - **A planted one** only chooses among the sessions the browser has, by an id it has to know. It
+          does no more than a planted session cookie: alone it may make a host show another session of the
+          browser. After a sign-in it takes a planted `…-signed-in`, which does it in every host. With a
+          planted kept cookie of the id it names whose token Supabase did not sign, while nothing says so
+          (the keys take more than 250 ms, or its `kid` is not published), or with no access token,
+          that one is read, its renewal is refused and the visitor is nobody from then on, until they sign in,
+          as with a forged session cookie in 0.1.7.
+    - **When the last one is no session,** or Supabase did not sign its token (`isForged`: a `kid` the
+      project no longer publishes, or none, or a secret (HS256), proves nothing, so the token is renewed
+      or, if still good, asked about; a process with no keys asks for them first, so that the visitor is
+      the same in every one), another one that is good: under a forged one, what the browser would show
+      without it, so that every visit reads the same. If its chunks are of two people, the host goes on
+      with its own, which it knows by the other one having the mark, and writes it for itself alone
+      (`isApart`), or with the one of the domain.
+    - **When a sign-out left its id** (`…-signed-out`, below), Supabase is asked. If it is over, the next
+      one of the same person is read, as below, or nobody.
+  A copy or another cookie only takes the place of the last one if Supabase signed its token
+  (`signatureChecker`, with no call for each token). It is not done with `skipRenewal`, whose time is
+  spent: then only the ids of the last sign-in and of the person cookie count. When the project signs with
+  a secret (HS256) nothing here can check it, and the last is read.
+- **A visit goes on with another session of the same person** (`goOnWithAnother`) when Supabase says
+  that the one read is over: another host may have ended it. Never with one of somebody else, as the
+  visitor would change accounts and not know. The newest first (`nextOf`): one with a token still good is
+  asked about (`GET /auth/v1/user`), as the person may have signed out everywhere from another device, and
+  an expired one is renewed; when it is over too, the next. When Supabase does not say, the visitor is
+  unknown for that request and the cookies stay.
+- **A visit leaves the browser with one session** (`settling`). Writing a renewed session, or removing
+  one that is over, takes the cookies of the others: those of the same names, and all their chunks when
+  the one read is a single cookie. So once that is written, the visit writes again: every chunk of the
+  renewed session (@supabase/ssr writes only those that change, and the same chunk may be the one of
+  the host alone) and the removals of the host alone. It does so too when the browser has an older copy
+  of the session renewed, which 0.1.7 left there for good. What becomes of each of the others (`ending`):
+    - **Ended** (`logout`, scope `local`), when it is of the person who goes on, its access token is
+      still good and its `session_id` is the lesser of the two. Only a 204 says that it is done (`isDone`).
+      That order is the same in every host,
+      so two of them never end each other's session at the same time: of any number, one is left.
+    - **Asked about** (`GET /auth/v1/user`), and never ended, when its token is good and it is of
+      somebody else, has the greater id or nobody goes on: whoever can plant a cookie may have planted
+      the one read. When Supabase says it is over, nothing of it stays; if not, it is kept.
+    - **Kept with no call** when its token has run out. **No refresh token is ever sent about a session
+      the visit drops:** it may be an old one of the session the visitor goes on with, beside a token
+      of somebody else, and nothing in the cookie says so.
+    - **Not kept nor asked about:** the one read, when the answer was about it, and older copies of the
+      session that goes on.
+  A sign-in ends nothing: it keeps the session it writes over. What the same client was doing with that
+  one gives way to it: supabase-js may begin a renewal by itself when the client is made, and its answer
+  came after the sign-in and wrote the old session over the new one (`RefreshState.signedIn`,
+  `isOutdated`). A renewal answered while a sign-in is on its way waits for it (`signingIn`, inside its own
+  limit), or supabase-js, which keeps one session, could lose the new one before writing it. When Supabase refuses that
+  sign-in, the call returns once what the renewal gave is written (`RefreshState.unwritten`), or the route would answer
+  with the token before. And it may save the
+  new one twice, for the two of them, as when the keys take longer than `PATIENCE`: the writes of a client go one
+  after another (`inTurn`), and the second one leaves the copy too. It may also be the new one that is
+  renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
+  only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
+  supabase-js writes one, and the others are kept (`RefreshState.entered`). One that is answered before supabase-js
+  has read the session it begins with waits for that (`started`): it may be removing it, and supabase-js would
+  return before the new one is written. That wait has no limit of its own, or a process that was busy for longer
+  than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
+  writes nothing, and its session is kept with the others (`RefreshState.renewed`): the token its cookies have was
+  used, and a day later nobody could end that session with it. **When that renewal is still on its way,** as in a
+  route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
+  signs in then waits for the renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
+  So the call may take until 5 s after the client was made, when it would have been answered before. Behind `proxy.ts`
+  too, when the renewal hung there: the client begins it again, and the request takes 10 s. And on a host whose clock
+  is an hour or more ahead that renewal may be the one of the new session, which supabase-js begins as soon as it is
+  written over another: the call waits for that one, also when nothing was renewing the one before. A route that gives
+  up on it sooner answers with the new session all the same, and the one before is kept with its old token. With no
+  renewal on its way it waits for nothing. The call returns once all that the client is writing is written
+  (`saving`): supabase-js may save the new session for that renewal, and not for the sign-in. And where the
+  browser may not lose the others (`isLosing`: through `cookies()` when the one read is over, or without
+  `AUTH_COOKIE_DOMAIN`) the visit ends none and asks about none.
+  **A sign-in and a sign-out of one client go one after the other** (`after`), in the order they were called: at
+  once, the sign-out removed the cookies of a session it had not seen. The second waits for the first no longer than
+  that one may take, from when its turn came, and then has its own time: 5 s for a sign-in, which has no limit but
+  is given up on then, and 10 s for a sign-out. So any number of them go in order, and each waits for all before it.
+  So a route that gives up on a sign-in after 3 s and signs out waits 2 s more, and none after 5. Nothing says that
+  the route no longer wants it: supabase-js takes no `signal` there. A session that comes of it before the sign-out
+  removes the cookies is ended too, in a time of its own (up to 5 s more), and what was still to be written of it is
+  not (`closed`); one that comes later is written, and the visitor is signed in, as in 0.1.7.
+    - Which calls are sign-ins is known by their names (`isSignIn`), and not by what they ask (`givesSession`): the
+      turn is given when they are called, before they ask anything, and nothing says later which call a request is of.
+      The names are a pattern, so that a new `signIn…` or `verify…` is in it, and a test of `sign-ins` calls all that
+      supabase-js has and fails when one that asks for a session does not take its turn.
+    - `refreshSession()` takes none, nor with the token of the session there is, which the cookies say, also to the
+      first call of a client (`isOwnToken`): it gives no other, and a sign-out awaited where supabase-js tells of it, or
+      it where that tells of a sign-out, would wait for a limit. So with a sign-out called at once both run at the same
+      time, and it may return «Refresh Token Not Found», as the sign-out has ended its session. That one is over in
+      any case.
+- **The copy of the session.** Every sign-in keeps one of the session it writes. So does a visit, of the one it
+  renews, when it drops others, when it writes for the domain a session no cookie with the mark had (the first
+  renewal of one of 0.1.7, or of one of this host alone), and when it renews one long before its time (`isEarly`),
+  as a host does whose clock is an hour ahead, or a site that calls `refreshSession()`. That is known by the times
+  of its two tokens, both of Supabase, and by no clock. Another host asked for at the same time may write over the
+  cookie of the domain, or somebody else sign in, and only the copy says that session to the hosts and to a
+  sign-out.
+    - **It lasts two renewals.** The first one leaves it short (147 characters), and the second one removes it, or
+      whoever finds the session over: when Supabase signed the token that says which one it is, and one cookie has
+      it with the refresh token (`isOfOneCookie`), as a forged one or a mix of chunks says nothing of the session it
+      names. And when it gave that token less than 23 hours ago (`isSurelyOver`): Supabase deletes a refresh token a
+      day after it was used, where that is on, and then `refresh_token_not_found` does not say that the session is
+      over. The one read may be an older copy, of a host nobody visited or, when the answer of a visit got to the
+      browser after a later renewal, in the cookie of the domain. The copy stays then, and the next visit or
+      sign-out asks for it. Whoever signs in while the first runs keeps the session they write over,
+      which is the one of the copy, in the same cookie: a visit that removed it would leave that session nowhere,
+      and valid. So a visit never removes the copy of the very session it read, unless it writes another copy.
+    - Of a sign-in it has the first place, also for its access token while the others are eight at most (a sign-out
+      asks for as many without looking); of a visit, the last one and no mark.
+    - A renewal writes every chunk of its session, also those that have not changed: the browser may have those of a
+      sign-in by then, and the two together would read as nothing. The cookie of a session a visit drops is written
+      again also when the browser has it: the other host may be removing it at the same time.
+- **What that costs a visit.** With one session, also in two copies: the calls of 0.1.7, one more for the
+  signing keys when there are two copies, 23 characters more in the cookie (`of_domain`) and, after a
+  sign-in, some 110 in the header (`…-signed-in`). Until the next renewal after a sign-in, or after the first one of a
+  cookie of 0.1.7, the copy too: some 75 more than its token has, or 147 when there is no room for it. Then 147,
+  until the renewal after that one: a sign-out has one call more for it, once the others are done. When the last
+  sign-in is not the one of the last cookie, one more call for the keys. With several: one call for the signing keys
+  for each server process every ten minutes, and one for each other session with a good token, `MAX_OTHER_SESSIONS`
+  (eight) at most. When the one read is over, one call for each other one of the same person until one is good,
+  eight at most. When a sign-out left the id of the one read, or its token names no key that is published, one more for
+  each client. No token is asked about twice (`askAbout`, `RefreshState.users`, `endedTokens`), and all of it shares the
+  deadline of the client: what has no answer by then, fails or throws about a session the visit drops is
+  kept, and the visitor is the same. Without `proxy.ts` each client that writes may do it again. Where
+  nothing can be written (a server component: `setAll` returns `false`) the others are neither ended nor
+  kept, as the browser keeps its cookies.
+- **How long a session is.** The figures of this file are of two, both made by the tests (`helpers.ts`), as nobody has
+  measured a real one:
+    - **Like the ones of the sites** (`gitHub`): what Supabase gives after a sign-in with GitHub to a project that
+      signs with ES256 and has the hook of home, by its documentation, with a profile of ordinary length. The token has
+      some 1,270 characters and the session cookie some 3,900, in two chunks. The `Cookie` header has some 5,300 after
+      a sign-in, 4,100 after the next renewal and 4,000 from the one after.
+    - **Short,** the ones of most tests, with no identity and hardly any profile: 975 and 1,685. The header has some
+      2,840, 1,940 and 1,790.
+- **The kept cookies** (`keep.ts`). `sb-<ref>-auth-token-kept-<id>` (whole or in chunks,
+  `keptCookieName`), with `<access token>.<refresh token>` or, with no room for that,
+  `..<session_id>.<sub>.<refresh token>`; the `<id>` is a hash of the `session_id` and the refresh
+  token, so whoever keeps the same one writes the same cookie. The attributes are those of the session
+  cookie, and so is the lifetime, 400 days: a refresh token has no expiry, so with a shorter one a
+  session could be valid and nothing find it. Only one whose refresh token Supabase refused as used
+  lasts what an access token does. A sign-out revokes them after the current ones and removes them.
+  All of them take `MAX_KEPT_LENGTH` (4,000 characters of the header, names included) at most, whatever
+  the visits: some twenty-five sessions, of which the first have their access token too (two of the ones of the sites,
+  three short). When one does
+  not fit even short, `…-kept-more` makes the next sign-out return an error, and the cookies of the
+  host alone stay, as they may have it.
+    - **The header has 16 KB in Node.js** for everything (32 for the cookies in Vercel). A server that refuses it
+      runs nothing that could shorten it, so that host would be lost until somebody removes the cookies. So what
+      the kept ones take depends on the other cookies the browser sent: with them, 12,000 characters at most with
+      whole ones and 14,000 with short ones. The session cookies count twice, as another host may have its own
+      beside the one of the domain, and no other sees it. So there is no less room for the kept ones up to 4,000
+      characters of session cookie, which is what the one of the sites has, and from 6,000 on they are all short.
+    - Beyond that they have 1,000 (six short ones) while all together, with the session cookies as they are, takes
+      15,000 at most (`MAX_LENGTH`); from there, none. A renewal that finds more than 15,000 takes off kept ones.
+      What does not fit whole is kept short, and what does not fit short is left out with `…-kept-more`: that session
+      may stay valid, and the next sign-out says it with an error.
+    - The most a header has, where every host has the same session cookies, is then 14,500, or what 0.1.7 sent and
+      1,300 more when that is longer. Where one has a longer one of its own, *The limits that stay*.
+- **What a sign-out leaves.** `sb-<ref>-auth-token-signed-out`: the `session_id` of each session it signed
+  out (32 at most, 1,184 characters; no token), with the attributes of the session cookie, for the life
+  of an access token (an hour to a week). A visit still running may write its cookies after the
+  sign-out, and its access token would be good until it ran out. So when the session read is one of
+  those, the visit asks Supabase: if it is over, the visitor is nobody and the cookies are removed; if
+  not, everything goes on as before. **A planted one signs nobody out:** it makes each client of a visit
+  ask once more, makes the visit not fall back to a session it names and, while Supabase does not
+  answer that call, makes the visitor nobody for that request, with the cookies left as they were.
+  Whoever can plant it can plant a session cookie, which does more.
+- **The error of a sign-out.** A failed call is an error unless Supabase says the session is over, by
+  `error.code` (`GONE`; never by the status, which a hook, a ban or a gateway share), or another call
+  ended it. What a call ended comes from the token Supabase accepted (`RefreshState.ended`): its
+  `session_id` or, with the scope `global`, its `sub`, as that ends every session of the user. The session
+  of a failed sign-out is the one of the token it was asked with (`RefreshState.asked`), not of the
+  cookie: a mix may hold the refresh token of another session. A mix that the other cookies explain
+  (`isMix`) is no session, so it does not keep an error of the one that has its refresh token. supabase-js
+  itself takes for done any 401, 403 or 404 to the sign-out, and any 2xx: `guardFetch` records it unless
+  it is a 204 (`RefreshState.refused`) and `signOut` returns it.
+    - **`bad_jwt`** is what a forged cookie gets, and also a good session whose token ran out on the way
+      or whose key was revoked. So the token is renewed and the sign-out asked for once more, inside the
+      same time limit; only a refresh token Supabase does not know makes it no error.
+    - **`refresh_token_already_used`** is an error, unless another call ended that session or the token
+      beside it is none of Supabase's: its last access token may still be good.
+    - **The older copies of a session wait** for the newest to be signed out, half the time left at
+      most: their refresh token would end it as «used» first, and that says less.
+- **How many a sign-out revokes.** The session it reads and `MAX_OTHER_SESSIONS` (eight) more without
+  looking, all at once. When there are more, the ones Supabase signed go first, up to `MAX_SESSIONS`
+  (32), with eight at most of those it did not or that nothing can tell (short kept ones). What is left
+  out is an error, unless what it did revoke ended it too. A mix of chunks counts as any other.
+    - **Beyond those 32 signed ones** (`endAll`), the people the rest are of are signed out of everywhere
+      (`global`), whatever the scope: one call for each person, with a token of theirs that Supabase signed,
+      at the same time as the others. **That ends their sessions in other devices too,** which the owner
+      accepted for this case only. It is never done when the signed ones fit, counted by `session_id` (a
+      copy or a mix is no other session), nor of a person whose sessions were all asked for one by one.
+      The people with the fewest sessions go one by one first, and with as many the visitor.
+    - **Bounds:** `MAX_PEOPLE` (eight) of those calls, so eight people. When the session asked with was
+      over already, the next one of that person is, out of the same eight. A renewal on the way may
+      give a session of somebody else (a planted refresh token): then the call goes out as `local`
+      (`onlyOf`). Only a 204 is done, and what it did counts only for the sessions Supabase signed; a call
+      that fails, has no answer or no time is an error.
+    - **The calls,** then: 41 sign-outs at most (the one read, 32 and eight), and one more for each session that
+      somebody signs in with in the same client meanwhile. Each is one call, two
+      with an expired token, and two more after a `bad_jwt`; and one for the keys. The time is that of any
+      sign-out.
+    - **What planting cookies can cause with it:** only in a browser that ends up with more than 32
+      sessions Supabase signed besides the one read, so with real tokens of real accounts. Whose account
+      has many of them is signed out of everywhere, which its owner can do anyway. The visitor is too, by
+      a sign-out of their own with the scope `local`, only when the accounts with fewer sessions there
+      than the visitor fill those 32 before the visitor's do: with two of the visitor's, 31 accounts.
+      Forged tokens, copies, short kept ones and junk do not count among them. They do one thing: when the
+      cookie read last is one of those, no signed one is the one read, so 33 signed ones in all already make a
+      global sign-out, and 32 do not.
+- **The limits that stay.** The README lists none; keep them here, exact, each with what would close it:
+    - **A session whose refresh token was used** (`refresh_token_already_used`) may have an access token
+      that is good until it runs out, an hour by default. Ending it takes that token or an admin key,
+      and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase
+      shortens it.
+    - **A refresh token Supabase has deleted,** a day after it was used, in a project that does so: the answer
+      (`refresh_token_not_found`) is the one for a session that is over. So where that is the only token the browser
+      sends of a session that goes on, a sign-out gives no error and the session stays valid. A visit before it does
+      the same: it removes the cookie. An error would be false for every session that ended elsewhere more than a day
+      before, which is what that answer means nearly always. As in 0.1.7, there are three ways to get there:
+        - another host has the session renewed in a cookie of its own alone, which this one does not see. It closes
+          with the cookies of one host alone;
+        - a renewal wrote nothing to the browser, as in a server component of a route without `proxy.ts` (below), or
+          when that route gives up on a sign-in before it is answered. It closes with `proxy.ts` on every route;
+        - Supabase renewed the session and its answer never came, or not in time. Nobody has the new token, so nothing
+          here closes it.
+    - **A planted cookie with an old refresh token of the visitor, when it is the one read** and its
+      token has run out: the renewal sends it, and Supabase ends the visitor's session. Nothing in the
+      cookie says whose the refresh token is. Whoever has it can send it to Supabase with no cookie.
+    - **A cookie of one host alone that no other sees** (from before `AUTH_COOKIE_DOMAIN`, or written
+      without it). It closes when no browser has one: a renewal in its host that sees it beside another
+      cookie removes it, the third one at the latest, unless their chunks mix and
+      are of two people: then each host keeps its own. Until then:
+        - a visit may end the session another host reads there; that host goes on with the one left, if it
+          is of the same person;
+        - two hosts asked for at the same time may send two copies of one session, and if the older gets
+          to Supabase when the newer has been used, it ends the session: the visitor goes on with another
+          one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends;
+        - a sign-out in one host does not see it. With the scope `global` its session ends if it is of a
+          person who signed out; one of somebody else stays valid.
+    - **Sessions of two people in one browser** are never ended by a visit, and a host that reads its own
+      cookie never changes person but for a sign-in. One that reads the cookie of the domain shows whoever
+      wrote it last, as in 0.1.7, or the last one to sign in while the browser has that session. That one
+      may be longer than the one it had: 0.1.7 then left it in pieces, and that host with nobody, and now it
+      shows that person. When the one of a host has more
+      chunks or fewer, it is also read whole before chunks, whatever the order. It closes with the cookies
+      of one host alone.
+    - **A session kept and ended elsewhere** stays in its cookie until the next sign-out, inside the
+      4,000 characters: a visit asks only about the ones it drops. Asking about them all in each visit
+      would close it, at one call for each.
+    - **An error although every session was revoked:** when a call fails, or is refused by something other
+      than Supabase Auth, about a session that was over already or that nobody had (a forged one); when
+      more than eight that nobody can tell (short kept or forged ones) are of sessions that were over, as
+      the rest are not asked for; and when somebody planted a `…-kept-more`. It never hides one that is
+      valid. Only an answer of Supabase to that call closes it.
+    - **More than eight sessions nobody can tell** (kept with no room for the access token, or all of them
+      when the signing keys do not come): the rest stay valid, and the error says it. A browser gets there
+      with eleven sessions like the ones of the sites, as two fit whole in the kept cookies, or with twelve short ones.
+      No global sign-out is asked for them, as nothing says whose they are. Signing in and out again does not reach
+      them, as their cookies are gone; the scope `global` does, for the people it signs out. Asking for more at once
+      would close it up to that number. With more than nine sessions and the signing keys hung, the sign-out takes
+      up to 2.5 s more than 0.1.7, which asked for one.
+    - **More than eight people** with sessions beyond the 32 signed ones: those of the rest stay valid, and
+      the error says it. More calls would close it. Neither this nor the 32 is within reach of a site on
+      Node.js with its own limit of 16 KB for the headers: 33 signed tokens take some 25.
+    - **The header of a host with a long cookie of its own alone**, which no other host sees, may pass the limit of
+      the server while it is not visited. A sign-in or a visit in another host adds up to 4,000 characters of kept
+      sessions, 110 of the id of the last sign-in and 24 of the mark, and does not know. On Node.js, with 800
+      characters of other headers, the dashboard is refused from a cookie of its own of some
+      12,700 characters after one sign-in at home, 11,800 after two, 10,700 after three
+      and 10,300 after five: with short sessions, whose cookie has 1,685. With those of the sites both are of the same
+      length when they are of one person, and it takes a name, a login and an address some 400 characters longer than
+      ordinary, as with 0.1.7. It is back when what is too much goes: the copy at the second renewal at home, and the
+      other kept ones at a sign-out there. From 13,700 on the session of home alone is too much beside it, until a
+      sign-out at home; with 0.1.7, from 13,900. It closes with the cookies of one host alone: the first renewal in
+      that host removes its own. The package cannot: that server runs nothing of it, and no other host sees that
+      cookie. **A site can,** with a server that takes longer headers: on a Node.js of its own, by starting it with
+      `NODE_OPTIONS=--max-http-header-size=32768`; on Vercel nothing is needed, as its documentation gives 32 KB for the
+      headers (not tested).
+    - **Session cookies of more than 14,800 characters** leave no room for the copy of a sign-in. Then a visit or a
+      sign-in that ends after it may bring back the person before, and leave that session valid with no error, as in
+      0.1.7. Shorter sessions would close it.
+    - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
+      0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
+      to. It closes with the clock right.
+    - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
+      the session stays valid; the error says it. The refresh token is needed to try again, and keeping
+      it would leave the visitor signed in. Only a queue on the server, with a store, would close it.
+    - **A request that already passed `getClaims`** when the sign-out ends finishes with its token: Supabase
+      takes an access token until it runs out for everything but its own `/auth/v1`. A shorter JWT expiry
+      shortens it.
+    - **A site without `AUTH_COOKIE_DOMAIN`** under the domain cannot write the cookies of the domain:
+      its sign-out revokes them and they stay, over. It closes when the site sets it.
+    - **A site with a version before this one** neither reads nor removes the kept cookies nor the
+      `…-signed-out`, and its sign-in does not leave its id. After a sign-out there, the session of the last
+      sign-in, when it is kept too, is shown again in the sites of this version until its access token runs out.
+      After a **sign-in** there, while the browser keeps the session of the last sign-in of this version (until
+      its next renewal, or for longer when there are more), the sites of this version go on with that one, and
+      after their next renewal both do, for good. Nothing in the browser tells that sign-in from a visit that ended
+      late. So update first the site that signs people in (home) and never put it back to an older version while
+      the others have this one; it closes with every site updated.
+    - **A renewal that wrote nothing to the browser** (the route answered before it ended, as with one that
+      supabase-js began by itself) leaves there the token before, which Supabase still takes: for a day, where it
+      deletes them. As in 0.1.7.
+    - **A sign-out may take 10 s,** as in 0.1.7, when the token of any of the sessions has expired, not
+      only of the one read, and its renewal and its sign-out both come just in time: with one limit for
+      the two, a slow renewal would leave the session valid. And up to 5 s more when the same client was signing
+      somebody in, from when that began, as it waits for that: also when it is awaited where supabase-js tells of a
+      sign-in (`onAuthStateChange`), as each waits for the other then. A sign-in waits up to 10 s for a sign-out, also
+      when it is awaited where supabase-js tells of one: that sign-out takes 10 s, and then ends the session of
+      the sign-in too, whose cookies it removes. 0.1.7 left that one valid with no error. Of several called at once
+      each has those waits, one after another: with a sign-in, a sign-out and both again, the last one begins 20 s
+      later at most.
+    - **A visit in a client where a sign-in does not answer** takes up to 5 s, when its token has to be renewed: the
+      renewal waits for the sign-in, or the new session could be lost. In 0.1.7 it did not wait, and could lose it.
+- **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes the
+  cookies of another one off the request. And of the ones that were kept, the visit leaves out what no longer fits in
+  the browser. So it forwards all the sessions the browser sent, those kept too, but the ones that are over
+  (`RefreshState.done`), as kept cookies, and an empty cookie for each name it removes, so that a sign-out behind
+  `proxy.ts` finds them and the page has the one renewed or none. It does not forward the chunks as they came: they
+  would be tried with those of the renewed session. Beyond 33 it forwards them while they take no more than what the
+  browser sent: only planted chunks make more, and then a `…-kept-more` makes the sign-out say so.
+- **Tests of a sign-out.** `sign-out-beyond` has the ones with more than 32 sessions, of one person and of
+  several, and when they are not signed out of everywhere; `sign-out-states` goes through every state of
+  two sessions of one person in every kind of route, with the scope `local` so that each needs a call of
+  its own; `sign-out-scopes` signs out of everywhere (`global`) from sessions of two people;
   `sign-out-failures` fails each call; `sign-out-chunks` cuts the chunks in each place that matters;
-  `sign-out-forged` adds forged sessions, up to twelve; `sign-out-malformed` adds cookies that are
-  no session, and junk chunks; and `sign-out-visits` reads who is visiting before it signs out. They
-  share `sign-out-harness.ts`, which runs the route with Next.js's own `cookies()`, and the fake of
-  `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims
-  and codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each
-  answer, `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a
-  real Next.js sends and how long it takes with Supabase hung.
+  `sign-out-forged` adds forged sessions, up to twelve; `sign-out-malformed` adds cookies that are no
+  session, and junk chunks; `sign-out-many` has up to twelve sessions; `sign-out-refused` has the renewal
+  refused in a visit, or in `proxy.ts`; `sign-ins` has what a sign-in leaves whatever ends after it, the sessions
+  the site gives and Supabase refuses or takes, and several things at once in one client; `header` has how long it
+  gets, by the lengths of the session cookies of each host, what fits of the kept ones and what sessions as long as
+  those of GitHub take; and `sign-out-visits` reads who is visiting before it
+  signs out, in four ways (`-proxy` and `-routes` from every state of two sessions, `-planted` beside forged and
+  broken cookies, planted chunks and long tokens); `watch` says what is wrong of a visit.
+  `sign-out-renewals` makes a visit an hour for twenty hours and measures the `Cookie` header, and `-kept`
+  the same when the visits have to keep the other session. `sign-out-hosts` visits two hosts in turns,
+  each with cookies of its own, and `-race` both at the same time, from every placement of two sessions
+  and their older copies. `kept` has which session a visit reads, which it ends, asks about or keeps, its
+  calls, and what happens when they fail. `accounts` has who the visitor is with sessions of two people,
+  over ten visits, or that are over. `visit-time` makes each endpoint slow or hang, by a clock of the
+  test, and says how long it takes and who is known, also while the same client has other calls on their way. That
+  clock (`timed`) goes on only when all is waiting, can end either of two timers that are due at once first, and
+  fails when nothing is left to wait for. In the rest the clocks stand still (`standStill`: `Date`, the timers and
+  `performance.now`, which the limit goes by) but for the ticks of a test, so a stall of the machine is no time
+  over; a call that waited would never end, and the test fails for that. Only two go by the time of the machine:
+  `next-build`, as its server is another process, and `timeout`, for the one of a real socket (its others
+  are on `timed`). `withClock` puts one host ahead of Supabase or behind it. They share
+  `visit-harness.ts`. They share `sign-out-harness.ts`, which runs the route with Next.js's own
+  `cookies()`, and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers
+  with the fields, claims and codes of the real one, in its order. `sign-out-errors` has what `signOut()`
+  returns for each answer, `sign-out-every-session` and `sign-out` the cases with a name, and `next-build`
+  what a real Next.js sends and how long it takes with Supabase hung.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
   whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and
