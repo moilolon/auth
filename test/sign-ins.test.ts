@@ -8,7 +8,7 @@ import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
 import { ofDomain } from "./visit-harness.ts";
-import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
+import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
 import { bodyOf, browserJar, COOKIE_NAME, forge, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
@@ -943,6 +943,26 @@ describe("several things at once in one client", () => {
     assert.deepEqual([[...supabase.valid.keys()], jar.names()], [[], []]);
   });
 
+  // The same of a session that takes the place of one that is over.
+  it("a renewal, a sign-in that ends elsewhere, the session before renewed again and a sign-out: it asks only with what the last one gave", async () => {
+    const start = Date.now();
+    let first = "";
+    await route([await supabase.issue("c", "live")], async (client) => {
+      first = (await client.auth.refreshSession()).data.session!.refresh_token;
+      const { data: { session } } = await enter(client);
+      // With a token given supabase-js reads the cookies again, and so knows the one before from the one that ends.
+      assert.equal((await client.auth.refreshSession({ refresh_token: session!.refresh_token })).error, null);
+      supabase.valid.delete("c");
+      mock.timers.tick(HOUR);
+      assert.equal((await client.auth.getUser()).data.user?.id, SOMEONE);
+      supabase.calls.length = 0;
+      assert.equal((await client.auth.signOut({ scope: "local" })).error, null);
+    });
+    mock.timers.setTime(start);
+    const sent = supabase.calls.map(({ body }) => (body as { refresh_token?: string } | undefined)?.refresh_token);
+    assert.deepEqual([sent.includes(first), [...supabase.valid.keys()]], [false, []]);
+  });
+
   // The clocks stand still here: a call that waited for that one to be written would never end.
   it("a sign-out, a renewal and a sign-in that is refused: it does not wait for what supabase-js drops", async () => {
     let isDone = false;
@@ -1109,6 +1129,64 @@ describe("several things at once in one client", () => {
       add(`${how}, ${kind}, after ${turns}`, { wrong: isRight ? await signOutOfBoth(jar) : `${given!.error}, gives ${given!.data.user?.id}, ${renewals} renewals, shows ${who}` });
     }
   }));
+
+  // supabase-js writes the one it saved last, which may not be the one Supabase answered last.
+  it("two sign-ins of different kinds at once: the browser has both, in whichever order they are answered", async (t) => check(t, "orders", async (add) => {
+    const steps = Array.from({ length: 25 }, (_, i) => 3 * i - 36);
+    for (const held of ["none", "two"]) for (const isGivenFirst of [true, false]) for (const step of steps) {
+      const jar = browser(held === "none" ? [] : [[await supabase.issue("a", "live"), DOMAIN], [await supabase.issue("b", "expired"), "", HOME]]);
+      const [c, d] = await issue(["c", "d"]);
+      for (const session of [c!, d!]) supabase.add(session);
+      globalThis.fetch = async (input, init) => {
+        const isPassword = String(input).includes("grant_type=password");
+        const isOfThese = isPassword || (String(input).endsWith("/user") && supabase.sessionOf(init) === "c");
+        for (let i = 0; isOfThese && i < (isPassword ? step : -step); i++) await null;
+        return isPassword ? json(200, bodyOf(d!)) : supabase.fetch(input, init);
+      };
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      let errors: unknown[] = [];
+      jar.receive(await inRoute(request, async (response) => {
+        const client = createRouteClient(request, response);
+        const calls = [() => client.auth.setSession(bodyOf(c!)), () => enter(client)];
+        errors = (await Promise.all((isGivenFirst ? calls : calls.toReversed()).map((run) => run()))).map(({ error }) => error).filter(Boolean);
+      }));
+      globalThis.fetch = supabase.fetch;
+      const cookies = jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value }));
+      const ids = [...storedSessions([cookies], SUPABASE_URL), ...keptSessions([cookies], SUPABASE_URL)].map(({ id }) => id);
+      const lost = ["c", "d"].filter((id) => !ids.includes(id));
+      const { who } = await visit(jar, HOME)();
+      const isRight = errors.length === 0 && lost.length === 0 && ["user-of-c", "user-of-d"].includes(who ?? "");
+      add(`${held}, ${isGivenFirst ? "given" : "password"} first, ${step}`, { wrong: isRight ? await signOutOfBoth(jar) : `lost ${lost}, shows ${who}, ${errors}` });
+    }
+  }));
+
+  // The renewal gets one of the new sessions, and supabase-js takes it only with all that Supabase gave. That the
+  // session changed meanwhile it may say.
+  it("a renewal that fails beside two sessions the site gives at once does not say that there is none", async () => {
+    const start = Date.now();
+    const micro = async (count: number) => { for (let i = 0; i < count; i++) await null; };
+    for (let asking = 0; asking < 24; asking += 4) {
+      mock.timers.tick(HOUR); // In a process that has no keys.
+      const jar = browser([[await supabase.issue("a", "expired"), DOMAIN], [await supabase.issue("b", "live"), "", HOME]]);
+      const [c, d] = await Promise.all(["c", "d"].map((id) => supabase.issue(id, "expired", { user: "user-of-c" })));
+      for (const session of [c!, d!]) supabase.add(session);
+      globalThis.fetch = async (input, init) => {
+        const isFirst = supabase.sessionOf(init) === "a";
+        if (!String(input).includes("jwks")) await micro(isFirst ? 0 : asking);
+        return isFirst ? json(500, { code: "unexpected_failure", message: "x" }) : supabase.fetch(input, init);
+      };
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      jar.receive(await inRoute(request, async (response) => {
+        const { auth } = createRouteClient(request, response);
+        const [first, renewed, second] = await Promise.all([auth.setSession(bodyOf(c!)), auth.refreshSession(), auth.setSession(bodyOf(d!))]);
+        assert.deepEqual([first.error, second.error], [null, null]);
+        assert.notEqual(renewed.error?.name, "AuthSessionMissingError", `${asking}`);
+      }));
+      globalThis.fetch = supabase.fetch;
+      assert.deepEqual(await shown(jar), six("user-of-c"));
+    }
+    mock.timers.setTime(start);
+  });
 
   // The renewal of the first one waits for the second, which takes its place.
   it("each of two sessions the site gives at once on a host an hour ahead is the one its call answers with", async () => {

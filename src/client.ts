@@ -108,6 +108,9 @@ export interface ClientDeps {
   onlyOf?: string;
 }
 
+/** A session somebody signed in with, and what Supabase gave. */
+type Entered = StoredSession & { given: Tokens };
+
 /** What Supabase answered to one client. */
 export interface RefreshState {
   /** The refresh failed, and nobody said that the session is over (429, 5xx, network, a hook…). */
@@ -157,7 +160,7 @@ export interface RefreshState {
    * Every session somebody signed in with, as it was last given. Of several sign-ins at once supabase-js writes
    * one, and the others are kept.
    */
-  entered: StoredSession[];
+  entered: Entered[];
   /** A sign-in on its way, until its answer has been read. */
   signingIn?: Promise<void>;
   /** What a renewal that had to wait for a sign-in gave, until supabase-js writes it. */
@@ -178,11 +181,11 @@ interface Tokens {
 }
 const asStored = ({ access_token, refresh_token }: Tokens): StoredSession => ({ accessToken: access_token, refreshToken: refresh_token, ...claimsOf(access_token) });
 
-const withLast = (sessions: StoredSession[], last: StoredSession) => [...sessions.filter(({ id }) => id !== last.id), last];
+const withLast = <T extends StoredSession>(sessions: T[], last: T) => [...sessions.filter(({ id }) => id !== last.id), last];
 
 function enterWith(state: RefreshState, session: Tokens): void {
   state.signedIn = session;
-  state.entered = withLast(state.entered, asStored(session));
+  state.entered = withLast(state.entered, { ...asStored(session), given: session });
 }
 
 /** Has a renewal wait for a sign-in, which is on its way until `answer` is here and what it gives is in the state. */
@@ -1245,6 +1248,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         const toWrite = (cookies as CookieToSet[]).filter((cookie) => !isRemoval(cookie) ||
           !((state.transientFailure && !hasSession) || signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
         if (toWrite.length === 0) return;
+        // Of several sign-ins at once supabase-js writes the one it saved last, which may not be the one answered last:
+        // the last one is then that. Not one it has to renew, as where the clock is an hour ahead: that takes its place.
+        const saved = hasSession ? readStoredSession(afterWriting(toWrite), url) : undefined;
+        const its = state.entered.find(({ refreshToken }) => refreshToken === saved?.refreshToken);
+        if (its && !needsRenewal(its)) state.signedIn = its.given;
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
         const list = toWrite.map((cookie) => {
