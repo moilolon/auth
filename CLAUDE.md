@@ -572,7 +572,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `performance.now`, which the limit goes by) but for the ticks of a test, so a stall of the machine is no time
   over; a call that waited would never end, and the test fails for that. Only two go by the time of the machine:
   `next-build`, as its server is another process, and `timeout`, for the one of a real socket (its others
-  are on `timed`). `withClock` puts one host ahead of Supabase or behind it. They share
+  are on `timed`). A test that depends on the signing keys says at its start which ones the process has
+  (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving the clock on and back leaves those of
+  an earlier test fresh. `withClock` puts one host ahead of Supabase or behind it. They share
   `visit-harness.ts`. They share `sign-out-harness.ts`, which runs the route with Next.js's own
   `cookies()`, and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers
   with the fields, claims and codes of the real one, in its order. `sign-out-errors` has what `signOut()`
