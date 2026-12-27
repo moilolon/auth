@@ -403,7 +403,7 @@ describe("a session the site gives, which Supabase refuses", () => {
     }));
   }
 
-  it("is the one of the visitor when Supabase takes it, whatever is being renewed", async (t) => check(t, "sessions", async (add) => {
+  it("is saved when Supabase takes it, with a renewal on its way or without", async (t) => check(t, "sessions", async (add) => {
     for (const [call, way] of Object.entries(ways)) for (const kind of ["live", "expired"] as const) for (const read of ["live", "expired"] as const) {
       for (const renewal of [0, 60, 150]) for (const answer of [0, 100]) {
         const { value: wrong } = await timed(async () => {
