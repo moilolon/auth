@@ -9,7 +9,7 @@ import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
 import { ofDomain } from "./visit-harness.ts";
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, withNoKeys, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -112,7 +112,8 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       setSession: (client, session) => client.auth.setSession(bodyOf(session)),
       refreshSession: (client, session) => client.auth.refreshSession({ refresh_token: bodyOf(session).refresh_token }),
     };
-    for (const [what, way] of Object.entries(ways)) for (const user of [SOMEONE, Q]) for (const turns of [[0, 0], [1, 0], [9, 0], [0, 1], [0, 9], [9, 30], [30, 9]]) {
+    for (const hasTheKeys of [false, true]) for (const [what, way] of Object.entries(ways)) for (const user of [SOMEONE, Q]) for (const turns of [[0, 0], [1, 0], [9, 0], [0, 1], [0, 9], [9, 30], [30, 9]]) {
+      if (!hasTheKeys) await forgetKeys();
       const start = Date.now();
       const jar = browser([[await supabase.issue("a", "expired"), DOMAIN]]);
       jar.receive([`${COOKIE_NAME}-flow-${FLOW}-code-verifier=${encodeURIComponent(JSON.stringify("x"))}; Path=/${DOMAIN}`]);
@@ -131,7 +132,7 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       receive();
       mock.timers.tick(25 * HOUR);
       const left = await signOutOfBoth(jar);
-      add(`${what}, ${user}, after ${turns}`, { wrong: error ? `${error}` : who !== user ? `shows ${who}` : left });
+      add(`${what}, ${user}, after ${turns}, with${hasTheKeys ? "" : "out"} the keys`, { wrong: error ? `${error}` : who !== user ? `shows ${who}` : left });
       mock.timers.setTime(start);
     }
   }));
@@ -369,6 +370,7 @@ describe("a session the site gives, which Supabase refuses", () => {
           if (call === "refreshSession" && !what.includes("over") && !what.includes("renewal")) continue;
           const wrong: string[] = [];
           await timed(async () => {
+            await forgetKeys();
             const [p, q] = [await supabase.issue("a", kind), await supabase.issue("q", /renewal|expired/.test(what) ? "expired" : "live", { user: Q })];
             const jar = browser([[p, DOMAIN]]);
             supabase.add(q);
@@ -395,7 +397,7 @@ describe("a session the site gives, which Supabase refuses", () => {
               seen.receive();
               if (seen.who !== SOMEONE) wrong.push(`${host} shows ${seen.who}`);
             }
-          }, withNoKeys());
+          });
           add(`${what}, ${kind}, renewal ${renewal}, answer ${answer}, ${by}`, { wrong: wrong.join("; ") });
         }
       }
@@ -406,6 +408,7 @@ describe("a session the site gives, which Supabase refuses", () => {
     for (const [call, way] of Object.entries(ways)) for (const kind of ["live", "expired"] as const) for (const read of ["live", "expired"] as const) {
       for (const renewal of [0, 60, 150]) for (const answer of [0, 100]) {
         const { value: wrong } = await timed(async () => {
+          await forgetKeys();
           const [p, q] = [await supabase.issue("a", read), await supabase.issue("q", kind, { user: Q })];
           const jar = browser([[p, DOMAIN]]);
           supabase.add(q);
@@ -427,7 +430,7 @@ describe("a session the site gives, which Supabase refuses", () => {
             who.push(seen.who);
           }
           return who.every((one) => one === Q) && !given.error ? await signOutOfBoth(jar) : `${who} ${given.error}`;
-        }, withNoKeys());
+        });
         add(`${call}, ${kind} over ${read}, renewal ${renewal}, answer ${answer}`, { wrong });
       }
     }
@@ -1188,10 +1191,9 @@ describe("several things at once in one client", () => {
   // The renewal gets one of the new sessions, and supabase-js takes it only with all that Supabase gave. That the
   // session changed meanwhile it may say.
   it("a renewal that fails beside two sessions the site gives at once does not say that there is none", async () => {
-    const start = Date.now();
     const micro = async (count: number) => { for (let i = 0; i < count; i++) await null; };
     for (let asking = 0; asking < 24; asking += 4) {
-      mock.timers.setTime(start + withNoKeys());
+      await forgetKeys();
       const jar = browser([[await supabase.issue("a", "expired"), DOMAIN], [await supabase.issue("b", "live"), "", HOME]]);
       const [c, d] = await Promise.all(["c", "d"].map((id) => supabase.issue(id, "expired", { user: "user-of-c" })));
       for (const session of [c!, d!]) supabase.add(session);
@@ -1210,7 +1212,6 @@ describe("several things at once in one client", () => {
       globalThis.fetch = supabase.fetch;
       assert.deepEqual(await shown(jar), six("user-of-c"));
     }
-    mock.timers.setTime(start);
   });
 
   // The renewal of the first one waits for the second, which takes its place.

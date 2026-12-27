@@ -4,6 +4,7 @@
 // host that has a cookie of its own show somebody else.
 import { describe, it, mock } from "node:test";
 import { check } from "./sign-out-harness.ts";
+import { forgetKeys } from "./helpers.ts";
 import { browserWith, DASHBOARD, HOME, ownerOf, people, placements, signOutOfBoth, versions, visit } from "./sign-out-hosts-harness.ts";
 
 // The time limit too: what a busy machine takes would sign somebody out.
@@ -15,6 +16,7 @@ for (const [whose, user] of Object.entries(people)) {
       it(`${hosts[0]} first: nobody has to sign in again, and a sign-out leaves no session valid without an error`, async (t) => {
         await check(t, "states", async (add) => {
           for (const placed of placements) {
+            await forgetKeys(); // Those of the last case came hours from now.
             const start = Date.now();
             const jar = browserWith(placed, placed.chunks ? chunks : whole);
             const who: (string | undefined)[] = [];

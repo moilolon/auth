@@ -8,7 +8,7 @@ import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, version
 import { NextRequest } from "next/server.js";
 import { createRouteClient } from "../src/next.ts";
 import { readStoredSession } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, json, SOMEONE, SUPABASE_URL, timed, withClock, withNoKeys, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, json, SOMEONE, SUPABASE_URL, timed, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
@@ -95,10 +95,9 @@ describe("two people, each in the cookie of its own host", () => {
   });
 
   it("a forged cookie of the domain, read before the others, does not make the host change person", async () => {
-    const start = Date.now();
     // The first visit of a process asks for the signing keys, or nothing says that it is forged.
     for (const hasTheKeys of [false, true]) for (const isOfP of [false, true]) {
-      if (!hasTheKeys) mock.timers.setTime(start + withNoKeys());
+      if (!hasTheKeys) await forgetKeys();
       const [a, b] = [await supabase.issue("a", "live", { size: 3000 }), await supabase.issue("b", "live", { size: 3000, user: Q, life: 3500 })];
       const [first, last, who] = isOfP ? [b, a, SOMEONE] : [a, b, Q];
       supabase.start([a, b], "families");
@@ -107,7 +106,6 @@ describe("two people, each in the cookie of its own host", () => {
       // Whole, so it is read before the chunks of the two real ones.
       jar.receive([...linesOf(first.cookies, DOMAIN), ...linesOf(last.cookies, ""), ...linesOf(forge(a, -60), DOMAIN)]);
       assert.deepEqual((await visits(jar, [HOME], 4))[HOME], [who, who, who, who], hasTheKeys ? "with the keys" : "without them");
-      mock.timers.setTime(start);
     }
   });
 
@@ -454,7 +452,10 @@ describe("a sign-in over a session that is being renewed", () => {
       let names = 0;
       naming(t, () => (names > 0 ? wait(names) : Promise.resolve()));
       for (const keys of [100, 300, 600, 3000]) for (const signIn of [0, 100, 200, 300, 400, 700]) for (names of [0, 100]) {
-        const { value: kept } = await timed(() => keptAfter((call) => wait(call === "keys" ? keys : call === "sign-in" ? signIn : 50)), withNoKeys());
+        const { value: kept } = await timed(async () => {
+          await forgetKeys();
+          return keptAfter((call) => wait(call === "keys" ? keys : call === "sign-in" ? signIn : 50));
+        });
         if (kept !== 3) wrong.push(`keys ${keys}, sign-in ${signIn}, names ${names}: ${kept}`);
       }
       assert.deepEqual(wrong, []);

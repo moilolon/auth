@@ -4,9 +4,11 @@ import { writeSync } from "node:fs";
 import { performance as nodePerformance } from "node:perf_hooks";
 import { after, before, mock } from "node:test";
 import { stringToBase64URL } from "@supabase/ssr";
+import { createClient } from "@supabase/supabase-js";
 import { NextRequest, type NextResponse } from "next/server.js";
 import { readConfig, type AuthConfig } from "../src/config.ts";
 import type { CookieStore, CookieToSet } from "../src/client.ts";
+import { rememberKeys } from "../src/keys.ts";
 import { claimsOf } from "../src/stored-session.ts";
 
 export const SUPABASE_URL = "https://abcdefgh.supabase.co";
@@ -236,13 +238,20 @@ function stop(): void {
   };
 }
 
-let aged = 0;
 /**
- * How far to put the clock on for the process to have no signing keys. It keeps them for ten minutes from when they
- * came, and they look fresh too once a test puts the clock back to before that. So each call goes weeks further than
- * the last one, and no test moves the clock by as much.
+ * Has the process forget the signing keys, as if it had just begun. This package and supabase-js keep them for ten
+ * minutes from when they came, so once a test puts the clock back to before that they look fresh for hours. With
+ * `timed`, inside it: what the run before left may clear a timer between two, and Node.js then loses those of the next.
  */
-export const withNoKeys = (): number => (aged += 1000 * 3600_000);
+export async function forgetKeys(): Promise<void> {
+  const clock = mock.method(Date, "now", () => 0);
+  await rememberKeys(SUPABASE_URL, json(200, { keys: [] }));
+  clock.mock.restore();
+  // Of all its clients of the project.
+  const { auth } = createClient(SUPABASE_URL, "sb_publishable_test", { auth: { storageKey: COOKIE_NAME, persistSession: false, autoRefreshToken: false } });
+  if (!("jwks_cached_at" in auth)) throw new Error("supabase-js keeps the signing keys in another place");
+  Object.assign(auth, { jwks_cached_at: 0 });
+}
 
 /** Lets everything that waits for no timer end: what a client does by itself. */
 export async function settled(): Promise<void> {

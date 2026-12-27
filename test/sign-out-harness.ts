@@ -18,6 +18,7 @@ import { keptSessions, readStoredSession, storedSessions, type Cookie, type Stor
 import {
   browserJar,
   COOKIE_NAME,
+  forgetKeys,
   forwarded,
   json,
   sessionsAtSupabase,
@@ -407,6 +408,7 @@ export async function renewals(
   const wrong: string[] = [];
   const sizes: number[] = [];
   const start = Date.now();
+  await forgetKeys(); // Or no visit would lack them: those of the last case came twenty hours from now.
   const before = async (jar: Jar) => {
     for (let n = 0; n < RENEWALS; n++) {
       const { wrong: ofVisit, header } = await watch(jar, how, { mayHoldTwice: leavesHostOnly(how) });
