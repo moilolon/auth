@@ -89,10 +89,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **The keys and a renewal are asked for at once** (`keysWithRenewal`: `guardFetch` starts that call
       and hands its answer to whoever wants the keys): in `proxy.ts` always, which is one more call when
       supabase-js had them cached, and in the other clients when the ones the process has do not serve until the
-      renewal ends: it has none (`hasKeys`), they run out inside the limit, or none is the one the token names
-      (`hasKeyOf`). With a usual token that is one more call only in the last 5 s of the ten minutes; with one whose key
-      is not published any more, one for each renewal. Never to sign out (but when the site awaits something else
-      between making the client and `signOut()`:
+      renewal ends: it has none (`hasKeys`), they run out inside the limit or in the second after it (`MARGIN_MS`, as its
+      timer ends late on a busy machine), or none is the one the token names (`hasKeyOf`). With a usual token that is one
+      more call only in the last 6 s of the ten minutes; with one whose key is not published any more, one for each
+      renewal. Never to sign out (but when the site awaits something else between making the client and `signOut()`:
       supabase-js renews an expired token by itself, and nobody knows yet what it is for). To choose which
       cookie to read, a renewal waits for the keys a twentieth of the limit (`PATIENCE`, 250 ms) and then goes
       on as if they said nothing; half of it when the browser has a newer copy, as sending the old one could
@@ -105,12 +105,17 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       as an answer of `fetch`, which it would keep for ten minutes more. They are only ever the ones Supabase gave, for
       ten minutes, and the ones the site passes go first. Those ten minutes count from the answer, which is saved once
       (`onKeys`), and a client hands it to who asks for the keys in two limits from then, no later (`askForKeys`): so in one
-      that lives for long a revoked key does not last either, but for those 10 s in the cache of supabase-js.
+      that lives for long a revoked key does not last either, but for those 10 s in the cache of supabase-js. What says
+      whether Supabase signed a token (`signatureChecker`) says it for the ten minutes of the keys it went by. Those
+      10 s have a price only in a client that lives for long and is asked again and again about a token whose key is not
+      published: it asks for the keys once more each time its last answer is older than that.
     - **A token no key can verify is asked about when half the time of its renewal has gone** (`onHalf`): one of a project that
       signs with a secret (HS256), or of a key that is no longer published. supabase-js asks whose it is
       (`GET /auth/v1/user`) once the renewal has failed, with no time left, so the package asks before and it gets that
-      answer (`RefreshState.users`). It is one more call, only when the renewal takes more than 2.5 s and the token has not
-      run out, and never to sign out. Of one that names a key, once the keys come and do not have it: without them
+      answer (`RefreshState.users`), also when it asks while the question is on its way, and also a refusal
+      (`RefreshState.questions`). After a 5xx, a 429 or no answer it asks for itself, as somebody may know by then. So it is
+      one more call only when the renewal takes more than 2.5 s and then does not fail before its limit, and the token has
+      not run out; and never to sign out. Of one that names a key, once the keys come and do not have it: without them
       supabase-js does not go by the answer.
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
@@ -203,7 +208,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the visitor is nobody, never the one of the cookie.
       **No clock is compared, of two hosts nor of one:** which sign-in is the last is which one wrote that
       cookie last in the browser, as with the session cookie. Of two at once, the last answer to get there.
-        - A sign-in is any answer of Supabase with a session that is no renewal (`givesSession`: `/token`,
+        - A sign-in is any answer of Supabase with a session that is no renewal (`authCall`: `/token`,
           `/signup`, and any `/verify`, of a code, a second factor or a passkey), and `setSession` or
           `refreshSession` with the tokens of another session. A renewal keeps the `session_id`, so the cookie
           goes on being good, and no visit writes it.
@@ -319,7 +324,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   the route no longer wants it: supabase-js takes no `signal` there. A session that comes of it before the sign-out
   removes the cookies is ended too, in a time of its own (up to 5 s more), and what was still to be written of it is
   not (`closed`); one that comes later is written, and the visitor is signed in, as in 0.1.7.
-    - Which calls are sign-ins is known by their names (`isSignIn`), and not by what they ask (`givesSession`): the
+    - Which calls are sign-ins is known by their names (`isSignIn`), and not by what they ask (`authCall`): the
       turn is given when they are called, before they ask anything, and nothing says later which call a request is of.
       The names are a pattern, so that a new `signIn…` or `verify…` is in it, and a test of `sign-ins` calls all that
       supabase-js has and fails when one that asks for a session does not take its turn.
@@ -596,7 +601,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   clock (`timed`) goes on only when all is waiting, can end either of two timers that are due at once first, and
   fails when nothing is left to wait for. In the rest the clocks stand still (`standStill`: `Date`, the timers and
   `performance.now`, which the limit goes by) but for the ticks of a test, so a stall of the machine is no time
-  over; a call that waited would never end, and the test fails for that. Only two go by the time of the machine:
+  over; a call that waited would never end, and the test fails for that. The fake signs in another thread, so no count of
+  turns says that it has: a test that needs one answer after another holds it (`gate` in `sign-ins`). Only two go by
+  the time of the machine:
   `next-build`, as its server is another process, and `timeout`, for the one of a real socket (its others
   are on `timed`). A test that depends on the signing keys says at its start which ones the process has
   (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving the clock on and back leaves those of
