@@ -236,6 +236,14 @@ function stop(): void {
   };
 }
 
+let aged = 0;
+/**
+ * How far to put the clock on for the process to have no signing keys. It keeps them for ten minutes from when they
+ * came, and they look fresh too once a test puts the clock back to before that. So each call goes weeks further than
+ * the last one, and no test moves the clock by as much.
+ */
+export const withNoKeys = (): number => (aged += 1000 * 3600_000);
+
 /** Lets everything that waits for no timer end: what a client does by itself. */
 export async function settled(): Promise<void> {
   for (let i = 0; i < 100; i++) await new Promise(setImmediate);

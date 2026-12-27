@@ -9,15 +9,11 @@ import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
 import { ofDomain } from "./visit-harness.ts";
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { bodyOf, browserJar, COOKIE_NAME, forge, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, withNoKeys, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
 const HOUR = 3700_000;
 const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
-// How far to put the clock on for the process to have no signing keys. It keeps them for ten minutes, and the tests
-// before had moved it by a day and back: each time is later than all of those.
-let aged = 1000 * HOUR;
-const withNoKeys = () => (aged += HOUR);
 type Client = ReturnType<typeof createRouteClient>;
 type Fetch = typeof globalThis.fetch;
 
