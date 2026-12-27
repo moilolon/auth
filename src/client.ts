@@ -646,6 +646,7 @@ function isNextOf(newer: StoredSession, older: StoredSession): boolean {
 const written = new WeakSet<object>();
 
 const LEFT_OUT = "The browser holds more sessions than one sign-out revokes: some may still be valid";
+const UNASKED = "The session could not be renewed, so the others were not signed out";
 
 const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
@@ -1420,8 +1421,13 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }, true));
   async function signOutOfAll(...args: Parameters<SignOut>): ReturnType<SignOut> {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
-    if (onlyItsSession || args[0]?.scope === "others") return signOut(...args);
+    if (onlyItsSession) return signOut(...args);
     state.asked = state.ended = undefined; // Of an earlier sign-out of this client.
+    if (args[0]?.scope === "others") {
+      const read = own(await getAll());
+      const { error } = await signOut(...args);
+      return { error: error ?? (read && !state.asked ? new AuthError(UNASKED) : null) };
+    }
     signingOut = true;
     const start = performance.now();
     const all = await seen();
@@ -1450,11 +1456,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const [first, older] = [asking.filter((one, i) => !isOlder(one, i)), asking.filter(isOlder)];
       const ms = () => timeoutMs - (performance.now() - start);
       // When somebody signs in with this client meanwhile, supabase-js signs that session out, and the one read
-      // has to be asked for apart.
-      const isPassedOver = () => read && state.signedIn && state.asked?.id !== read.id;
+      // has to be asked for apart. So it has when a renewal of it had failed: supabase-js no longer holds it, and asks
+      // for nothing and returns no error.
+      const isPassedOver = (error: unknown) => (state.signedIn ? state.asked?.id !== read?.id : !error && !state.asked && known.some(({ refreshToken }) => !state.over.has(refreshToken)));
       const ofRead = settled(signOut(...args)).then(async ({ error }) => [
         { session: read, error: read ? error : null, state },
-        ...(read && isPassedOver() ? [await revoke(read, args, ms())] : []),
+        ...(read && isPassedOver(error) ? [await revoke(read, args, ms())] : []),
       ]);
       const firstDone = Promise.all([ofRead, ...first.map(async (session) => [await revoke(session, args, ms())])]).then((all) => all.flat());
       const everywhere = endAll(beyond, ms);

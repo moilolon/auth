@@ -3,8 +3,10 @@
 // the sign-out finds every session and revokes it.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { check, DOMAIN, everyPair, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
-import { COOKIE_NAME, json } from "./helpers.ts";
+import { check, DOMAIN, everyPair, inRoute, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
+import { NextRequest } from "next/server.js";
+import { createClient, createRouteClient } from "../src/next.ts";
+import { bodyOf, browserJar, COOKIE_NAME, json, type HeldSession } from "./helpers.ts";
 
 const refusals: Record<string, () => Response> = {
   "400 with no code": () => json(400, { message: "Bad Request" }),
@@ -91,4 +93,99 @@ it("a visit whose renewal says that the session is over removes it, and keeps it
       }
     }
   }
+});
+
+// supabase-js drops the session then, and a sign-out finds none: it asks for nothing and returns no error.
+describe("a sign-out in the client whose renewal has just failed", () => {
+  type Client = ReturnType<typeof createRouteClient>;
+  const failures: Record<string, () => Response> = {
+    "a 500": () => json(500, { code: "unexpected_failure", message: "x" }),
+    "a 429": () => json(429, { code: "over_request_rate_limit", message: "x" }),
+    "the network": () => {
+      throw new TypeError("fetch failed");
+    },
+    "the 403 of a hook": refusals["403 of a hook"]!,
+  };
+  const calls: Record<string, (client: Client) => Promise<unknown>> = {
+    getClaims: (client) => client.auth.getClaims(),
+    getUser: (client) => client.auth.getUser(),
+    getSession: (client) => client.auth.getSession(),
+    refreshSession: (client) => client.auth.refreshSession(),
+    // supabase-js renews it by itself.
+    "something else awaited": async () => {
+      for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+    },
+  };
+  interface Options {
+    scope?: "local" | "global" | "others";
+    /** Whether any other renewal is refused too. */
+    isDown?: boolean;
+    /** Whether the route has the client that writes through `cookies()`. */
+    isJar?: boolean;
+    /** Another session, in a cookie of the host alone. */
+    beside?: HeldSession;
+  }
+  /** Signs out after `call`, whose renewal is refused, and says what Supabase was asked for and what is left. */
+  async function failing(session: HeldSession, refusal: () => Response, call: (client: Client) => Promise<unknown>, { scope = "local", isDown = false, isJar = false, beside }: Options = {}) {
+    const asked: string[] = [];
+    let isRefusing = true;
+    supabase.start([session, ...(beside ? [beside] : []), await supabase.issue("other", "live")]);
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname.split("/").at(-1)!;
+      if (path !== "jwks.json") asked.push(path);
+      return path === "token" && isRefusing ? refusal() : supabase.fetch(input, init);
+    };
+    const jar = browserJar("moilolon.com");
+    jar.receive([...linesOf(beside?.cookies ?? [], ""), ...linesOf(session.cookies, DOMAIN)]);
+    const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie: jar.header() } });
+    let error: Error | null = null;
+    jar.receive(await inRoute(request, async (response) => {
+      const client = isJar ? await createClient() : createRouteClient(request, response);
+      await call(client);
+      isRefusing = isDown;
+      ({ error } = await client.auth.signOut({ scope }));
+    }));
+    globalThis.fetch = supabase.fetch;
+    return { error: error as Error | null, asked: `${asked}`, valid: `${[...supabase.valid.keys()].toSorted()}`, hasCookie: jar.names().some((name) => /-auth-token(\.\d)? /.test(name)) };
+  }
+
+  it("ends the session, or says that it could not", async (t) => check(t, "states", async (add) => {
+    const session = await supabase.issue("a", "expired");
+    for (const [what, refusal] of Object.entries(failures)) for (const [name, call] of Object.entries(calls)) for (const scope of ["local", "global"] as const) for (const isDown of [false, true]) {
+      const { error, valid, hasCookie } = await failing(session, refusal, call, { scope, isDown, isJar: scope === "global" });
+      const isRight = !hasCookie && Boolean(error) === isDown && valid === (isDown ? "a,other" : scope === "global" ? "" : "other");
+      add(`${what}, ${name}, ${scope}${isDown ? ", and again" : ""}`, { wrong: isRight ? "" : `${valid} valid, ${error}${hasCookie ? ", and the cookie stays" : ""}` });
+    }
+  }));
+
+  it("with the scope others says that it ended none, and the cookie stays", async () => {
+    const session = await supabase.issue("a", "expired");
+    for (const [what, refusal] of Object.entries(failures)) for (const [name, call] of Object.entries(calls)) {
+      const { error, valid, hasCookie } = await failing(session, refusal, call, { scope: "others" });
+      assert.deepEqual([Boolean(error), valid, hasCookie], [true, "a,other", true], `${what}, ${name}`);
+    }
+  });
+
+  it("asks once when what fails is the renewal of the sign-out itself", async () => {
+    const { error, asked } = await failing(await supabase.issue("a", "expired"), failures["a 500"]!, async () => {}, { isDown: true });
+    assert.deepEqual([Boolean(error), asked], [true, "token"]);
+  });
+
+  // supabase-js goes by the expiry of the cookie, so that one is asked for apart in any case. Twice at once would send its
+  // refresh token twice, and Supabase ends a session when one comes back.
+  it("asks once for a session whose cookie has another expiry than its token", async () => {
+    const session = await supabase.issue("a", "expired");
+    const value = `base64-${Buffer.from(JSON.stringify({ ...bodyOf(session), expires_at: 1 })).toString("base64url")}`;
+    const { error, asked, valid } = await failing({ ...session, cookies: [{ name: COOKIE_NAME, value }] }, failures["a 500"]!, calls.getUser!);
+    assert.deepEqual([error, asked, valid], [null, "token,token,logout", "other"]);
+  });
+
+  // The cookies stay then, as Supabase did not say of the other one of that person.
+  it("does not ask again for the session that a renewal said is over", async () => {
+    const [session, next] = [await supabase.issue("a", "expired"), await supabase.issue("b", "expired")];
+    const over = () => json(400, { code: "refresh_token_not_found", message: "x" });
+    let renewals = 0;
+    const { asked, hasCookie } = await failing(session, () => (renewals++ === 0 ? over() : failures["a 500"]!()), calls.getUser!, { beside: next });
+    assert.deepEqual([asked, hasCookie], ["token,token,token,logout", false]);
+  });
 });
