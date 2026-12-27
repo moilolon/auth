@@ -133,8 +133,8 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     assert.deepEqual(result.response.headers.getSetCookie(), []);
   }
-  // The renewal and the keys both hang: with `proxy.ts` the two calls share one time limit and the
-  // page adds none, or the sign-out's; without it they are one after the other.
+  // The renewal and the keys both hang: the two calls share one time limit, with `proxy.ts` or without
+  // it. With it the page adds none, or the sign-out's.
   const expiring = await signToken(key, { user_role: "owner", exp: Math.floor(Date.now() / 1000) + 60 });
   const both = {
     cookie: `sb-127-auth-token=${sessionCookie(expiring, { expires_at: Math.floor(Date.now() / 1000) + 60 }).value}`,
@@ -148,7 +148,7 @@ async function unreachable(t: TestContext) {
   const visits: [string, number, typeof both, string?][] = [
     ["/api/who", 1, both],
     ["/api/who", 1, expired],
-    ["/api/direct", 2, both],
+    ["/api/direct", 1, both],
     [signOut, 2, both, "POST"],
     [signOut, 2, expired, "POST"],
   ];
@@ -161,6 +161,10 @@ async function unreachable(t: TestContext) {
     sessionCookie(await signToken(key, { session_id: "b" }), { refresh_token: "refresh-b" }),
   ].map(({ value }) => `sb-127-auth-token=${value}`).join("; ");
   const fromThree = ([["/api/sign-out", 1], [signOut, 2]] as const).map(async ([path, limits]) => {
+    // The first request to a route loads its code, which may take seconds and is not what is measured.
+    const loading = Date.now();
+    await fetch(`http://localhost:${port}${path}`, { method: "POST", redirect: "manual" });
+    t.diagnostic(`${path.split("?")[0]}, the first request: ${Date.now() - loading} ms`);
     const started = Date.now();
     const response = await fetch(`http://localhost:${port}${path}`, { method: "POST", headers: { cookie: three }, redirect: "manual" });
     const ms = Date.now() - started;
@@ -172,14 +176,14 @@ async function unreachable(t: TestContext) {
     const result = await get(path, visitor, method);
     const token = visitor === expired ? "expired" : "near expiry";
     t.diagnostic(`renewal and keys hung, ${method ? "sign-out" : path}, ${token}: ${result.ms} ms`);
-    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100 && result.ms < (limits + 1) * 5_000, `${path}: ${result.ms} ms`);
     assert.equal(result.body, null);
     const removed = result.response.headers.getSetCookie().some((line) => line.startsWith("sb-127-auth-token=;"));
     assert.equal(removed, method === "POST");
   })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
   // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
-  // and the keys in the one with `proxy.ts`.
+  // and the keys in the one with `proxy.ts`: once, also to know which one to read.
   assert.equal(asked.length, 12 + 7, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
@@ -278,7 +282,7 @@ async function renewalHangs(t: TestContext) {
     assert.equal(result.status, 200, log);
     assert.equal(result.body?.role, "owner", log);
     assert.equal(result.renewals, limits, log);
-    assert.ok(result.ms >= limits * 5_000 - 100, `${path}: ${result.ms} ms`);
+    assert.ok(result.ms >= limits * 5_000 - 100 && result.ms < (limits + 1) * 5_000, `${path}: ${result.ms} ms`);
     // The data is asked for with the token the visitor came with, and the cookie stays.
     if (path.endsWith("data")) {
       assert.deepEqual(result.body?.rows, [{ id: 1 }]);
@@ -320,15 +324,21 @@ async function signsOut(t: TestContext) {
   // The refresh tokens that are good, each once, and the `session_id` of the tokens revoked.
   const good = new Map<string, string>();
   const revoked: string[] = [];
+  const over = new Set<string>(); // The sessions that never were good.
   const supabase = createHttpServer(async (request, response) => {
     const url = request.url ?? "";
+    const claims = () => JSON.parse(Buffer.from(request.headers.authorization?.split(".")[1] ?? "", "base64url").toString());
     const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] });
     if (url.includes("/logout")) {
-      const payload = request.headers.authorization?.split(".")[1] ?? "";
-      const claims = JSON.parse(Buffer.from(payload, "base64url").toString());
-      revoked.push(`${claims.session_id}${claims.renewed ? " renewed" : ""}`);
+      const { session_id, renewed } = claims();
+      revoked.push(`${session_id}${renewed ? " renewed" : ""}`);
       return void response.writeHead(204).end();
+    }
+    if (url.endsWith("/user")) {
+      const { session_id: id } = claims();
+      if (over.has(id) || revoked.some((one) => one.split(" ")[0] === id)) return void response.writeHead(403).end('{"error_code":"session_not_found"}');
+      return void answer({ id });
     }
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -354,6 +364,7 @@ async function signsOut(t: TestContext) {
     const id = `session-${++sessions}`;
     const expires_at = Math.floor(Date.now() / 1000) + lifetime;
     if (valid) good.set(`refresh-${id}`, id);
+    else over.add(id);
     const token = await signToken(key, { exp: expires_at, session_id: id });
     const { value } = sessionCookie(token, { expires_at, refresh_token: `refresh-${id}`, user });
     const chunks = value.length > 3180 ? (value.match(/.{1,3180}/g) ?? []) : [];
@@ -377,10 +388,11 @@ async function signsOut(t: TestContext) {
     left = jar.names().filter((one) => one.startsWith(name));
     return lines;
   };
-  // For each name, one removal of the cookie of the host alone and one of the cookie of the domain.
+  // For each name, one removal of the cookie of the host alone and one of the cookie of the domain. A renewal on
+  // the way may have kept a copy: none is left either.
   const assertBoth = (lines: string[], names: string[]) => {
     assert.deepEqual(left, []);
-    const ofSession = lines.filter((line) => line.startsWith(name));
+    const ofSession = lines.filter((line) => line.startsWith(name) && !/^[^=]+-(signed-out|kept-\w+) ?=/.test(line));
     assert.deepEqual([...new Set(ofSession.map(nameOf))].sort(), names);
     for (const one of names) {
       const removals = ofSession.filter((line) => nameOf(line) === one);
@@ -451,6 +463,28 @@ async function signsOut(t: TestContext) {
         // Sessions, not calls: this Supabase answers the same to one that is over.
         assert.deepEqual([...new Set(revoked)].sort(), [...(first ? [`${a.id} renewed`] : []), b.id].sort());
         assert.deepEqual(left, []);
+      });
+    }
+  }
+  // `/api/who` has `proxy.ts` and `/api/direct` writes through `cookies()`: the two only read.
+  for (const page of ["/api/who", "/api/direct"]) {
+    for (const renews of [true, false]) {
+      const what = renews ? "ends the other session when it renews one, and keeps a copy of that one" : "goes on with the other session of that person when the one it reads is over";
+      await t.test(`${page} ${what}`, async (t) => {
+        const a = await session(3600, true, domain, user);
+        const b = await session(-60, renews, domain);
+        revoked.length = 0;
+        const jar = browserJar("www.example.com");
+        jar.receive([...a.chunks, b.line]);
+        const headers = () => ({ headers: { cookie: jar.header() } });
+        const response = await fetch(`http://localhost:${port}${page}`, headers());
+        jar.receive(response.headers.getSetCookie());
+        assert.equal(jar.names().filter((one) => /-kept-[0-9a-f]{16} /.test(one)).length, renews ? 1 : 2);
+        assert.deepEqual(revoked.splice(0), renews ? [a.id] : []);
+        const answer = await fetch(`http://localhost:${port}/api/sign-out`, { method: "POST", ...headers() });
+        jar.receive(answer.headers.getSetCookie());
+        assert.deepEqual(revoked, [renews ? `${b.id} renewed` : a.id]);
+        assert.deepEqual(jar.names().filter((one) => one.startsWith(name)), []);
       });
     }
   }

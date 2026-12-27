@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
 import { assertAbsoluteNext, readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, testConfig } from "./helpers.ts";
+import { fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, standStill, testConfig } from "./helpers.ts";
+
+standStill();
 
 class Redirected extends Error {
   url: string;

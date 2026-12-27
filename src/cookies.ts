@@ -30,6 +30,44 @@ export function isSessionCookie(name: string, supabaseUrl: string): boolean {
 }
 
 /**
+ * Where a visit keeps a session it takes from the session cookies (`client.ts`), until a sign-out
+ * revokes it: a name of its own for each, whole or in chunks. supabase-js does not read it.
+ */
+export const keptCookieName = (id: string, supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-kept-${id}`;
+
+/** Says that a visit left a session out of those it kept. No `id` of a session is as short. */
+export const NOT_ALL_KEPT = "more";
+
+/**
+ * What a sign-out leaves for as long as an access token lasts: the `session_id` of each session it
+ * signed out, and no token. A visit that was still running may write its cookies after the sign-out,
+ * and its token would be good until it runs out.
+ */
+export const signedOutCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-signed-out`;
+
+/**
+ * What a sign-in leaves: its `session_id`, and no token. Every host reads
+ * that session while the browser has it, whatever cookie of its own it has and whatever a visit that was
+ * running writes after the sign-in. The next one writes its own over it, so the browser has the last,
+ * whatever the clocks of the hosts say. A sign-out removes it.
+ */
+export const signedInCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-signed-in`;
+
+/**
+ * Which session a host goes on with when the one of the domain is of somebody else: its `session_id`, a
+ * dot and what `signedInCookieName` had then, and no token. A cookie of the host alone, in place of the session
+ * cookie it had there, which said the same (`settling` in `client.ts`). Of no use once the browser does not
+ * have that session, or when somebody signs in later in any host.
+ */
+export const personCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-person`;
+
+/** Whether it is one `keptCookieName` gives, or one of its chunks. */
+export function isKeptCookie(name: string, supabaseUrl: string): boolean {
+  const start = keptCookieName("", supabaseUrl);
+  return name.startsWith(start) && /^[\w-]+(\.\d+)?$/.test(name.slice(start.length));
+}
+
+/**
  * Whether it is a verifier of this project. Another project's, on a host that shares cookies
  * (`localhost` across ports), is not.
  */

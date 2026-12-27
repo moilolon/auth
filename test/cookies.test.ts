@@ -3,7 +3,9 @@ import { describe, it } from "node:test";
 import { createSessionClient } from "../src/client.ts";
 import { readConfig } from "../src/config.ts";
 import { cookieOptions } from "../src/cookies.ts";
-import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, memoryStore, signToken, testConfig } from "./helpers.ts";
+import { COOKIE_NAME, decodeCookie, fakeSupabase, json, makeKey, memoryStore, signToken, standStill, testConfig } from "./helpers.ts";
+
+standStill();
 
 describe("cookieOptions", () => {
   it("without AUTH_COOKIE_DOMAIN: the host's own, no domain", () => {

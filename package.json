@@ -1,6 +1,6 @@
 {
   "name": "@moilolon/auth",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "The session the moilolon.com Next.js sites share, on top of Supabase Auth",
   "license": "MIT",
   "type": "module",
@@ -44,7 +44,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.test.json",
     "prepack": "npm run build",
-    "test": "npm run typecheck && npm run build && node --test \"test/**/*.test.ts\""
+    "test": "npm run typecheck && npm run build && node --test test/next-build.test.ts && node --test \"test/!(next-build).test.ts\""
   },
   "peerDependencies": {
     "@supabase/ssr": "^0.12.7",
