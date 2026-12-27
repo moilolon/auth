@@ -267,10 +267,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   after another (`inTurn`), and the second one leaves the copy too. It may also be the new one that is
   renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
   only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
-  supabase-js writes one, and the others are kept (`RefreshState.entered`). One that is answered before supabase-js
-  has read the session it begins with waits for that (`started`): it may be removing it, and supabase-js would
-  return before the new one is written. That wait has no limit of its own, or a process that was busy for longer
-  than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
+  supabase-js writes one, and the others are kept (`RefreshState.entered`). It writes the one it saved last, which may
+  not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in.
+  One that is answered before supabase-js has read the session it begins with waits for that (`started`): it may be
+  removing it, and supabase-js would return before the new one is written. That wait has no limit of its own, or a
+  process that was busy for longer than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
   writes nothing, and its session is kept with the others (`RefreshState.renewed`): the token its cookies have was
   used, and a day later nobody could end that session with it. **When that renewal is still on its way,** as in a
   route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
@@ -392,6 +393,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       same time limit; only a refresh token Supabase does not know makes it no error.
     - **`refresh_token_already_used`** is an error, unless another call ended that session or the token
       beside it is none of Supabase's: its last access token may still be good.
+    - **When a renewal of the same client has just failed** (in `getUser()`, or one supabase-js began by itself), for no
+      reason of the session, supabase-js no longer holds it: its sign-out asks for nothing and returns no error. So that
+      session is asked for apart, by a client of its own, which renews it again: it is ended, or the error says that it
+      could not be. Not when it is asked for apart already (a cookie with another expiry than its token), or its refresh
+      token would go twice. With the scope `others` that would use the token the cookie keeps, so nothing more is
+      asked for, and the error says that the others were not signed out.
     - **The older copies of a session wait** for the newest to be signed out, half the time left at
       most: their refresh token would end it as «used» first, and that says less.
 - **How many a sign-out revokes.** The session it reads and `MAX_OTHER_SESSIONS` (eight) more without
@@ -495,7 +502,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       0.1.7. Shorter sessions would close it.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
-      to. It closes with the clock right.
+      to. Of two sign-ins at once in one client there, the last is the one Supabase answered last. It closes with the
+      clock right.
     - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
       the session stays valid; the error says it. The refresh token is needed to try again, and keeping
       it would leave the visitor signed in. Only a queue on the server, with a store, would close it.
@@ -540,8 +548,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `sign-out-failures` fails each call; `sign-out-chunks` cuts the chunks in each place that matters;
   `sign-out-forged` adds forged sessions, up to twelve; `sign-out-malformed` adds cookies that are no
   session, and junk chunks; `sign-out-many` has up to twelve sessions; `sign-out-refused` has the renewal
-  refused in a visit, or in `proxy.ts`; `sign-ins` has what a sign-in leaves whatever ends after it, the sessions
-  the site gives and Supabase refuses or takes, and several things at once in one client; `header` has how long it
+  refused in a visit, in `proxy.ts`, or in the client that signs out; `sign-ins` has what a
+  sign-in leaves whatever ends after it, the sessions the site gives and Supabase refuses or takes, and several
+  things at once in one client; `header` has how long it
   gets, by the lengths of the session cookies of each host, what fits of the kept ones and what sessions as long as
   those of GitHub take; and `sign-out-visits` reads who is visiting before it
   signs out, in four ways (`-proxy` and `-routes` from every state of two sessions, `-planted` beside forged and
