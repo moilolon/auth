@@ -14,6 +14,10 @@ import { bodyOf, browserJar, COOKIE_NAME, forge, hang, json, SOMEONE, SUPABASE_U
 const Q = "user-of-b";
 const HOUR = 3700_000;
 const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
+// How far to put the clock on for the process to have no signing keys. It keeps them for ten minutes, and the tests
+// before had moved it by a day and back: each time is later than all of those.
+let aged = 1000 * HOUR;
+const withNoKeys = () => (aged += HOUR);
 type Client = ReturnType<typeof createRouteClient>;
 type Fetch = typeof globalThis.fetch;
 
@@ -363,7 +367,6 @@ describe("a session the site gives, which Supabase refuses", () => {
   // refusal or after it.
   for (const [call, way] of Object.entries(ways)) {
     it(`leaves the visitor who it was, by ${call}`, async (t) => check(t, "refusals", async (add) => {
-      let later = 0;
       for (const [what, refuse] of Object.entries(refusals)) for (const kind of ["expired", "live"] as const) {
         for (const renewal of [0, 60, 150]) for (const answer of [0, 100]) for (const [by, clientOf] of Object.entries(clients)) {
           // A renewal says nothing of the access token beside the refresh token, and asks for no user.
@@ -396,7 +399,7 @@ describe("a session the site gives, which Supabase refuses", () => {
               seen.receive();
               if (seen.who !== SOMEONE) wrong.push(`${host} shows ${seen.who}`);
             }
-          }, (later += HOUR));
+          }, withNoKeys());
           add(`${what}, ${kind}, renewal ${renewal}, answer ${answer}, ${by}`, { wrong: wrong.join("; ") });
         }
       }
@@ -404,7 +407,6 @@ describe("a session the site gives, which Supabase refuses", () => {
   }
 
   it("is the one of the visitor when Supabase takes it, whatever is being renewed", async (t) => check(t, "sessions", async (add) => {
-    let later = 0;
     for (const [call, way] of Object.entries(ways)) for (const kind of ["live", "expired"] as const) for (const read of ["live", "expired"] as const) {
       for (const renewal of [0, 60, 150]) for (const answer of [0, 100]) {
         const { value: wrong } = await timed(async () => {
@@ -429,7 +431,7 @@ describe("a session the site gives, which Supabase refuses", () => {
             who.push(seen.who);
           }
           return who.every((one) => one === Q) && !given.error ? await signOutOfBoth(jar) : `${who} ${given.error}`;
-        }, (later += HOUR));
+        }, withNoKeys());
         add(`${call}, ${kind} over ${read}, renewal ${renewal}, answer ${answer}`, { wrong });
       }
     }
@@ -1193,7 +1195,7 @@ describe("several things at once in one client", () => {
     const start = Date.now();
     const micro = async (count: number) => { for (let i = 0; i < count; i++) await null; };
     for (let asking = 0; asking < 24; asking += 4) {
-      mock.timers.tick(HOUR); // In a process that has no keys.
+      mock.timers.setTime(start + withNoKeys());
       const jar = browser([[await supabase.issue("a", "expired"), DOMAIN], [await supabase.issue("b", "live"), "", HOME]]);
       const [c, d] = await Promise.all(["c", "d"].map((id) => supabase.issue(id, "expired", { user: "user-of-c" })));
       for (const session of [c!, d!]) supabase.add(session);
@@ -1231,7 +1233,9 @@ describe("several things at once in one client", () => {
         }))).map(({ data }) => data.user?.id);
       })));
       assert.deepEqual(users, [SOMEONE, Q], `${how}, ${turns} later`);
-      assert.deepEqual(await shown(jar), six(Q));
+      // Of two called at the same moment, either may be the last.
+      const who = await shown(jar);
+      assert.deepEqual(who, six(turns === 0 && who[0] === SOMEONE ? SOMEONE : Q), `${how}, ${turns} later`);
     }
   });
 
