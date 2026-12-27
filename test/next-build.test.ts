@@ -218,10 +218,11 @@ async function renewalHangs(t: TestContext) {
   const renewals: string[] = [];
   const queries: (string | undefined)[] = [];
   let renewed: (() => Promise<string>) | undefined;
+  let keysGiven = 0;
   const supabase = createHttpServer(async (request, response) => {
     const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
     const url = request.url ?? "";
-    if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] });
+    if (url.endsWith("/jwks.json")) return void answer({ keys: [key.jwk] }).on("finish", () => keysGiven++);
     if (url.startsWith("/rest/v1/messages")) {
       queries.push(request.headers.authorization);
       return void answer([{ id: 1 }]);
@@ -267,15 +268,20 @@ async function renewalHangs(t: TestContext) {
   // one per client, as each one asks for itself.
   const cases: [string, number][] = [["/api/who", 1], ["/api/data", 1], ["/api/direct", 1], ["/api/direct-data", 2]];
   // An expired token is no session after one time limit, on both kinds of route.
-  const expired = ["/api/who", "/api/direct"].map(async (path) => {
+  const withExpired = async (path: string) => {
     const result = await (await visitor(-60)).get(path);
     t.diagnostic(`renewal of an expired token hung, ${path}: ${result.ms} ms, ${result.renewals} renewal(s)`);
     assert.equal(result.body, null);
     assert.equal(result.renewals, 1, log);
     assert.ok(result.ms >= 4_900, `${path}: ${result.ms} ms`);
     assert.deepEqual(result.cookies, []);
-  });
-  await Promise.all([...expired, ...cases.map(async ([path, limits]) => {
+  };
+  // The one without `proxy.ts` goes first, and the rest when the server has the keys that one asked for: their
+  // renewals do not ask for them again, and the package has to verify a token with those.
+  const first = withExpired("/api/direct");
+  for (let i = 0; i < 500 && !(keysGiven && renewals.length); i++) await sleep(20);
+  await sleep(500);
+  await Promise.all([first, withExpired("/api/who"), ...cases.map(async ([path, limits]) => {
     const { get, asked } = await visitor();
     const result = await get(path);
     t.diagnostic(`renewal hung, ${path}: ${result.ms} ms, ${result.renewals} renewal(s)`);
