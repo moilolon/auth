@@ -965,15 +965,10 @@ describe("several things at once in one client", () => {
 
   // The clocks stand still here: a call that waited for that one to be written would never end.
   it("a sign-out, a renewal and a sign-in that is refused: it does not wait for what supabase-js drops", async () => {
-    let isDone = false;
-    await route(await issue(["c"]), async (client) => {
-      void Promise.all([client.auth.signOut({ scope: "local" }), client.auth.refreshSession(), enter(client)]).then(() => (isDone = true));
-      for (let i = 0; i < 100 && !isDone; i++) await new Promise(setImmediate);
-    }, async (url) => {
+    await route(await issue(["c"]), (client) => Promise.all([client.auth.signOut({ scope: "local" }), client.auth.refreshSession(), enter(client)]), async (url) => {
       if (url.includes("grant_type=password")) throw new TypeError("fetch failed");
       if (url.includes("/logout")) for (let i = 0; i < 9; i++) await new Promise(setImmediate); // After the renewal.
     }, {}, "live");
-    assert.ok(isDone);
   });
 
   it("a sign-out after another asks for nothing more", async () => {
@@ -1063,12 +1058,10 @@ describe("several things at once in one client", () => {
       await later(1000);
       answer();
       await later(0);
-      let isDone = false;
-      void out.then(() => (isDone = true));
       await later(1000);
-      assert.ok(isDone, "the sign-out does not wait for that renewal");
-      for (let i = 0; i < 3; i++) await later(1000);
+      // The clocks stand still here: a sign-out that waited for that renewal would never end.
       assert.equal((await out).error, null);
+      for (let i = 0; i < 3; i++) await later(1000);
       await Promise.all([signed, read]);
     }));
     globalThis.fetch = supabase.fetch;
