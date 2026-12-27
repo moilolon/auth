@@ -270,7 +270,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
   only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
   supabase-js writes one, and the others are kept (`RefreshState.entered`). It writes the one it saved last, which may
-  not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in.
+  not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in,
+  also when its token has run out or is about to. A code written alone, as when a new password is asked for at the
+  same time, does not change which one it is.
   One that is answered before supabase-js has read the session it begins with waits for that (`started`): it may be
   removing it, and supabase-js would return before the new one is written. That wait has no limit of its own, or a
   process that was busy for longer than that would write nothing: what the start asks for has one. A renewal that
@@ -506,8 +508,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       0.1.7. Shorter sessions would close it.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
-      to. Of two sign-ins at once in one client there, the last is the one Supabase answered last. It closes with the
-      clock right.
+      to. It closes with the clock right.
     - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
       the session stays valid; the error says it. The refresh token is needed to try again, and keeping
       it would leave the visitor signed in. Only a queue on the server, with a store, would close it.
