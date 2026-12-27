@@ -7,7 +7,7 @@ import { AUTH_TIMEOUT_MS, createSessionClient } from "../src/client.ts";
 import { readConfig } from "../src/config.ts";
 import { createRouteClient, SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { readSession } from "../src/session.ts";
-import { COOKIE_NAME, fakeSupabase, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, forgetKeys, giveKeys, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 standStill();
 
@@ -166,6 +166,7 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
   });
 
   it("a sign-out with an expired token revokes it when Supabase answers again after the proxy", async (t) => {
+    await forgetKeys(); // It asks for none, not even then.
     const { key, told, skip, cookie = "" } = await proxy(-60, () => ({ jwks: hang, token: hang }));
     assert.equal(told, "1");
     assert.equal(skip, null);
@@ -188,15 +189,20 @@ describe("updateSession tells the page that Supabase did not answer in time", ()
     assert.ok(session[0]?.startsWith(`${COOKIE_NAME}=;`));
   });
 
-  it("the client of a route renews when no header says otherwise", async (t) => {
+  const renewals: [string, boolean, string[]][] = [
+    ["", true, ["/auth/v1/token"]],
+    [", and asks for the signing keys at once when the process has none", false, ["/auth/v1/.well-known/jwks.json", "/auth/v1/token"]],
+  ];
+  for (const [more, hasTheKeys, expected] of renewals) it(`the client of a route renews when no header says otherwise${more}`, async (t) => {
     const key = await makeKey();
+    await (hasTheKeys ? giveKeys(key) : forgetKeys());
     const exp = Math.floor(Date.now() / 1000) + 60;
     const { name, value } = sessionCookie(await signToken(key, { exp }), { expires_at: exp });
     const supabase = fakeSupabase({ token: () => json(429, {}) });
     t.mock.method(globalThis, "fetch", supabase.fetch);
     const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie: `${name}=${value}` } });
     await createRouteClient(request, NextResponse.json(null)).auth.getSession();
-    assert.equal(supabase.calls.length, 1);
+    assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), expected);
   });
 
   // Fails the first call at once, then answers.

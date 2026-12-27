@@ -243,14 +243,19 @@ function stop(): void {
  * minutes from when they came, so once a test puts the clock back to before that they look fresh for hours. With
  * `timed`, inside it: what the run before left may clear a timer between two, and Node.js then loses those of the next.
  */
-export async function forgetKeys(): Promise<void> {
-  const clock = mock.method(Date, "now", () => 0);
-  await rememberKeys(SUPABASE_URL, json(200, { keys: [] }));
+export const forgetKeys = (): Promise<void> => holdKeys([], 0);
+
+/** Has the process know these signing keys and no other, as if Supabase had just given them. With `timed`, inside it too. */
+export const giveKeys = (...keys: TestKey[]): Promise<void> => holdKeys(keys.map(({ jwk }) => jwk), Date.now());
+
+async function holdKeys(keys: TestKey["jwk"][], at: number): Promise<void> {
+  const clock = mock.method(Date, "now", () => at);
+  await rememberKeys(SUPABASE_URL, json(200, { keys }));
   clock.mock.restore();
   // Of all its clients of the project.
   const { auth } = createClient(SUPABASE_URL, "sb_publishable_test", { auth: { storageKey: COOKIE_NAME, persistSession: false, autoRefreshToken: false } });
-  if (!("jwks_cached_at" in auth)) throw new Error("supabase-js keeps the signing keys in another place");
-  Object.assign(auth, { jwks_cached_at: 0 });
+  if (!("jwks" in auth && "jwks_cached_at" in auth)) throw new Error("supabase-js keeps the signing keys in another place");
+  Object.assign(auth, { jwks: { keys }, jwks_cached_at: at });
 }
 
 /** Lets everything that waits for no timer end: what a client does by itself. */

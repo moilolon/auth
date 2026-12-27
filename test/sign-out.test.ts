@@ -15,6 +15,8 @@ import {
   cookiesOf,
   decodeCookie,
   fakeSupabase,
+  forgetKeys,
+  giveKeys,
   json,
   makeKey,
   memoryStore,
@@ -44,8 +46,10 @@ const OTHER = ["sb-otherref-auth-token", `${COOKIE_NAME}-of-mine`, "moilolon-nex
 const user = (size: number) => ({ id: "11111111-1111-4111-8111-111111111111", user_metadata: { text: "x".repeat(size) } });
 
 // Signs out with an expired session of `before` characters that is renewed into one of `after`,
-// and a sign-out call that answers 500. Returns what the browser is told and what it had.
+// and a sign-out call that answers 500. Returns what the browser is told and what it had. The process has no
+// signing keys, and the sign-out asks for none.
 async function signOut(t: TestContext, before: number, after: number, scope: "global" | "local" | "others") {
+  await forgetKeys();
   const key = await makeKey();
   const exp = Math.floor(Date.now() / 1000) - 60;
   const { value } = sessionCookie(await signToken(key, { exp }), { expires_at: exp, user: user(before) });
@@ -181,6 +185,7 @@ describe("two clients on one response", () => {
     for (const status of [204, 500]) {
       it(`a sign-out answered ${status} removes the chunks the first one wrote (${domain ?? "no domain"})`, async (t) => {
         if (domain) process.env.AUTH_COOKIE_DOMAIN = domain;
+        await giveKeys(await makeKey()); // Or the first client asks for them too.
         const { name, value } = await expired(0);
         const logout = () => new Response(null, { status });
         const supabase = fakeSupabase({ token: await renewed(CHUNK), logout });
