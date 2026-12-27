@@ -161,6 +161,31 @@ it("a visit in a client where a sign-in hangs, or takes longer, ends within the 
   }
 });
 
+// It waits for what a renewal gave to be written, and one that failed gave nothing.
+it("a sign-in Supabase refuses returns with its answer when the renewal beside it failed", async () => {
+  for (const isNetwork of [false, true]) for (const how of ["setSession", "refreshSession", "signInWithPassword"] as const) {
+    const { value: { error, took } } = await timed(async () => {
+      const [a, b] = [await issue("a", "live"), await issue("b", "live", { user: "someone-else" })];
+      supabase.start([a, b], "families");
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        if (String(input).includes("/jwks")) return supabase.fetch(input, init);
+        await waiting(String(init?.body).includes(bodyOf(a).refresh_token) ? 100 : 300);
+        if (isNetwork) throw new TypeError("fetch failed");
+        return Response.json({ code: "unexpected_failure", message: "x" }, { status: 500 });
+      };
+      const { auth } = clientWith(a.cookies, { fetch }).client;
+      const { access_token, refresh_token } = bodyOf(b);
+      const start = Date.now();
+      const signed: Promise<{ error: unknown }> = how === "setSession" ? auth.setSession({ access_token, refresh_token })
+        : how === "refreshSession" ? auth.refreshSession({ refresh_token }) : auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+      const answer = signed.then(({ error }) => ({ error, took: Date.now() - start }));
+      await auth.refreshSession();
+      return answer;
+    }, ++cases * 11 * 60_000);
+    assert.ok(error && took < 1000, `${how}, ${isNetwork ? "the network" : "a 500"}: ${error}, ${took} ms`);
+  }
+});
+
 // Each question about another session is one more, and each new call of the site gives the one on its way longer.
 it("a visit that looks for another session of the person takes a limit at most, however many calls of the site begin meanwhile", async () => {
   for (const kind of ["dead", "closed"] as const) for (const count of [3, 8]) for (const ms of [1000, 2000]) {
