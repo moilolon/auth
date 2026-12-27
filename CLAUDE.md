@@ -133,7 +133,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   renames them. Never write a value under that name.
 - **A sign-out revokes every session** the request has seen (`CookieStore.seen`: the raw `Cookie`
   header and `cookies()`; `getAll` of `createRouteClient` has the `response`), not only the one
-  supabase-js reads. `storedSessions` (`stored-session.ts`) is the one place that says which they
+  supabase-js reads, or returns an error. Where it can do neither is in *The limits that stay*: a refresh
+  token Supabase has deleted, and a cookie that no request of that host sees. `storedSessions` (`stored-session.ts`) is the one place that says which they
   are: a name may come twice, or one session be whole and another in chunks, and the header does not
   say which chunks go together, so it tries them. Each of the others is signed out by a client of
   its own, at the same time, with a cookie made of its two tokens. **Nothing read from a token
@@ -271,10 +272,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in.
   One that is answered before supabase-js has read the session it begins with waits for that (`started`): it may be
   removing it, and supabase-js would return before the new one is written. That wait has no limit of its own, or a
-  process that was busy for longer than that would write nothing: what the start asks for has one. A renewal that ends when somebody has signed in
-  writes nothing, and its session is kept with the others (`RefreshState.renewed`): the token its cookies have was
-  used, and a day later nobody could end that session with it. **When that renewal is still on its way,** as in a
-  route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
+  process that was busy for longer than that would write nothing: what the start asks for has one. A renewal that
+  ends when somebody has signed in writes nothing, and its session is kept with the others
+  (`RefreshState.renewed`): the token its cookies have was used, and a day later nobody could end that session
+  with it. **When that renewal is still on its way,** as in a route without `proxy.ts` over a session whose token ran out, the new session is written at once, and the call that
   signs in then waits for the renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
   So the call may take until 5 s after the client was made, when it would have been answered before. Behind `proxy.ts`
   too, when the renewal hung there: the client begins it again, and the request takes 10 s. And on a host whose clock
