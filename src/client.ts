@@ -109,7 +109,7 @@ export interface ClientDeps {
 }
 
 /** A session somebody signed in with, and what Supabase gave. */
-type Entered = StoredSession & { given: Tokens };
+type SignIn = StoredSession & { given: Tokens };
 
 /** What Supabase answered to one client. */
 export interface RefreshState {
@@ -160,7 +160,7 @@ export interface RefreshState {
    * Every session somebody signed in with, as it was last given. Of several sign-ins at once supabase-js writes
    * one, and the others are kept.
    */
-  entered: Entered[];
+  entered: SignIn[];
   /** A sign-in on its way, until its answer has been read. */
   signingIn?: Promise<void>;
   /** What a renewal that had to wait for a sign-in gave, until supabase-js writes it. */
@@ -1251,8 +1251,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         // Of several sign-ins at once supabase-js writes the one it saved last, which may not be the one answered last:
         // the last one is then that, or neither would be written. A code written alone says nothing of it: the cookies
         // read may still have another of them, and the next renewal would change the visitor.
-        const saved = hasSession ? readStoredSession(afterWriting(toWrite), url) : undefined;
-        const its = state.entered.find(({ refreshToken }) => refreshToken === saved?.refreshToken);
+        const toSave = hasSession ? readStoredSession(afterWriting(toWrite), url) : undefined;
+        const its = state.entered.find(({ refreshToken }) => refreshToken === toSave?.refreshToken);
         if (its) state.signedIn = its.given;
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
