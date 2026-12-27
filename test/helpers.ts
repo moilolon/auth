@@ -140,12 +140,11 @@ export const hang = () => new Promise<Response>(() => {});
 /**
  * Runs something with a clock of its own, and says how long it took by it. Time only goes on when nothing
  * is left to do but wait for it, so what a busy machine takes does not count. A signature is checked in
- * another thread, so the ones on their way are counted. `later` puts the clock on before it starts: past
- * ten minutes, neither this package nor supabase-js has the signing keys any more. Of several timers that end
- * together, what each one sets off is done before the next runs, as in Node.js: the first to be set is the
- * first to run, or with `isReversed` the last, as when the milliseconds of a real clock put it before.
+ * another thread, so the ones on their way are counted. Of several timers that end together, what each one
+ * sets off is done before the next runs, as in Node.js: the first to be set is the first to run, or with
+ * `isReversed` the last, as when the milliseconds of a real clock put it before.
  */
-export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = false): Promise<{ value: T; took: number }> {
+export async function timed<T>(run: () => Promise<T>, isReversed = false): Promise<{ value: T; took: number }> {
   const isStill = start !== undefined;
   start?.();
   let checking = 0;
@@ -158,7 +157,7 @@ export async function timed<T>(run: () => Promise<T>, later = 0, isReversed = fa
     } as never);
   });
   // `start` gave the time of the machine back, also inside `withClock`.
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + later + (isStill ? secondsAhead * 1000 : 0) });
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + (isStill ? secondsAhead * 1000 : 0) });
   mocks.push(mock.method(performance, "now", () => Date.now()) as never);
   // When each timer is due, to go straight to the next one.
   const due = new Map<unknown, number>();

@@ -6,7 +6,7 @@ import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch, newRefreshState } from "../src/client.ts";
 import { updateSession } from "../src/next.ts";
 import { readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { fakeSupabase, forgetKeys, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -154,8 +154,6 @@ describe("a call Supabase never answers", () => {
     assert.ok(session.length > 0 && session.every(({ value }) => value === ""));
   });
 
-  // Past the time a process has the signing keys an earlier test gave it.
-  const KEYS_GONE = 11 * 60_000;
   // supabase-js begins a renewal by itself when the client is made, and it may be sent before or after the
   // sign-out has read the cookies, as the machine goes.
   it("a sign-out with an expired token asks for no signing keys, however long the cookies take", async () => {
@@ -169,8 +167,10 @@ describe("a call Supabase never answers", () => {
           if (reads++ === read) for (let turn = 0; turn < turns; turn++) await null;
           return [[cookie]];
         };
-        const { took } = await timed(() =>
-          createSessionClient(testConfig(), { ...memoryStore([cookie]).store, seen }, { fetch: supabase.fetch }).client.auth.signOut(), KEYS_GONE);
+        const { took } = await timed(async () => {
+          await forgetKeys();
+          await createSessionClient(testConfig(), { ...memoryStore([cookie]).store, seen }, { fetch: supabase.fetch }).client.auth.signOut();
+        });
         assert.equal(took, AUTH_TIMEOUT_MS);
         assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token"], `${read}, ${turns}`);
       }

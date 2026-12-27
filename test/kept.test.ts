@@ -7,7 +7,7 @@ import { after, before, describe, it, mock } from "node:test";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
 import { cookieValueOf, keptCookiesOf, keptSessions, storedSessions, type Cookie } from "../src/stored-session.ts";
-import { COOKIE_NAME, forge, hang, json, standStill, SUPABASE_URL, timed, type HeldSession } from "./helpers.ts";
+import { COOKIE_NAME, forge, forgetKeys, hang, json, standStill, SUPABASE_URL, timed, type HeldSession } from "./helpers.ts";
 import { clientWith, idsOf, KEPT, ofDomain, SIGNED_OUT, SOMEONE_ELSE, supabase, visit, type Answer } from "./visit-harness.ts";
 
 standStill();
@@ -128,8 +128,6 @@ describe("a visit that takes the cookies of another session", () => {
   });
 });
 
-// The process forgets the signing keys after ten minutes: each of these begins later than the last one.
-let aged = 0;
 describe("the session the visitor goes on with", () => {
   it("is, of two copies of one, the newest that Supabase signed, wherever it is", async () => {
     const [oldest, older] = [await supabase.issue("a", "expired", { ago: 9000 }), await supabase.issue("a", "expired", { ago: 4000 })];
@@ -181,13 +179,14 @@ describe("the session the visitor goes on with", () => {
     it(`is the good one under a forged one that names ${what}, whether or not the process has the keys`, async () => {
       for (const hasTheKeys of [true, false]) {
         const { value: { who, writes } } = await timed(async () => {
+          await forgetKeys();
           const good = await supabase.issue("b", "live");
           supabase.start([good], "families");
           // As another visit of the same process: two copies of one session make it ask for the keys.
           if (hasTheKeys) await clientWith([...good.cookies, ...(await supabase.issue("b", "expired", { ago: 4000 })).cookies]).client.auth.getClaims();
           const { client, writes } = clientWith([...good.cookies, ...forge(lower, 7200, { header })]);
           return { value: undefined, who: (await client.auth.getClaims()).data?.claims.session_id, writes };
-        }, ++aged * 11 * 60_000);
+        });
         assert.deepEqual([who, writes], ["b", []], hasTheKeys ? "with the keys" : "without them");
       }
     });
