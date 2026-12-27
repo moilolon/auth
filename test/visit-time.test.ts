@@ -7,8 +7,9 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { AUTH_TIMEOUT_MS, type CookieStore } from "../src/client.ts";
 import { signedInCookieName } from "../src/cookies.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
+import { readSession } from "../src/session.ts";
 import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, COOKIE_NAME, forge, forgetKeys, forwarded, hang, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
+import { bodyOf, COOKIE_NAME, forge, forgetKeys, forwarded, hang, json, makeKey, sessionCookie, signToken, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
 import { clientWith, idsOf, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
 
 const saved = { ...process.env };
@@ -869,6 +870,112 @@ describe("a visit of proxy.ts and its page, when the machine stalls as the answe
       assert.deepEqual(wrong, []);
     });
   }
+});
+
+// supabase-js has the keys in a cache of its own, which a visit that ends as nobody leaves empty. The renewal of the next
+// one does not ask for them, as this package has them, and takes all the time there is.
+describe("a visit while the renewals hang, in a process that got the keys for an expired one", () => {
+  type Cookies = Sent["cookies"];
+  const MINUTE = 60_000;
+  /**
+   * Reads who is visiting with each of some cookies, so many ms after the visit with the expired token began. To
+   * read them takes `reading` ms.
+   */
+  async function visitsAfter(next: [after: number, make: () => Promise<Cookies>][], jwks: () => Response | undefined | Promise<Response | undefined> = () => undefined, reading = 0) {
+    const { value } = await timed(async () => {
+      await forgetKeys();
+      const expired = await issue("b", "expired");
+      supabase.start([expired], "families");
+      const calls: string[] = [];
+      const visit = async (cookies: Cookies, reading = 0) => {
+        const start = Date.now();
+        const seen = async () => {
+          if (reading > 0) await waiting(reading);
+          return [cookies];
+        };
+        const { client, writes } = clientWith(cookies, {
+          store: { seen },
+          fetch: async (input, init) => {
+            const path = String(input).split("/").at(-1)!;
+            calls.push(path);
+            return path === "jwks.json" ? ((await jwks()) ?? supabase.fetch(input, init)) : hang();
+          },
+        });
+        const session = await readSession(client);
+        return { who: session?.claims.session_id, took: Date.now() - start, written: writes.length };
+      };
+      const first = visit(expired.cookies);
+      const rest = await Promise.all(next.map(async ([after, make]) => {
+        await waiting(after);
+        return visit(await make(), reading);
+      }));
+      return { first: await first, rest, keys: calls.filter((path) => path === "jwks.json").length, others: calls.filter((path) => path === "user").length };
+    });
+    return value;
+  }
+  const nobody = { who: undefined, took: AUTH_TIMEOUT_MS, written: 0 };
+  const known = { ...nobody, who: "a" };
+  const expiring = async () => (await issue("a", "live", { life: 60 })).cookies;
+
+  for (const after of [1, 100, AUTH_TIMEOUT_MS - 1, AUTH_TIMEOUT_MS, 2 * AUTH_TIMEOUT_MS, 9 * MINUTE]) {
+    it(`one with a minute left, ${after} ms later, is known, and nobody asks for the keys again`, async () => {
+      assert.deepEqual(await visitsAfter([[after, expiring]]), { first: nobody, rest: [known], keys: 1, others: 0 });
+    });
+  }
+
+  // Its renewal is sent once it has read them, so the keys may come between the two.
+  it("one that began before the keys came is known too", async () => {
+    const slowly = () => waiting(1).then(() => undefined);
+    assert.deepEqual(await visitsAfter([[0, expiring]], slowly, 2), { first: nobody, rest: [{ ...known, took: AUTH_TIMEOUT_MS + 2 }], keys: 1, others: 0 });
+  });
+
+  // The keys are the ones Supabase gave, and nothing the browser sends adds one.
+  it("a forged one is nobody", async () => {
+    const other = await makeKey();
+    const exp = () => Math.floor(Date.now() / 1000) + 60;
+    const { kid } = JSON.parse(Buffer.from((await issue("a", "live")).token.split(".")[0]!, "base64url").toString());
+    const signedByAnother = async (as: string) => [sessionCookie(await signToken(other, { session_id: "a", exp: exp() }, as), { expires_at: exp() })];
+    const withHeader = async (header: object) => forge(await issue("a", "live"), 60, { header });
+    const bringsItsKey = async () => {
+      const [, payload] = (await signToken(other, { session_id: "a", exp: exp() })).split(".");
+      const text = `${Buffer.from(JSON.stringify({ alg: "ES256", kid: other.kid, jwk: other.jwk })).toString("base64url")}.${payload}`;
+      const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, other.privateKey, Buffer.from(text));
+      return [sessionCookie(`${text}.${Buffer.from(signature).toString("base64url")}`, { expires_at: exp() })];
+    };
+    const forged: Record<string, () => Promise<Cookies>> = {
+      "with another expiry": async () => forge(await issue("a", "live"), 60),
+      "signed by another key that says it is the one of Supabase": () => signedByAnother(kid),
+      "signed by another key": () => signedByAnother(other.kid),
+      "that brings the key it is signed with": bringsItsKey,
+      "with no key": () => withHeader({ alg: "ES256" }),
+      "with no signature": () => withHeader({ alg: "none", kid }),
+    };
+    for (const [what, make] of Object.entries(forged)) {
+      const { rest } = await visitsAfter([[100, make]]);
+      assert.deepEqual(rest.map(({ who, written }) => [who, written]), [[undefined, 0]], what);
+    }
+  });
+
+  // Ten minutes from when Supabase gave them, however many visits used them: by then it may have revoked one.
+  for (const how of ["revoked by then", "with no answer to who asks for them again"]) it(`the keys last ten minutes, and a visit that uses them does not make them last longer: ${how}`, async () => {
+    const other = await makeKey();
+    let isOver = false;
+    const visits: [number, () => Promise<Cookies>][] = [[9 * MINUTE, expiring], [11 * MINUTE, async () => {
+      isOver = true;
+      return expiring();
+    }]];
+    const { rest, keys } = await visitsAfter(visits, () => (isOver ? (how.startsWith("revoked") ? json(200, { keys: [other.jwk] }) : hang()) : undefined));
+    assert.deepEqual(rest.map(({ who }) => who), ["a", undefined]);
+    assert.equal(keys, 2);
+  });
+
+  it("getClaims goes by the keys the site gives it", async () => {
+    const other = await makeKey();
+    const token = await signToken(other, { session_id: "a" });
+    const { client } = clientWith([], { fetch: () => Promise.reject(new TypeError("fetch failed")) });
+    const { data } = await client.auth.getClaims(token, { jwks: { keys: [other.jwk as never] } });
+    assert.equal(data?.claims.session_id, "a");
+  });
 });
 
 describe("a sign-out, whatever is slow", () => {

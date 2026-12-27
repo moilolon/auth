@@ -91,6 +91,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       end the session. A token that needs no renewal waits it all, as nothing is known without the keys. A
       sign-out waits the twentieth and takes the newest copy, as it asks for the others too; it waits half
       only to sort more than nine sessions (`bounded`).
+    - **When the process has the keys, supabase-js verifies with those** (`knownKeys`), as its own cache may be empty: only
+      a token it verified fills it, and a visit with an expired one ends before that. A renewal does not ask for them then,
+      and one that hangs leaves no time to. They go in the `jwks` option of `getClaims`, read after the renewal, and not
+      as an answer of `fetch`, which it would keep for ten minutes more. They are only ever the ones Supabase gave, for
+      ten minutes, and the ones the site passes go first.
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
@@ -506,6 +511,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **Session cookies of more than 14,800 characters** leave no room for the copy of a sign-in. Then a visit or a
       sign-in that ends after it may bring back the person before, and leave that session valid with no error, as in
       0.1.7. Shorter sessions would close it.
+    - **A renewal that hangs without `proxy.ts`, in a process whose keys do not serve for the token by then,** leaves nobody
+      for that request, and the cookies stay: when their ten minutes end during those 5 s, or when Supabase signed the token
+      with a key it published after it gave them. 0.1.7 asked for the keys afterwards, with a time of their own. It closes
+      with `proxy.ts` on the route, which asks for them with each renewal; doing so everywhere is one more call for each.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
       to. It closes with the clock right.

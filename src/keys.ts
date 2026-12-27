@@ -35,6 +35,13 @@ function headerOf(token: string): { alg?: unknown; kid?: unknown } {
 export const hasKeys = (supabaseUrl: string): boolean => (known.get(supabaseUrl)?.at ?? 0) + TTL_MS >= Date.now();
 
 /**
+ * The keys of the project while `hasKeys`, for supabase-js to verify a token with. A renewal does not ask for them
+ * then, and one that takes the whole time limit leaves none to ask in.
+ */
+export const knownKeys = (supabaseUrl: string): { keys: Key[] } | undefined =>
+  hasKeys(supabaseUrl) ? { keys: known.get(supabaseUrl)!.keys } : undefined;
+
+/**
  * Says of a token whether the project signed it, expired or not. `undefined` when it cannot tell: the
  * keys had no answer, the project signs with a secret, which only Supabase has, or its key is not one
  * of the project now, as when it was revoked: Supabase may still renew that session. `load` asks for the

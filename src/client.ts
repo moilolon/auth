@@ -17,7 +17,7 @@ import {
   signedOutCookieName,
 } from "./cookies.ts";
 import { keeping, lengthOf, lengthWithBoth, MAX_LENGTH, MAX_WITH_SHORT } from "./keep.ts";
-import { hasKeys, rememberKeys, signatureChecker } from "./keys.ts";
+import { hasKeys, knownKeys, rememberKeys, signatureChecker } from "./keys.ts";
 import {
   claimsOf,
   cookieValueOf,
@@ -1301,7 +1301,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // What a site calls to know who is visiting. supabase-js makes several calls for each, and calls some of these by
   // itself too, which then start the time again as well.
   for (const [name, its] of Object.entries({
-    getClaims: verifying,
+    // Read when a token is verified, after its renewal: another client may have been given the keys meanwhile.
+    getClaims: (jwt?: string, options: Parameters<typeof verifying>[1] = {}) =>
+      verifying(jwt, { ...options, get jwks() { return options.jwks ?? (knownKeys(url) as typeof options.jwks); } }),
     getUser: client.auth.getUser.bind(client.auth),
     getSession: client.auth.getSession.bind(client.auth),
     refreshSession: refreshSession.bind(client.auth),
