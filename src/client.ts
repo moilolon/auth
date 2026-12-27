@@ -1,6 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { AuthApiError, AuthError, type SupabaseClient } from "@supabase/supabase-js";
-import type { AuthConfig } from "./config.ts";
+import { authUrlOf, type AuthConfig } from "./config.ts";
 import {
   cookieOptions,
   cookieRemoval,
@@ -17,7 +17,7 @@ import {
   signedOutCookieName,
 } from "./cookies.ts";
 import { keeping, lengthOf, lengthWithBoth, MAX_LENGTH, MAX_WITH_SHORT } from "./keep.ts";
-import { hasKeys, knownKeys, rememberKeys, signatureChecker } from "./keys.ts";
+import { hasKeyOf, hasKeys, knownKeys, namesKey, rememberKeys, signatureChecker } from "./keys.ts";
 import {
   claimsOf,
   cookieValueOf,
@@ -199,21 +199,28 @@ async function signingIn<T>(state: RefreshState, answer: Promise<T>): Promise<T>
   }
 }
 
-const isTokenUrl = (url: string) => url.includes("/auth/v1/token");
-// What gives a session besides the token endpoint: an account somebody makes, a code, a second factor or a passkey.
-const givesSession = (url: string) => isTokenUrl(url) || /\/auth\/v1\/(signup|(.+\/)?verify)$/.test(new URL(url).pathname);
-const isRefreshUrl = (url: string) => isTokenUrl(url) && url.includes("grant_type=refresh_token");
+/**
+ * What a call asks Supabase Auth. `sign-in` is any that gives a session and is no renewal: a password, a code, an
+ * account somebody makes, a second factor or a passkey.
+ */
+type AuthCall = "keys" | "user" | "update-user" | "renewal" | "sign-in" | "sign-out";
 
-const isLogoutUrl = (url: string) => new URL(url).pathname.endsWith("/auth/v1/logout");
+// Which one it is, by its whole address. supabase-js sends everything through the same `fetch`, and the path of a file
+// of Storage or of a function may end as any of these: its content is of whoever wrote it, and says nothing of keys
+// nor of sessions.
+function authCall(url: string, method: string, authUrl: string): AuthCall | undefined {
+  const { origin, pathname, searchParams } = new URL(url);
+  if (!(origin + pathname).startsWith(authUrl)) return undefined;
+  const path = (origin + pathname).slice(authUrl.length);
+  if (path === ".well-known/jwks.json") return "keys";
+  if (path === "user") return method === "GET" ? "user" : "update-user";
+  if (path === "logout") return "sign-out";
+  if (path === "token") return searchParams.get("grant_type") === "refresh_token" ? "renewal" : "sign-in";
+  return /^(signup|(.+\/)?verify)$/.test(path) ? "sign-in" : undefined;
+}
 
 // The calls a page waits for before it knows who is visiting, and the one a sign-out waits for.
-function hasTimeLimit(url: string, method: string): boolean {
-  const path = new URL(url).pathname;
-  if (path.endsWith("/auth/v1/.well-known/jwks.json")) return true;
-  if (path.endsWith("/auth/v1/user")) return method === "GET";
-  if (isLogoutUrl(url)) return true;
-  return isRefreshUrl(url);
-}
+const hasTimeLimit = (call?: AuthCall) => call === "keys" || call === "user" || call === "renewal" || call === "sign-out";
 
 // What is left until a time. A timer of Node.js leaves out the fraction and may end up to a millisecond before, by this
 // clock: less than two is nothing, or one more call would be sent with no time for its answer.
@@ -364,8 +371,10 @@ export interface GuardOptions {
   left?: () => number;
   skipRenewal?: () => Promise<boolean>;
   keysWithRenewal?: () => boolean;
-  /** Gets what the project answers about its signing keys. */
-  onKeys?: (response: Response) => void;
+  /** Gets each answer of the project about its signing keys, once. */
+  onKeys?: (response: Response) => Promise<unknown>;
+  /** Half the time of a renewal has gone with no answer. Gets the call for the keys, if there is one. */
+  onHalf?: (keys?: Promise<Response>) => void;
   /**
    * What to answer to a renewal whose session is over: the tokens of another session
    * the visitor goes on with, or why it could not be asked for. Nothing when there is no other.
@@ -395,24 +404,37 @@ export interface GuardOptions {
  * answer with no session), turned into a final answer, and (3) the GitHub provider token is cut from
  * what the token endpoint returns. When `skipRenewal` says so, a refresh is not sent: it fails at
  * once as in (2). With `keysWithRenewal`, a refresh also asks for the signing keys, and whoever asks for
- * them while that call is on its way, or right after, gets its answer. `state` also gets what a sign-out ended, or why it was refused; one
+ * them while that call is on its way, or right after, gets its answer. The calls of Supabase Auth are those to
+ * `authUrl` (`authUrlOf`), and any other goes on as it came. `state` also gets what a sign-out ended, or why it was refused; one
  * whose token is refused is asked for again with a new one.
  */
 export function guardFetch(
   base: Fetch,
   state: RefreshState,
+  authUrl: string,
   timeoutMs: number = AUTH_TIMEOUT_MS,
-  { left = () => timeoutMs, skipRenewal, keysWithRenewal, onKeys, instead, newest, isOfDomain = () => false, inTime = (done) => done, onlyOf, started }: GuardOptions = {},
+  { left = () => timeoutMs, skipRenewal, keysWithRenewal, onKeys, onHalf, instead, newest, isOfDomain = () => false, inTime = (done) => done, onlyOf, started }: GuardOptions = {},
 ): Fetch {
   let keys: Promise<Response> | undefined;
-  // One call for the keys, whoever needs them. The one of a renewal may be the only one that wants it.
-  function askForKeys(url: string, init?: RequestInit): Promise<Response> {
-    const answer = (keys ??= askWithin(base, left(), url, init));
-    const forget = () => {
-      if (keys === answer) keys = undefined;
-    };
-    answer.then((response) => (response.ok ? onKeys?.(response.clone()) : forget()), forget);
-    return answer.then((response) => response.clone());
+  let keysAt = Infinity;
+  // One call for the keys, whoever needs them. The one of a renewal may be the only one that wants it. Its answer is for
+  // who asks in the time of one call of the site, and no later: supabase-js keeps it for ten minutes from when it gets it,
+  // so in a client that lives for long the keys would last for ever.
+  function askForKeys(init?: RequestInit): Promise<Response> {
+    if (Date.now() - keysAt > 2 * timeoutMs) keys = undefined;
+    if (!keys) {
+      keysAt = Infinity;
+      const answer = askWithin(base, left(), `${authUrl}.well-known/jwks.json`, init).then(async (response) => {
+        if (response.ok) await onKeys?.(response.clone());
+        return response;
+      });
+      keys = answer;
+      const forget = () => {
+        if (keys === answer) keys = undefined;
+      };
+      answer.then(({ ok }) => (ok ? void (keysAt = Date.now()) : forget()), forget);
+    }
+    return keys.then((response) => response.clone());
   }
   // A session Supabase gives is for every host when its cookie is, and `choose` needs to know. The mark goes
   // before the tokens, in their chunk: at the end, a mix of chunks would give it to another one.
@@ -464,12 +486,15 @@ export function guardFetch(
     let response: Response;
     const ms = left();
     const until = (state.until = performance.now() + ms);
+    const half = onHalf && setTimeout(() => onHalf(keys), ms / 2);
     try {
       response = await askWithin(base, ms, url, init);
     } catch (error) {
       // Only the time limit: an error that fails at once has no wait to spare the next client.
       if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
       return failing(transientRefreshFailure());
+    } finally {
+      clearTimeout(half);
     }
     if (response.status >= 500 || (response.ok && !(await hasTokens(response)))) return failing(transientRefreshFailure());
     if (response.ok) {
@@ -522,7 +547,7 @@ export function guardFetch(
     if (state.refused?.code !== "bad_jwt" || !state.refreshToken) return response;
     try {
       const apikey = new Headers(init?.headers).get("apikey") ?? "";
-      const renewal = await fetchWithin(base, ms(), ...refreshRequest(new URL("/auth/v1/", url).href, apikey, state.refreshToken));
+      const renewal = await fetchWithin(base, ms(), ...refreshRequest(authUrl, apikey, state.refreshToken));
       if (renewal.ok && (await hasTokens(renewal))) {
         state.used.add(state.refreshToken);
         return await ask((await renewal.json()).access_token);
@@ -537,7 +562,8 @@ export function guardFetch(
 
   return async (input, init) => {
     const url = requestUrl(input);
-    if (isRefreshUrl(url)) {
+    const call = authCall(url, init?.method ?? "GET", authUrl);
+    if (call === "renewal") {
       if (await skipRenewal?.()) {
         state.transientFailure = true;
         return transientRefreshFailure();
@@ -545,21 +571,19 @@ export function guardFetch(
       if (keysWithRenewal?.()) {
         const apikey = new Headers(init?.headers).get("apikey");
         // Nobody may want them (no session is left): a failure then is nobody's.
-        askForKeys(new URL(".well-known/jwks.json", url).href, apikey ? { headers: { apikey } } : undefined).catch(() => undefined);
+        askForKeys(apikey ? { headers: { apikey } } : undefined).catch(() => undefined);
       }
       return withoutProviderTokens(await renew(url, init, refreshTokenOf(init)));
     }
-    if (isLogoutUrl(url)) return signOut(url, init);
-    if (!hasTimeLimit(url, init?.method ?? "GET")) {
-      if (new URL(url).pathname.endsWith("/auth/v1/user")) state.until = undefined;
-      if (!givesSession(url)) return base(input, init);
-      return signingIn(state, signIn(input, init));
-    }
+    if (call === "sign-out") return signOut(url, init);
+    if (call === "sign-in") return signingIn(state, signIn(input, init));
+    if (call === "update-user") state.until = undefined;
+    if (!hasTimeLimit(call)) return base(input, init);
     const token = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /i, "");
     const user = state.users.get(token);
     if (user) return Response.json(user);
     try {
-      if (url.endsWith("/jwks.json")) return await askForKeys(url, init);
+      if (call === "keys") return await askForKeys(init);
       const ms = left();
       const until = performance.now() + ms;
       const response = await askWithin(base, ms, input, init);
@@ -671,6 +695,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const state: RefreshState = newRefreshState();
   const { skipRenewal = false, keysWithRenewal, onlyItsSession = false, timeoutMs = AUTH_TIMEOUT_MS, onlyOf } = deps;
   const url = config.supabaseUrl;
+  const authUrl = authUrlOf(url);
   const base = deps.fetch ?? fetch;
   const isSession = ({ name }: Cookie) => isSessionCookie(name, url);
   const ofThisProject = (name: string) =>
@@ -712,13 +737,28 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       doing--;
     }
   }
-  const guarded = guardFetch(base, state, timeoutMs, {
+  // Nobody asks here who is visiting.
+  const isForNobody = () => onlyItsSession || signingOut || isRevoking;
+  const guarded = guardFetch(base, state, authUrl, timeoutMs, {
     left,
     skipRenewal: async () => (skipRenewal === "unexpired" ? isUnexpired(readStoredSession(given, url)) : skipRenewal),
-    // Not when nobody will verify a token, nor when supabase-js has them already. A sign-out counts from the
-    // start: supabase-js may have begun a renewal by itself, which gets here while the cookies are read.
-    keysWithRenewal: () => keysWithRenewal ?? !(onlyItsSession || signingOut || isRevoking || hasKeys(url)),
-    onKeys: (response) => void rememberKeys(url, response),
+    // Not when nobody will verify a token, nor when the ones there are serve until the renewal ends. A sign-out counts
+    // from the start: supabase-js may have begun a renewal by itself, which gets here while the cookies are read.
+    keysWithRenewal: () => {
+      const { accessToken = "" } = readStoredSession(given, url) ?? {};
+      return keysWithRenewal ?? !(isForNobody() || (namesKey(accessToken) ? hasKeyOf(url, accessToken, timeoutMs) : hasKeys(url)));
+    },
+    onKeys: (response) => rememberKeys(url, response),
+    // The renewal may take all the time, and then none is left to ask whose a token is that no key of the project
+    // verifies. So it is asked now, and supabase-js gets that answer. Of one that names a key, once the keys say that it
+    // is not one of the project: without them supabase-js would not go by the answer.
+    onHalf: (keys) => {
+      const read = readStoredSession(given, url);
+      if (isForNobody() || !read || !isUnexpired(read)) return;
+      const ask = () => void askAbout(read, left());
+      if (!namesKey(read.accessToken)) ask();
+      else keys?.then(({ ok }) => ok && !hasKeyOf(url, read.accessToken) && ask(), () => undefined);
+    },
     instead: goOnWithAnother,
     newest: goOnWithNewest,
     isOfDomain: () => config.cookieDomain !== undefined && !isApart,
@@ -728,7 +768,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     started: () => client.auth.initialize(),
   });
   const { isSigned, load: loadKeys } = signatureChecker(url, (...args) => verifying(...args), () =>
-    guarded(`${url}/auth/v1/.well-known/jwks.json`, { headers: { apikey: config.publishableKey } }));
+    guarded(`${authUrl}.well-known/jwks.json`, { headers: { apikey: config.publishableKey } }));
   // The same, but `undefined` when it is not known by then: the call for the keys goes on.
   const isSignedBy = (token: string, until: number) => by(isSigned(token), until);
   // Of two timers that end together either may be the first, so the one that runs out says it too: whoever
@@ -873,7 +913,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   async function askUser(accessToken: string, ms: number): Promise<About> {
     const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
     try {
-      const response = await askWithin(base, ms, `${url}/auth/v1/user`, { headers });
+      const response = await askWithin(base, ms, `${authUrl}user`, { headers });
       if (!response.ok) return await errorOf(response);
       const user = await userIn(response);
       if (user) state.users.set(accessToken, user);
@@ -892,7 +932,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   async function end({ accessToken }: StoredSession, ms: number): Promise<boolean> {
     const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
     try {
-      const response = await fetchWithin(base, ms, `${url}/auth/v1/logout?scope=local`, { method: "POST", headers });
+      const response = await fetchWithin(base, ms, `${authUrl}logout?scope=local`, { method: "POST", headers });
       return isDone(response) || GONE.includes((await errorOf(response)).code ?? "");
     } catch {
       return false;
@@ -974,7 +1014,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // In what is left of the time of the renewal that said it.
     const next = await nextOf({ ...read, refreshToken }, await lists(), until, async (other, ms) => {
       const its: RefreshState = { ...newRefreshState(), used: state.used, over: state.over, users: state.users };
-      renewed = await guardFetch(base, its, ms)(...refreshRequest(`${url}/auth/v1/`, config.publishableKey, other.refreshToken));
+      renewed = await guardFetch(base, its, authUrl, ms)(...refreshRequest(authUrl, config.publishableKey, other.refreshToken));
       if (its.timedOut) state.timedOut = true;
       if (renewed.ok) return "good";
       return its.transientFailure ? "unknown" : "over";
@@ -1284,14 +1324,18 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       }))),
     },
     global: {
-      fetch: (input, init) => (hasTimeLimit(requestUrl(input), init?.method ?? "GET") ? sharing(async () => {
-        // With the scope `local` supabase-js says that nobody is signed in, and waits for whoever hears of it, before
-        // it asks. What they took is not of what ends the session.
-        if (isRevoking && isLogoutUrl(requestUrl(input)) && left() <= 0) restart();
-        const response = await guarded(input, init);
-        if (isRevoking && isRefreshUrl(requestUrl(input))) restart();
-        return response;
-      }) : guarded(input, init)),
+      fetch: (input, init) => {
+        const call = authCall(requestUrl(input), init?.method ?? "GET", authUrl);
+        if (!hasTimeLimit(call)) return guarded(input, init);
+        return sharing(async () => {
+          // With the scope `local` supabase-js says that nobody is signed in, and waits for whoever hears of it, before
+          // it asks. What they took is not of what ends the session.
+          if (isRevoking && call === "sign-out" && left() <= 0) restart();
+          const response = await guarded(input, init);
+          if (isRevoking && call === "renewal") restart();
+          return response;
+        });
+      },
     },
   });
   // For what this client verifies by itself, which has the time of the call it is for.
@@ -1303,7 +1347,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   for (const [name, its] of Object.entries({
     // Read when a token is verified, after its renewal: another client may have been given the keys meanwhile.
     getClaims: (jwt?: string, options: Parameters<typeof verifying>[1] = {}) =>
-      verifying(jwt, { ...options, get jwks() { return options.jwks ?? (knownKeys(url) as typeof options.jwks); } }),
+      verifying(jwt, { ...options, get jwks() { return options?.jwks ?? (knownKeys(url) as NonNullable<typeof options>["jwks"]); } }),
     getUser: client.auth.getUser.bind(client.auth),
     getSession: client.auth.getSession.bind(client.auth),
     refreshSession: refreshSession.bind(client.auth),

@@ -280,6 +280,7 @@ async function renewalHangs(t: TestContext) {
   // renewals do not ask for them again, and the package has to verify a token with those.
   const first = withExpired("/api/direct");
   for (let i = 0; i < 500 && !(keysGiven && renewals.length); i++) await sleep(20);
+  assert.ok(keysGiven && renewals.length, log);
   await sleep(500);
   await Promise.all([first, withExpired("/api/who"), ...cases.map(async ([path, limits]) => {
     const { get, asked } = await visitor();
