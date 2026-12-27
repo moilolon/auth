@@ -11,7 +11,7 @@ import { signatureChecker } from "../src/keys.ts";
 import { createRouteClient, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { readSession } from "../src/session.ts";
 import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, COOKIE_NAME, forge, forgetKeys, forwarded, giveKeys, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, testConfig, timed, waiting, type HeldSession } from "./helpers.ts";
+import { bodyOf, COOKIE_NAME, forge, forgetKeys, forwarded, giveKeys, hang, json, makeKey, memoryStore, sessionCookie, signToken, SOMEONE, standStill, SUPABASE_URL, testConfig, timed, waiting, type HeldSession } from "./helpers.ts";
 import { clientWith, idsOf, ofDomain, SIGNED_OUT, supabase } from "./visit-harness.ts";
 
 const saved = { ...process.env };
@@ -1131,10 +1131,10 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
     "of a project that signs with a secret": async (life) => signToken(await makeKey(), { session_id: "a", exp: exp(life) }, { header: { alg: "HS256", typ: "JWT", kid: "secret" } }),
     "of a key that is no longer published": async (life) => signToken(await makeKey(), { session_id: "a", exp: exp(life) }),
   };
-  /** How long each answer takes, the life of the token, whether the renewal fails, what each question gets (the last one, the rest too) and whether the process has the keys. */
-  type Its = { token?: number; user?: number; jwks?: number; life?: number; fails?: boolean; says?: number[]; hasTheKeys?: boolean };
+  /** How long each answer takes, the life of the token, whether the renewal fails, what each question gets (a status or an answer; the last one, the rest too) and whether the process has the keys. */
+  type Its = { token?: number; user?: number; jwks?: number; life?: number; fails?: boolean; says?: (number | (() => Promise<Response>))[]; hasTheKeys?: boolean };
   /** Who the visitor is, how long it takes, and how many times Supabase is asked whose the token is, also once the visit has ended. `calls` gets all it is asked. */
-  async function visitWith(make: (life: number) => Promise<string>, run: (cookies: Sent["cookies"]) => Promise<unknown>,
+  async function visitWith(make: (life: number) => Promise<string>, run: (cookies: Sent["cookies"], own: string) => Promise<unknown>,
     { token: renewal = HANGS, user = 0, jwks = 0, life = 60, fails = false, says = [200], hasTheKeys = false }: Its = {}, calls: string[] = []) {
     let users = 0;
     const { value: { who, took } } = await timed(async () => {
@@ -1153,10 +1153,11 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
         if (ms > 0) await waiting(ms);
         init?.signal?.throwIfAborted();
         if (path === "token" && fails) return json(500, { code: "unexpected_failure", message: "x" });
+        if (typeof status !== "number") return status();
         return path === "user" && isOwn ? json(status, status === 200 ? { id: a.user } : { code: status === 403 ? "bad_jwt" : "unexpected_failure", message: "x" }) : supabase.fetch(input, init);
       };
       const start = Date.now();
-      const seen = { who: await run(cookies), took: Date.now() - start };
+      const seen = { who: await run(cookies, own), took: Date.now() - start };
       await waiting(AUTH_TIMEOUT_MS);
       return seen;
     });
@@ -1180,17 +1181,71 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
       }
     });
 
-    // supabase-js asks whose it is then, and gets the answer to the question that is on its way, or that has just come.
-    it("it is asked about once when the renewal fails after half of the time, whatever Supabase says", async () => {
-      for (const [says, who] of [[200, "a"], [403, undefined]] as const) for (const user of [0, 2400]) {
-        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [says] }), { who, took: Math.max(3000, 2500 + user), users: 1 }, `${says}, ${user}`);
+    // supabase-js asks whose it is then, and gets the answer that is here. One that is on its way may never come, so it asks
+    // as well, and gets the first of the two.
+    it("it is asked about once when the renewal fails after half of the time, whatever Supabase says, and twice while that is on its way", async () => {
+      for (const [says, who] of [[200, "a"], [403, undefined]] as const) for (const [user, users] of [[0, 1], [2400, 2]] as const) {
+        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [says] }), { who, took: Math.max(3000, 2500 + user), users }, `${says}, ${user}`);
       }
     });
 
-    it("it is asked about again when the first answer was an error of the server", async () => {
-      for (const status of [500, 429]) for (const user of [0, 1000]) {
-        const its = { token: 3000, fails: true, user, says: [status, 200] };
-        assert.deepEqual(await visitWith(make, visit, its), { who: "a", took: Math.max(3000, 2500 + user) + user, users: 2 }, `${status}, ${user}`);
+    it("it is known by the second answer when the first one never comes", async () => {
+      for (const user of [0, 1000]) assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [hang, 200] }), { who: "a", took: 3000 + user, users: 2 });
+    });
+
+    it("it is asked about again when the first answer says nothing of it", async () => {
+      const nothing = {
+        "a 500": 500,
+        "a 429": 429,
+        "a 403 with no code": async () => new Response("Forbidden", { status: 403 }),
+        "a 200 with no user": async () => new Response("<html>"),
+        "an error of the network": async () => { throw new TypeError("fetch failed"); },
+      };
+      for (const [first, says] of Object.entries(nothing)) for (const user of [0, 1000]) {
+        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [says, 200] }), { who: "a", took: 3000 + user, users: 2 }, `${first}, ${user}`);
+      }
+    });
+
+    /** A visit, and what the site asks of its token with the same client: how long after it begins, and how many times at once. */
+    const askingAfter = (...asked: [ms: number, times: number][]) => async (cookies: Sent["cookies"], own: string) => {
+      const { client } = clientWith(cookies, { fetch: globalThis.fetch });
+      const said: string[] = [];
+      const start = Date.now();
+      const visiting = readSession(client);
+      for (const [ms, times] of asked) {
+        await waiting(ms - (Date.now() - start));
+        const answers = await Promise.all(Array.from({ length: times }, () => client.auth.getUser(own)));
+        said.push(...answers.map(({ data, error }) => data.user?.id ?? String(error?.code)));
+      }
+      await visiting;
+      return said;
+    };
+
+    // The question is asked at 2,500 ms, so at 2,700 its answer is here, or on its way until 3,500.
+    it("two calls at once get the same answer, and one more after a refusal asks again", async () => {
+      for (const [user, users] of [[0, 2], [1000, 4]] as const) {
+        const its = { token: 2600, user, says: [403, 200] };
+        assert.deepEqual(await visitWith(make, askingAfter([2700, 2], [3600, 1]), its), { who: ["bad_jwt", "bad_jwt", SOMEONE], took: 3600 + user, users }, `${user}`);
+      }
+    });
+
+    // The renewal has given another token, so supabase-js does not ask.
+    it("the answer is handed on until the time of its question runs out, and not later", async () => {
+      for (const [ms, who, users] of [[AUTH_TIMEOUT_MS - 100, "bad_jwt", 1], [AUTH_TIMEOUT_MS + 100, SOMEONE, 2], [30 * 60_000, SOMEONE, 2]] as const) {
+        assert.deepEqual(await visitWith(make, askingAfter([ms, 1]), { token: 3000, says: [403, 200] }), { who: [who], took: ms, users }, `${ms}`);
+      }
+    });
+
+    it("what Supabase says of it is not said of a forged one", async () => {
+      const forged = await signToken(await makeKey(), { sub: "victim", session_id: "v", exp: exp(3600) }, { header: { alg: "HS256", typ: "JWT" } });
+      for (const user of [0, 1000]) {
+        const { who } = await visitWith(make, async (cookies) => {
+          const { client } = clientWith(cookies, { fetch: globalThis.fetch });
+          const visitor = readSession(client);
+          await waiting(2700);
+          return [(await client.auth.getClaims(forged)).data?.claims.sub, (await visitor)?.claims.session_id];
+        }, { token: 3000, fails: true, user });
+        assert.deepEqual(who, [undefined, "a"], `${user}`);
       }
     });
 

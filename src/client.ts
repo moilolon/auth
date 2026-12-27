@@ -111,6 +111,13 @@ export interface ClientDeps {
 /** A session somebody signed in with, and what Supabase gave. */
 type SignIn = StoredSession & { given: Tokens };
 
+interface Question {
+  /** Whose the token is, or why Supabase refuses it. Nothing when nobody answered, or said nothing of the token. */
+  answer: Promise<Response | undefined>;
+  /** When its time runs out. Nobody gets the answer later: by then it may not be so. */
+  until: number;
+}
+
 /** What Supabase answered to one client. */
 export interface RefreshState {
   /** The refresh failed, and nobody said that the session is over (429, 5xx, network, a hook…). */
@@ -139,11 +146,8 @@ export interface RefreshState {
   refreshToken?: string;
   /** The users Supabase has just given with a token, by that token: nobody has to ask about them again. */
   users: Map<string, object>;
-  /**
-   * What this client has asked Supabase by itself about a token, until supabase-js asks the same and gets that answer:
-   * whose it is, or a refusal. Nothing when nobody answered, or said nothing of the token.
-   */
-  questions: Map<string, Promise<Response | undefined>>;
+  /** What this client has asked Supabase by itself about a token, until supabase-js asks the same and gets that answer. */
+  questions: Map<string, Question>;
   /** The tokens Supabase has just said that the session of is over. */
   endedTokens: Set<string>;
   /**
@@ -370,6 +374,13 @@ async function userIn(response: Response, read = (body: any) => body): Promise<{
   }
 }
 
+// An answer to whose a token is, when it says that or why Supabase refuses it. A 5xx, a 429 or what a gateway answers
+// says nothing of the token, and whoever asks again may know.
+async function aboutToken(response: Response): Promise<Response | undefined> {
+  if (response.status >= 500 || response.status === 429) return undefined;
+  return (await userIn(response)) || (await errorOf(response)).code ? response : undefined;
+}
+
 /** What `guardFetch` may be told besides its time limit. */
 export interface GuardOptions {
   /** What is left of the time all the calls of what the client is doing share. Without it, each has its own. */
@@ -590,11 +601,16 @@ export function guardFetch(
     try {
       if (call === "keys") return await askForKeys(init);
       const question = state.questions.get(token);
-      const said = question && (await question);
-      state.questions.delete(token);
+      const answer = question && msUntil(question.until) > 0 ? question.answer : Promise.resolve(undefined);
+      const said = await Promise.race([answer, undefined]);
       const ms = left();
       const until = performance.now() + ms;
-      const response = said?.clone() ?? (await askWithin(base, ms, input, init));
+      // An answer that is not here yet may never come. So this is asked as well, and the first of the two is taken.
+      const ask = () => {
+        const own = askWithin(base, ms, input, init);
+        return Promise.race([own, answer.then((late) => late?.clone() ?? own)]);
+      };
+      const response = said?.clone() ?? (await ask());
       // A renewal on its way has its own, which no other call of the site makes longer.
       state.until = msUntil(state.until ?? 0) > 0 ? Math.min(state.until!, until) : until;
       if (response.ok) return response;
@@ -603,6 +619,8 @@ export function guardFetch(
     } catch (error) {
       if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
       throw error;
+    } finally {
+      state.questions.delete(token); // Whatever came of it, the next one asks again.
     }
   };
 }
@@ -925,8 +943,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
     try {
       const answer = askWithin(base, ms, `${authUrl}user`, { headers });
-      // With a 5xx or a 429, or no answer, supabase-js asks for itself, as somebody may know by then.
-      state.questions.set(accessToken, answer.then((response) => (response.status < 500 && response.status !== 429 ? response : undefined), () => undefined));
+      state.questions.set(accessToken, { answer: answer.then(aboutToken, () => undefined), until: performance.now() + ms });
       const response = await answer;
       if (!response.ok) return await errorOf(response);
       const user = await userIn(response);
