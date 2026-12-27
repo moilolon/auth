@@ -139,6 +139,11 @@ export interface RefreshState {
   refreshToken?: string;
   /** The users Supabase has just given with a token, by that token: nobody has to ask about them again. */
   users: Map<string, object>;
+  /**
+   * What this client has asked Supabase by itself about a token, until supabase-js asks the same and gets that answer:
+   * whose it is, or a refusal. Nothing when nobody answered, or said nothing of the token.
+   */
+  questions: Map<string, Promise<Response | undefined>>;
   /** The tokens Supabase has just said that the session of is over. */
   endedTokens: Set<string>;
   /**
@@ -173,7 +178,7 @@ export interface RefreshState {
   renewed: StoredSession[];
 }
 
-export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), endedTokens: new Set(), done: [], entered: [], renewed: [] });
+export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), users: new Map(), questions: new Map(), endedTokens: new Set(), done: [], entered: [], renewed: [] });
 
 interface Tokens {
   access_token: string;
@@ -584,9 +589,12 @@ export function guardFetch(
     if (user) return Response.json(user);
     try {
       if (call === "keys") return await askForKeys(init);
+      const question = state.questions.get(token);
+      const said = question && (await question);
+      state.questions.delete(token);
       const ms = left();
       const until = performance.now() + ms;
-      const response = await askWithin(base, ms, input, init);
+      const response = said?.clone() ?? (await askWithin(base, ms, input, init));
       // A renewal on its way has its own, which no other call of the site makes longer.
       state.until = msUntil(state.until ?? 0) > 0 ? Math.min(state.until!, until) : until;
       if (response.ok) return response;
@@ -660,6 +668,8 @@ const newestFirst = (a: StoredSession, b: StoredSession) => (b.exp ?? 0) - (a.ex
  * it goes on as if there were one: it has to have the rest. They are asked for only if this process has none.
  */
 const PATIENCE = 1 / 20;
+/** How long the signing keys have to serve after the time limit of a renewal: its timer ends late on a busy machine. */
+const MARGIN_MS = 1_000;
 // Whether nothing was issued between two copies of a session: a renewal waits for a token to be about to
 // expire, so a copy in between would put them two lives apart.
 function isNextOf(newer: StoredSession, older: StoredSession): boolean {
@@ -742,11 +752,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const guarded = guardFetch(base, state, authUrl, timeoutMs, {
     left,
     skipRenewal: async () => (skipRenewal === "unexpired" ? isUnexpired(readStoredSession(given, url)) : skipRenewal),
-    // Not when nobody will verify a token, nor when the ones there are serve until the renewal ends. A sign-out counts
-    // from the start: supabase-js may have begun a renewal by itself, which gets here while the cookies are read.
+    // Not when nobody will verify a token, nor when the ones there are still serve once the renewal has ended and
+    // supabase-js verifies one with them. A sign-out counts from the start: supabase-js may have begun a renewal by
+    // itself, which gets here while the cookies are read.
     keysWithRenewal: () => {
       const { accessToken = "" } = readStoredSession(given, url) ?? {};
-      return keysWithRenewal ?? !(isForNobody() || (namesKey(accessToken) ? hasKeyOf(url, accessToken, timeoutMs) : hasKeys(url)));
+      return keysWithRenewal ?? !(isForNobody() || (namesKey(accessToken) ? hasKeyOf(url, accessToken, timeoutMs + MARGIN_MS) : hasKeys(url)));
     },
     onKeys: (response) => rememberKeys(url, response),
     // The renewal may take all the time, and then none is left to ask whose a token is that no key of the project
@@ -754,7 +765,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // is not one of the project: without them supabase-js would not go by the answer.
     onHalf: (keys) => {
       const read = readStoredSession(given, url);
-      if (isForNobody() || !read || !isUnexpired(read)) return;
+      if (isForNobody() || !read || !isUnexpired(read) || state.users.has(read.accessToken)) return;
       const ask = () => void askAbout(read, left());
       if (!namesKey(read.accessToken)) ask();
       else keys?.then(({ ok }) => ok && !hasKeyOf(url, read.accessToken) && ask(), () => undefined);
@@ -913,7 +924,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   async function askUser(accessToken: string, ms: number): Promise<About> {
     const headers = { apikey: config.publishableKey, authorization: `Bearer ${accessToken}` };
     try {
-      const response = await askWithin(base, ms, `${authUrl}user`, { headers });
+      const answer = askWithin(base, ms, `${authUrl}user`, { headers });
+      // With a 5xx or a 429, or no answer, supabase-js asks for itself, as somebody may know by then.
+      state.questions.set(accessToken, answer.then((response) => (response.status < 500 && response.status !== 429 ? response : undefined), () => undefined));
+      const response = await answer;
       if (!response.ok) return await errorOf(response);
       const user = await userIn(response);
       if (user) state.users.set(accessToken, user);
@@ -1411,7 +1425,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
   type Call = (...args: unknown[]) => Promise<unknown>;
   const { auth } = client;
-  // By their names, as the turn is given when they are called: what they ask (`givesSession`) comes later, and
+  // By their names, as the turn is given when they are called: what they ask (`authCall`) comes later, and
   // nothing says then whose call it is of. A test calls all that supabase-js has, and goes by what they ask.
   const isSignIn = (name: string) => /^(signIn|signUp$|exchangeCodeForSession$|linkIdentity|setSession$|verify|challengeAndVerify$)/.test(name);
   for (const on of [auth, auth.mfa, auth.mfa.recoveryCodes, auth.passkey] as unknown as Record<string, Call>[]) {

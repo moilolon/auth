@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { describe, it, mock } from "node:test";
 import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch, newRefreshState } from "../src/client.ts";
 import { authUrlOf } from "../src/config.ts";
+import { signatureChecker } from "../src/keys.ts";
 import { readSession } from "../src/session.ts";
-import { hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, testConfig, timed, waiting, type TestKey } from "./helpers.ts";
+import { forgetKeys, hang, json, makeKey, memoryStore, sessionCookie, signToken, standStill, SUPABASE_URL, testConfig, timed, waiting, type TestKey } from "./helpers.ts";
 
 standStill();
 mock.method(console, "error", () => {}); // supabase-js prints each renewal that fails.
@@ -19,8 +20,17 @@ const session = async (id: string, by: TestKey) => {
 };
 const cookieBy = async (by: TestKey, id: string, life: number) => sessionCookie(await signToken(by, { session_id: id, sub: id, exp: now() + life }), { refresh_token: `of-${id}` });
 
-/** A project at an address, with a key of its own, whose Storage answers `file` to whatever is asked for. */
-async function project(file: () => Response | Promise<Response> = () => json(200, {}), url = SUPABASE_URL) {
+interface ProjectOptions {
+  url?: string;
+  /** What its Storage answers to whatever is asked for. */
+  file?: () => Response | Promise<Response>;
+  /** What it answers about its keys and to a sign-out, when it is something else. */
+  jwks?: () => Response | undefined;
+  logout?: () => Response | undefined;
+}
+
+/** A project at an address, with a key of its own. */
+async function project({ url = SUPABASE_URL, file = () => json(200, {}), jwks, logout }: ProjectOptions = {}) {
   const key = await makeKey();
   const calls: string[] = [];
   // Written here, and not taken from the package.
@@ -28,9 +38,9 @@ async function project(file: () => Response | Promise<Response> = () => json(200
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const to = String(input);
     calls.push(to.replace(auth, ""));
-    if (to === `${auth}.well-known/jwks.json`) return json(200, { keys: [key.jwk] });
+    if (to === `${auth}.well-known/jwks.json`) return jwks?.() ?? json(200, { keys: [key.jwk] });
     if (to === `${auth}token?grant_type=refresh_token`) return json(200, await session(JSON.parse(String(init?.body)).refresh_token.slice(3), key));
-    if (to.startsWith(`${auth}logout?`)) return new Response(null, { status: 204 });
+    if (to.startsWith(`${auth}logout?`)) return logout?.() ?? new Response(null, { status: 204 });
     if (to === `${auth}user`) return json(403, { code: "bad_jwt", message: "invalid JWT" });
     if (to.includes("/storage/v1/object/files/")) return file();
     throw new Error(`The test did not expect a request to ${to}`);
@@ -49,7 +59,7 @@ describe("a file of Storage at a path like the one of the signing keys", () => {
   const paths = ["u1/auth/v1/.well-known/jwks.json", "auth/v1/.well-known/jwks.json", "u1?at=/auth/v1/.well-known/jwks.json", "u1#/auth/v1/.well-known/jwks.json"];
   for (const url of URLS) for (const path of paths) it(`${path} of ${url}: a token its author signed is nobody, in that client and in any other`, async () => {
     const evil = await makeKey();
-    const { clientOf, who, cookieOf } = await project(() => json(200, { keys: [evil.jwk] }), url);
+    const { clientOf, who, cookieOf } = await project({ file: () => json(200, { keys: [evil.jwk] }), url });
     const forged = await cookieBy(evil, "victim", 3600);
     for (const own of [[], [forged]]) {
       const { client } = clientOf(...own);
@@ -69,7 +79,7 @@ describe("a file of Storage at a path like the one of another call of Supabase A
 
   // The package answers by itself for a token whose user it has just been given.
   for (const path of ["u1/auth/v1/user", "u1?at=/auth/v1/user"]) it(`${path}: it is the file, and not the user`, async () => {
-    const { clientOf, who, cookieOf } = await project(() => new Response("file"));
+    const { clientOf, who, cookieOf } = await project({ file: () => new Response("file") });
     const { client } = clientOf(await cookieOf("me", -60));
     assert.equal(await who(client), "me");
     assert.equal(await download(client, path), "file");
@@ -77,7 +87,7 @@ describe("a file of Storage at a path like the one of another call of Supabase A
 
   // It would be asked for again with a new token, after a renewal nobody needs.
   it("u1/auth/v1/logout: one that Storage refuses renews nothing and is asked for once", async () => {
-    const { clientOf, who, calls, cookieOf } = await project(() => json(403, { code: "bad_jwt", message: "invalid JWT" }));
+    const { clientOf, who, calls, cookieOf } = await project({ file: () => json(403, { code: "bad_jwt", message: "invalid JWT" }) });
     const { client, state } = clientOf(await cookieOf("me", -60));
     assert.equal(await who(client), "me");
     calls.length = 0;
@@ -89,7 +99,7 @@ describe("a file of Storage at a path like the one of another call of Supabase A
   // The session in it would be the one somebody signed in with, and the next renewal give it to the visitor.
   for (const path of ["u1/auth/v1/token", "u1/auth/v1/signup", "u1/auth/v1/verify", "u1?at=/auth/v1/token"]) it(`${path}: a session in it is no sign-in`, async () => {
     const file = JSON.stringify({ ...(await session("somebody-else", await makeKey())), provider_token: "x" });
-    const { clientOf, who, cookieOf } = await project(() => new Response(file));
+    const { clientOf, who, cookieOf } = await project({ file: () => new Response(file) });
     const { client, state } = clientOf(await cookieOf("me", 3600));
     assert.equal(await download(client, path), file);
     assert.deepEqual([state.signedIn, state.entered], [undefined, []]);
@@ -101,7 +111,7 @@ describe("a file of Storage at a path like the one of another call of Supabase A
   for (const path of ["u1/auth/v1/.well-known/jwks.json", "u1/auth/v1/user", "u1/auth/v1/logout", "u1/auth/v1/token?grant_type=refresh_token"]) it(`${path}: it has no time limit, and says nothing of the session`, async () => {
     for (const status of [200, 503]) {
       const { value: { took, text, isUnknown } } = await timed(async () => {
-        const { clientOf } = await project(() => waiting(2 * AUTH_TIMEOUT_MS).then(() => new Response("file", { status })));
+        const { clientOf } = await project({ file: () => waiting(2 * AUTH_TIMEOUT_MS).then(() => new Response("file", { status })) });
         const { client, state } = clientOf();
         await client.auth.initialize();
         const start = Date.now();
@@ -115,13 +125,40 @@ describe("a file of Storage at a path like the one of another call of Supabase A
 
 describe("the calls of Supabase Auth", () => {
   for (const url of URLS) it(`with ${url}: a visit renews, the session is ended, and each call goes to its address`, async () => {
-    const { clientOf, who, calls, cookieOf } = await project(undefined, url);
+    const { clientOf, who, calls, cookieOf } = await project({ url });
     const { client } = clientOf(await cookieOf("me", -60));
     assert.equal(await who(client), "me");
     assert.equal((await client.auth.signOut()).error, null);
     // The package itself asks about the session a visit writes over.
     assert.equal(await who(clientOf(await cookieOf("a", 3600), await cookieOf("b", -60)).client), "b");
     assert.deepEqual(new Set(calls), new Set([".well-known/jwks.json", "token?grant_type=refresh_token", "logout?scope=global", "user"]));
+  });
+
+  // As when its key was revoked: the refresh token says whether there is a session.
+  for (const url of URLS) it(`with ${url}: a sign-out refused for its token asks for another one there, and ends the session with it`, async () => {
+    let refusals = 0;
+    const { clientOf, calls, cookieOf } = await project({ url, logout: () => (refusals++ === 0 ? json(403, { code: "bad_jwt", message: "invalid JWT" }) : undefined) });
+    assert.equal((await clientOf(await cookieOf("me", 3600)).client.auth.signOut()).error, null);
+    assert.deepEqual(calls, ["logout?scope=global", "token?grant_type=refresh_token", "logout?scope=global"]);
+  });
+
+  // Of a gateway, or of whoever could write what one answers.
+  for (const status of [500, 404]) it(`the keys that come with a ${status} are not the ones of the project`, async () => {
+    const evil = await makeKey();
+    const brings = () => json(status, { keys: [evil.jwk] });
+    let isBroken = true;
+    const { clientOf, who, cookieOf } = await project({ jwks: () => (isBroken ? brings() : undefined) });
+    await forgetKeys();
+    const forged = await cookieBy(evil, "victim", 3600);
+    // In the client that gets them, in the next one, and once Supabase answers again.
+    for (const isBrokenNow of [true, true, false]) {
+      isBroken = isBrokenNow;
+      assert.equal(await who(clientOf(forged).client), undefined);
+    }
+    assert.equal(await who(clientOf(await cookieOf("me", 3600)).client), "me");
+    await forgetKeys();
+    const { isSigned } = signatureChecker(SUPABASE_URL, clientOf().client.auth.getClaims, async () => brings());
+    assert.equal(await isSigned(await signToken(evil)), undefined);
   });
 
   for (const url of URLS) it(`with ${url}: they have the time limit`, async () => {
