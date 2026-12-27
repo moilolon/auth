@@ -54,8 +54,9 @@ describe("a client that skips the renewal", () => {
   });
 
   // As a sign-out behind a proxy Supabase did not answer: a planted cookie may have anything there.
-  for (const expires_at of [now() + 60, { toString: 1, valueOf: 1 }]) {
-    atOnce(`skips it by the expiry of the token when the cookie says ${JSON.stringify(expires_at)}`, async () => {
+  const expiries: [string, unknown][] = [["the same", now() + 60], ["something else", { toString: 1, valueOf: 1 }]];
+  for (const [what, expires_at] of expiries) {
+    atOnce(`skips it by the expiry of the token when the cookie says ${what}`, async () => {
       const token = await signToken(await makeKey(), { exp: now() + 60 });
       const { store } = memoryStore([sessionCookie(token, { expires_at })]);
       const supabase = fakeSupabase({ token: hang, logout: () => new Response(null, { status: 204 }) });
