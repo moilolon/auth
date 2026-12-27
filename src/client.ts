@@ -1249,10 +1249,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
           !((state.transientFailure && !hasSession) || signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
         if (toWrite.length === 0) return;
         // Of several sign-ins at once supabase-js writes the one it saved last, which may not be the one answered last:
-        // the last one is then that. Not one it has to renew, as where the clock is an hour ahead: that takes its place.
+        // the last one is then that, or neither would be written. A code written alone says nothing of it: the cookies
+        // read may still have another of them, and the next renewal would change the visitor.
         const saved = hasSession ? readStoredSession(afterWriting(toWrite), url) : undefined;
         const its = state.entered.find(({ refreshToken }) => refreshToken === saved?.refreshToken);
-        if (its && !needsRenewal(its)) state.signedIn = its.given;
+        if (its) state.signedIn = its.given;
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
         // host alone get their name, as `hostOnlyRemovals` says.
         const list = toWrite.map((cookie) => {

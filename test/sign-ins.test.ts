@@ -1126,30 +1126,64 @@ describe("several things at once in one client", () => {
   // supabase-js writes the one it saved last, which may not be the one Supabase answered last.
   it("two sign-ins of different kinds at once: the browser has both, in whichever order they are answered", async (t) => check(t, "orders", async (add) => {
     const steps = Array.from({ length: 25 }, (_, i) => 3 * i - 36);
-    for (const held of ["none", "two"]) for (const isGivenFirst of [true, false]) for (const step of steps) {
+    const others = [["given", 3600, 0], ["given with a minute left", 60, 0], ["code on a host an hour ahead", 3600, HOUR / 1000]] as const;
+    for (const [other, life, ahead] of others) for (const held of ["none", "two"]) for (const isOtherFirst of [true, false]) for (const step of steps) {
       const jar = browser(held === "none" ? [] : [[await supabase.issue("a", "live"), DOMAIN], [await supabase.issue("b", "expired"), "", HOME]]);
-      const [c, d] = await issue(["c", "d"]);
-      for (const session of [c!, d!]) supabase.add(session);
+      jar.receive([`${COOKIE_NAME}-code-verifier=${encodeURIComponent(JSON.stringify("x"))}; Path=/${DOMAIN}`]);
+      const [c, d] = [await supabase.issue("c", "live", { user: "user-of-c", life }), await supabase.issue("d", "live", { user: "user-of-d" })];
+      for (const session of [c, d]) supabase.add(session);
       globalThis.fetch = async (input, init) => {
-        const isPassword = String(input).includes("grant_type=password");
-        const isOfThese = isPassword || (String(input).endsWith("/user") && supabase.sessionOf(init) === "c");
+        const url = String(input);
+        const [isPassword, isCode] = [url.includes("grant_type=password"), url.includes("grant_type=pkce")];
+        const isOfThese = isPassword || isCode || (url.endsWith("/user") && supabase.sessionOf(init) === "c");
         for (let i = 0; isOfThese && i < (isPassword ? step : -step); i++) await null;
-        return isPassword ? json(200, bodyOf(d!)) : supabase.fetch(input, init);
+        return isPassword || isCode ? json(200, bodyOf(isCode ? c : d)) : supabase.fetch(input, init);
       };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
       let errors: unknown[] = [];
-      jar.receive(await inRoute(request, async (response) => {
+      await withClock(ahead, async () => jar.receive(await inRoute(request, async (response) => {
         const client = createRouteClient(request, response);
-        const calls = [() => client.auth.setSession(bodyOf(c!)), () => enter(client)];
-        errors = (await Promise.all((isGivenFirst ? calls : calls.toReversed()).map((run) => run()))).map(({ error }) => error).filter(Boolean);
-      }));
+        const calls = [() => (ahead ? client.auth.exchangeCodeForSession("x") : client.auth.setSession(bodyOf(c))), () => enter(client)];
+        errors = (await Promise.all((isOtherFirst ? calls : calls.toReversed()).map((run) => run()))).map(({ error }) => error).filter(Boolean);
+      })));
       globalThis.fetch = supabase.fetch;
       const cookies = jar.entries().map(([key, value]) => ({ name: key.split(" ")[0]!, value }));
       const ids = [...storedSessions([cookies], SUPABASE_URL), ...keptSessions([cookies], SUPABASE_URL)].map(({ id }) => id);
       const lost = ["c", "d"].filter((id) => !ids.includes(id));
       const { who } = await visit(jar, HOME)();
       const isRight = errors.length === 0 && lost.length === 0 && ["user-of-c", "user-of-d"].includes(who ?? "");
-      add(`${held}, ${isGivenFirst ? "given" : "password"} first, ${step}`, { wrong: isRight ? await signOutOfBoth(jar) : `lost ${lost}, shows ${who}, ${errors}` });
+      add(`${other}, ${held}, ${isOtherFirst ? "that" : "the password"} first, ${step}`, { wrong: isRight ? await signOutOfBoth(jar) : `lost ${lost}, shows ${who}, ${errors}` });
+    }
+  }));
+
+  // The cookies the client has read may still have the other one when that is written.
+  it("a code asked for beside two sign-ins changes nobody at the next renewal", async (t) => check(t, "orders", async (add) => {
+    for (const held of ["c", "d"]) for (const isGivenLast of [true, false]) for (let step = 0; step < 100; step += 4) {
+      const [c, d] = [await supabase.issue("c", "live", { user: "user-of-c" }), await supabase.issue("d", "live", { user: "user-of-d" })];
+      const jar = browser([[held === "c" ? c : d, DOMAIN]]);
+      for (const session of [c, d]) supabase.add(session);
+      globalThis.fetch = async (input, init) => {
+        const url = String(input);
+        return url.includes("/recover") ? json(200, {}) : url.includes("grant_type=password") ? json(200, bodyOf(d)) : supabase.fetch(input, init);
+      };
+      const after = async <T>(turns: number, run: () => Promise<T>) => {
+        for (let i = 0; i < turns; i++) await null;
+        return run();
+      };
+      const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
+      const who: (string | undefined)[] = [];
+      jar.receive(await inRoute(request, async (response) => {
+        const client = createRouteClient(request, response);
+        await Promise.all([
+          after(isGivenLast ? 20 : 0, () => client.auth.setSession(bodyOf(c))),
+          after(isGivenLast ? 0 : 20, () => enter(client)),
+          after(step, () => client.auth.resetPasswordForEmail("someone@example.com")),
+        ]);
+        who.push((await client.auth.getUser()).data.user?.id, (await client.auth.refreshSession()).data.user?.id);
+      }));
+      globalThis.fetch = supabase.fetch;
+      who.push((await visit(jar, HOME)()).who);
+      add(`${held} before, ${isGivenLast ? "the one given" : "the password"} last, ${step}`, { wrong: who[0] && new Set(who).size === 1 ? await signOutOfBoth(jar) : `is ${who}` });
     }
   }));
 
