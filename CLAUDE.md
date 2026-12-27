@@ -112,11 +112,17 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **A token no key can verify is asked about when half the time of its renewal has gone** (`onHalf`): one of a project that
       signs with a secret (HS256), or of a key that is no longer published. supabase-js asks whose it is
       (`GET /auth/v1/user`) once the renewal has failed, with no time left, so the package asks before and it gets that
-      answer (`RefreshState.users`), also when it asks while the question is on its way, and also a refusal
-      (`RefreshState.questions`). After a 5xx, a 429 or no answer it asks for itself, as somebody may know by then. So it is
-      one more call only when the renewal takes more than 2.5 s and then does not fail before its limit, and the token has
-      not run out; and never to sign out. Of one that names a key, once the keys come and do not have it: without them
-      supabase-js does not go by the answer.
+      answer (`RefreshState.users`), and also a refusal of Supabase, known by its code (`RefreshState.questions`), but not
+      once the time of the question is over, as an old refusal may not be so any more. What says nothing of the token (a 5xx,
+      a 429, what a gateway answers, an error of the network) is not handed on: supabase-js asks for itself, as somebody may
+      know by then. It does so at once too while the question is on its way, which may never be answered, and gets the first
+      of the two: its own, whatever it says, or that one, if it says something. Of a token that names a key it is asked once
+      the keys come and do not have it: without them supabase-js does not go by the answer. Never to sign out, nor when the
+      token has run out.
+        - **It is one more call** when the renewal takes more than 2.5 s and then is answered or gets to its limit. When it
+          fails in between, only if the question is still on its way by then, or its answer says nothing of the token.
+        - **A refusal of Supabase that it would take back a moment later** leaves nobody for that request, as it is not asked
+          again.
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
@@ -364,11 +370,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   for each server process every ten minutes, and one for each other session with a good token, `MAX_OTHER_SESSIONS`
   (eight) at most. When the one read is over, one call for each other one of the same person until one is good,
   eight at most. When a sign-out left the id of the one read, or its token names no key that is published, one more for
-  each client. No token is asked about twice (`askAbout`, `RefreshState.users`, `endedTokens`), and all of it shares the
-  deadline of the client: what has no answer by then, fails or throws about a session the visit drops is
-  kept, and the visitor is the same. Without `proxy.ts` each client that writes may do it again. Where
-  nothing can be written (a server component: `setAll` returns `false`) the others are neither ended nor
-  kept, as the browser keeps its cookies.
+  each client. No token is asked about twice (`askAbout`, `RefreshState.users`, `endedTokens`), but for one no key can
+  verify, as said above, and all of it shares the deadline of the client: what has no answer by then, fails or
+  throws about a session the visit drops is kept, and the visitor is the same. Without `proxy.ts` each client that
+  writes may do it again. Where nothing can be written (a server component: `setAll` returns `false`) the others are
+  neither ended nor kept, as the browser keeps its cookies.
 - **How long a session is.** The figures of this file are of two, both made by the tests (`helpers.ts`), as nobody has
   measured a real one:
     - **Like the ones of the sites** (`gitHub`): what Supabase gives after a sign-in with GitHub to a project that
