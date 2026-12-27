@@ -4,10 +4,8 @@
 // host that has a cookie of its own show somebody else.
 import { describe, it, mock } from "node:test";
 import { check } from "./sign-out-harness.ts";
-import { forgetKeys } from "./helpers.ts";
+import { forgetKeys, HOUR } from "./helpers.ts";
 import { browserWith, DASHBOARD, HOME, ownerOf, people, placements, signOutOfBoth, versions, visit } from "./sign-out-hosts-harness.ts";
-
-// The time limit too: what a busy machine takes would sign somebody out.
 
 for (const [whose, user] of Object.entries(people)) {
   describe(`two sessions of ${whose}, and two hosts in turns`, async () => {
@@ -24,7 +22,7 @@ for (const [whose, user] of Object.entries(people)) {
               const answer = await visit(jar, host)();
               answer.receive();
               who.push(answer.who);
-              mock.timers.tick(3700_000);
+              mock.timers.tick(HOUR);
             }
             const isAnother = hosts.some((host, i) => who[i] !== (ownerOf(placed, host, placed.chunks ? chunks : whole) ?? who[i]));
             const wrong = [who.includes(undefined) ? `nobody: ${who}` : "", isAnother ? `another person: ${who}` : "", await signOutOfBoth(jar)];

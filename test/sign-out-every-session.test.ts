@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server.js";
 import { createRouteClient, SKIP_RENEWAL_HEADER, updateSession } from "../src/next.ts";
 import { storedSessions } from "../src/stored-session.ts";
 import {
+  afterTurns,
   browserJar,
   COOKIE_NAME,
   cookiesOf,
@@ -147,7 +148,7 @@ describe("a sign-out", () => {
     // The renewal of what it was gets its answer once the session is over, if it ever is.
     t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
       for (let i = 0; i < 1000 && String(args[0]).includes("/token") && supabase.valid.size > 0; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
+        await afterTurns(1);
       }
       return supabase.fetch(...args);
     });

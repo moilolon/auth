@@ -6,7 +6,7 @@ import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS, createSessionClient, guardFetch, newRefreshState } from "../src/client.ts";
 import { updateSession } from "../src/next.ts";
 import { readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, forgetKeys, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { afterSteps, afterTurns, fakeSupabase, forgetKeys, hang, makeKey, memoryStore, sessionCookie, signToken, SUPABASE_URL, testConfig, timed, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 const saved = { ...process.env };
 beforeEach(() => {
@@ -69,11 +69,11 @@ describe("a call Supabase never answers", () => {
     const guarded = guardFetch(hang, newRefreshState());
     const call = guarded(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`).catch((error) => (failure = error));
     t.mock.timers.tick(AUTH_TIMEOUT_MS - 1);
-    await new Promise((resolve) => setImmediate(resolve));
+    await afterTurns(1);
     assert.equal(failure, undefined);
     t.mock.timers.tick(1);
     // Not for the call alone: with a longer limit nothing would end it, nor this file.
-    await Promise.race([call, new Promise((resolve) => setImmediate(resolve))]);
+    await Promise.race([call, afterTurns(1)]);
     assert.equal((failure as unknown as Error | undefined)?.name, "TimeoutError");
   });
 
@@ -107,7 +107,7 @@ describe("a call Supabase never answers", () => {
       const settle = () => (settled = true);
       void guardFetch(base, newRefreshState())(`${SUPABASE_URL}${path}`, { method }).then(settle, settle);
       t.mock.timers.tick(AUTH_TIMEOUT_MS * 10);
-      await new Promise((resolve) => setImmediate(resolve));
+      await afterTurns(1);
       assert.equal(settled, false);
       assert.equal(signal, undefined);
     });
@@ -160,11 +160,11 @@ describe("a call Supabase never answers", () => {
     const key = await makeKey();
     const cookie = sessionCookie(await signToken(key, { exp: now() - 60 }), { expires_at: now() - 60 });
     for (const read of [0, 1, 2, 3]) {
-      for (const turns of [0, 30, 100]) {
+      for (const steps of [0, 30, 100]) {
         const supabase = fakeSupabase({ jwks: hang, token: hang, logout: hang });
         let reads = 0;
         const seen = async () => {
-          if (reads++ === read) for (let turn = 0; turn < turns; turn++) await null;
+          if (reads++ === read) await afterSteps(steps);
           return [[cookie]];
         };
         const { took } = await timed(async () => {
@@ -172,7 +172,7 @@ describe("a call Supabase never answers", () => {
           await createSessionClient(testConfig(), { ...memoryStore([cookie]).store, seen }, { fetch: supabase.fetch }).client.auth.signOut();
         });
         assert.equal(took, AUTH_TIMEOUT_MS);
-        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token"], `${read}, ${turns}`);
+        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token"], `${read}, ${steps}`);
       }
     }
   });

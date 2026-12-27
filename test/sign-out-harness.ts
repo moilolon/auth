@@ -20,6 +20,7 @@ import {
   COOKIE_NAME,
   forgetKeys,
   forwarded,
+  HOUR,
   json,
   sessionsAtSupabase,
   standStill,
@@ -415,7 +416,7 @@ export async function renewals(
       if (n === 0) sizes.push(header[0]);
       sizes.push(header[1]);
       if (ofVisit.length > 0) wrong.push(`visit ${n}: ${ofVisit}`);
-      mock.timers.tick(3700_000);
+      mock.timers.tick(HOUR);
     }
   };
   const result = await signOut(sessions, lines, signOuts[i % 2]!, { before, again: "families" });

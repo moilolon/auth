@@ -179,7 +179,7 @@ export async function timed<T>(run: () => Promise<T>, isReversed = false): Promi
     const running = run().finally(() => void (isDone = true));
     running.catch(() => {});
     while (!isDone) {
-      for (let quiet = 0; quiet < 20 && !isDone; quiet = checking > 0 ? 0 : quiet + 1) await new Promise(setImmediate);
+      for (let quiet = 0; quiet < 20 && !isDone; quiet = checking > 0 ? 0 : quiet + 1) await afterTurns(1);
       const [timer, end] = [...ending].at(isReversed ? -1 : 0) ?? [];
       // Counted, not timed: however slow the machine is, this only grows while there is nothing to wait for.
       idle = end || due.size > 0 ? 0 : idle + 1;
@@ -257,10 +257,18 @@ async function holdKeys(keys: TestKey["jwk"][], at: number): Promise<void> {
   Object.assign(auth, { jwks: { keys }, jwks_cached_at: at });
 }
 
-/** Lets everything that waits for no timer end: what a client does by itself. */
-export async function settled(): Promise<void> {
-  for (let i = 0; i < 100; i++) await new Promise(setImmediate);
+/** Lets so many turns of the event loop go by. */
+export async function afterTurns(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await new Promise(setImmediate);
 }
+
+/** Lets so many microtasks go by, all in one turn. */
+export async function afterSteps(count: number): Promise<void> {
+  for (let i = 0; i < count; i++) await null;
+}
+
+/** Lets everything that waits for no timer end: what a client does by itself. */
+export const settled = (): Promise<void> => afterTurns(100);
 
 let secondsAhead = 0;
 /** Runs something on a host whose clock is so many seconds ahead of the one of Supabase, or behind it. */
@@ -278,7 +286,10 @@ export async function withClock<T>(seconds: number, run: () => Promise<T>): Prom
 }
 
 /** Waits, by the clock of the test. */
-export const waiting = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export const waiting = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms));
+
+/** An hour and some more, in milliseconds: a token given before has run out. */
+export const HOUR = 3700_000;
 
 // With the version of its API, without which supabase-js does not read the `code` of an error.
 export const json = (status: number, body: unknown) =>

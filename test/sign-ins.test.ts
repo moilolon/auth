@@ -9,10 +9,9 @@ import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
 import { ofDomain } from "./visit-harness.ts";
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, hang, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, hang, HOUR, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
-const HOUR = 3700_000;
 const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
 type Client = ReturnType<typeof createRouteClient>;
 type Fetch = typeof globalThis.fetch;
@@ -121,7 +120,7 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       supabase.add(q);
       globalThis.fetch = async (input, init) => {
         const isGiven = /grant_type=(password|pkce)|\/verify/.test(String(input));
-        for (let i = 0; i < turns[isGiven || supabase.sessionOf(init) === "q" ? 1 : 0]!; i++) await new Promise(setImmediate);
+        await afterTurns(turns[isGiven || supabase.sessionOf(init) === "q" ? 1 : 0]!);
         return isGiven ? json(200, bodyOf(q)) : supabase.fetch(input, init);
       };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -152,7 +151,7 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
       const isRenewal = supabase.sessionOf(init) === "a";
       asked[isRenewal ? 0 : 1]!();
       await Promise.all(both);
-      for (let i = isRenewal ? steps : -steps; i > 0; i--) await null;
+      await afterSteps(isRenewal ? steps : -steps);
       if (isRenewal) return renew ? renew(input, init) : json(200, bodyOf(renewed));
       if (refuses) return json(500, { code: "x", message: "x" });
       return String(input).includes("grant_type") ? json(200, bodyOf(q)) : supabase.fetch(input, init);
@@ -263,7 +262,7 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
     const jar = browser([[a, DOMAIN]]);
     globalThis.fetch = async (input, init) => {
       if (String(input).includes("grant_type=password")) {
-        for (let i = 0; i < 30; i++) await new Promise(setImmediate); // After the renewal.
+        await afterTurns(30); // After the renewal.
         supabase.add(q);
         return json(200, bodyOf(q));
       }
@@ -287,7 +286,7 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
     const mix = { accessToken: a.token, refreshToken: bodyOf(b).refresh_token, id: "a", user: SOMEONE };
     jar.receive((await keptCookiesOf(mix, SUPABASE_URL)).map(({ name, value }) => `${name}=${value}; Path=/${DOMAIN}`));
     globalThis.fetch = async (input, init) => {
-      if (String(input).includes("grant_type=refresh_token")) for (let i = 0; i < 9; i++) await new Promise(setImmediate); // After the sign-in.
+      if (String(input).includes("grant_type=refresh_token")) await afterTurns(9); // After the sign-in.
       return String(input).includes("grant_type=password") ? (supabase.add(q), json(200, bodyOf(q))) : supabase.fetch(input, init);
     };
     const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -892,7 +891,7 @@ describe("several things at once in one client", () => {
     const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
     jar.receive(await inRoute(request, async (response) => {
       await run(createRouteClient(request, response));
-      for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+      await afterTurns(50);
     }));
     globalThis.fetch = supabase.fetch;
     return jar;
@@ -968,7 +967,7 @@ describe("several things at once in one client", () => {
   it("a sign-out, a renewal and a sign-in that is refused: it does not wait for what supabase-js drops", async () => {
     await route(await issue(["c"]), (client) => Promise.all([client.auth.signOut({ scope: "local" }), client.auth.refreshSession(), enter(client)]), async (url) => {
       if (url.includes("grant_type=password")) throw new TypeError("fetch failed");
-      if (url.includes("/logout")) for (let i = 0; i < 9; i++) await new Promise(setImmediate); // After the renewal.
+      if (url.includes("/logout")) await afterTurns(9); // After the renewal.
     }, {}, "live");
   });
 
@@ -989,7 +988,7 @@ describe("several things at once in one client", () => {
         ({ error } = await client.auth.signOut({ scope: "local" }));
         await signed;
       }, async (url) => {
-        for (let i = 0; i < (url.includes("grant_type=password") ? signing : url.includes("grant_type=refresh_token") ? renewal : 0); i++) await new Promise(setImmediate);
+        await afterTurns(url.includes("grant_type=password") ? signing : url.includes("grant_type=refresh_token") ? renewal : 0);
       });
       assert.ok(error || !supabase.valid.has("a"), `${signing} and ${renewal}: valid, and no error`);
     }
@@ -997,7 +996,7 @@ describe("several things at once in one client", () => {
 
   // supabase-js signs out the session it has by then, which may be the new one.
   it("a sign-out that has waited as long as it does for a sign-in ends the session read, and leaves none that no cookie has, whenever that one is answered", async (t) => check(t, "states", async (add) => {
-    for (const kind of ["live", "expired"] as const) for (let turns = 0; turns < 40; turns++) {
+    for (const kind of ["live", "expired"] as const) for (let steps = 0; steps < 40; steps++) {
       const jar = browser([[await supabase.issue("a", kind), DOMAIN]]);
       const [session] = await issue(["c"]);
       let answer = () => {};
@@ -1014,9 +1013,9 @@ describe("several things at once in one client", () => {
         const client = createRouteClient(request, response);
         const signed = enter(client);
         const out = client.auth.signOut({ scope: "local" });
-        for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+        await afterTurns(20);
         mock.timers.tick(AUTH_TIMEOUT_MS);
-        for (let i = 0; i < turns; i++) await Promise.resolve();
+        await afterSteps(steps);
         answer();
         ({ error } = await out);
         await signed;
@@ -1026,7 +1025,7 @@ describe("several things at once in one client", () => {
       const { who } = await visit(jar, HOME)();
       const isLeft = jar.header().includes(bodyOf(session!).refresh_token) || jar.header().includes(`${SIGNED_IN}=c`);
       const isRight = !supabase.valid.has("a") && supabase.valid.has("c") === (who === "user-of-c") && supabase.valid.has("c") === isLeft;
-      add(`${kind}, after ${turns}`, { wrong: error || isRight ? "" : `shows ${who}, ${[...supabase.valid.keys()]} valid, and no error` });
+      add(`${kind}, after ${steps}`, { wrong: error || isRight ? "" : `shows ${who}, ${[...supabase.valid.keys()]} valid, and no error` });
     }
   }));
 
@@ -1046,7 +1045,7 @@ describe("several things at once in one client", () => {
     };
     const later = async (ms: number) => {
       mock.timers.tick(ms);
-      for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+      await afterTurns(50);
     };
     const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
     jar.receive(await inRoute(request, async (response) => {
@@ -1110,7 +1109,7 @@ describe("several things at once in one client", () => {
       let renewals = 0;
       globalThis.fetch = async (input, init) => {
         const isOfIt = supabase.sessionOf(init) === "q";
-        for (let i = 0; i < turns[isOfIt ? 0 : 1]!; i++) await new Promise(setImmediate);
+        await afterTurns(turns[isOfIt ? 0 : 1]!);
         return String(input).includes("/token") && isOfIt && ++renewals > 1 ? json(429, { code: "over_request_rate_limit", message: "x" }) : supabase.fetch(input, init);
       };
       let given: { error: unknown; data: { user: { id: string } | null } } | undefined;
@@ -1137,7 +1136,7 @@ describe("several things at once in one client", () => {
         const url = String(input);
         const [isPassword, isCode] = [url.includes("grant_type=password"), url.includes("grant_type=pkce")];
         const isOfThese = isPassword || isCode || (url.endsWith("/user") && supabase.sessionOf(init) === "c");
-        for (let i = 0; isOfThese && i < (isPassword ? step : -step); i++) await null;
+        if (isOfThese) await afterSteps(isPassword ? step : -step);
         return isPassword || isCode ? json(200, bodyOf(isCode ? c : d)) : supabase.fetch(input, init);
       };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -1167,8 +1166,8 @@ describe("several things at once in one client", () => {
         const url = String(input);
         return url.includes("/recover") ? json(200, {}) : url.includes("grant_type=password") ? json(200, bodyOf(d)) : supabase.fetch(input, init);
       };
-      const after = async <T>(turns: number, run: () => Promise<T>) => {
-        for (let i = 0; i < turns; i++) await null;
+      const after = async <T>(steps: number, run: () => Promise<T>) => {
+        await afterSteps(steps);
         return run();
       };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -1191,7 +1190,6 @@ describe("several things at once in one client", () => {
   // The renewal gets one of the new sessions, and supabase-js takes it only with all that Supabase gave. That the
   // session changed meanwhile it may say.
   it("a renewal that fails beside two sessions the site gives at once does not say that there is none", async () => {
-    const micro = async (count: number) => { for (let i = 0; i < count; i++) await null; };
     for (let asking = 0; asking < 24; asking += 4) {
       await forgetKeys();
       const jar = browser([[await supabase.issue("a", "expired"), DOMAIN], [await supabase.issue("b", "live"), "", HOME]]);
@@ -1199,7 +1197,7 @@ describe("several things at once in one client", () => {
       for (const session of [c!, d!]) supabase.add(session);
       globalThis.fetch = async (input, init) => {
         const isFirst = supabase.sessionOf(init) === "a";
-        if (!String(input).includes("jwks")) await micro(isFirst ? 0 : asking);
+        if (!String(input).includes("jwks")) await afterSteps(isFirst ? 0 : asking);
         return isFirst ? json(500, { code: "unexpected_failure", message: "x" }) : supabase.fetch(input, init);
       };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -1225,7 +1223,7 @@ describe("several things at once in one client", () => {
       await withClock(HOUR / 1000, async () => jar.receive(await inRoute(request, async (response) => {
         const { auth } = createRouteClient(request, response);
         users = (await Promise.all(sessions.map(async (session, i) => {
-          for (let j = 0; j < i * turns; j++) await new Promise(setImmediate);
+          await afterTurns(i * turns);
           return auth[how](bodyOf(session));
         }))).map(({ data }) => data.user?.id);
       })));
@@ -1251,7 +1249,7 @@ describe("several things at once in one client", () => {
         supabase.add(session!);
         globalThis.fetch = async (input, init) => {
           const isOfIt = /grant_type=password|\/verify|\/user/.test(String(input)) || supabase.sessionOf(init) === "c";
-          for (let i = 0; i < turns[isOfIt ? 0 : 1]!; i++) await new Promise(setImmediate);
+          await afterTurns(turns[isOfIt ? 0 : 1]!);
           return /grant_type=password|\/verify/.test(String(input)) ? json(200, bodyOf(session!)) : supabase.fetch(input, init);
         };
         const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
@@ -1294,7 +1292,7 @@ describe("several things at once in one client", () => {
       globalThis.fetch = async (input, init) => {
         const url = String(input);
         if (isSession(url)) isAsked = true;
-        for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+        await afterTurns(5);
         if (isSession(url)) return supabase.add(session!), json(200, bodyOf(session!));
         return answers(url) ?? supabase.fetch(input, init).catch(() => json(404, { code: "x", message: "x" }));
       };
@@ -1362,7 +1360,7 @@ describe("several things at once in one client", () => {
       let isBusy = false;
       globalThis.fetch = async (input, init) => {
         if (!String(input).includes("grant_type=password")) return supabase.fetch(input, init);
-        for (let i = 0; i < turns; i++) await new Promise(setImmediate);
+        await afterTurns(turns);
         mock.timers.tick(AUTH_TIMEOUT_MS + 200);
         isBusy = true;
         return json(200, bodyOf(session!));
@@ -1372,7 +1370,7 @@ describe("several things at once in one client", () => {
       const answered = inRoute(request, async (response) => void (await enter(createRouteClient(request, response)))).finally(() => void (isDone = true));
       // The timers that are due then run, with no wait.
       while (!isDone) {
-        await new Promise(setImmediate);
+        await afterTurns(1);
         if (isBusy) mock.timers.tick(0);
       }
       jar.receive(await answered);

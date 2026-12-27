@@ -6,10 +6,9 @@ import { check, DOMAIN, linesOf, supabase, type Jar } from "./sign-out-harness.t
 import { DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit } from "./sign-out-hosts-harness.ts";
 import { keeping, lengthOf } from "../src/keep.ts";
 import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
-import { browserJar, COOKIE_NAME, SOMEONE, SUPABASE_URL, testConfig, type HeldSession } from "./helpers.ts";
+import { browserJar, COOKIE_NAME, HOUR, SOMEONE, SUPABASE_URL, testConfig, type HeldSession } from "./helpers.ts";
 
 const Q = "user-of-b";
-const HOUR = 3700_000;
 // What is left for the cookies when the other headers take some 800.
 const ROOM = 16_384 - 800;
 /** The id of a session or of a user, as long as the ones of Supabase. */

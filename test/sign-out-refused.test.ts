@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { check, DOMAIN, everyPair, inRoute, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createClient, createRouteClient } from "../src/next.ts";
-import { bodyOf, browserJar, COOKIE_NAME, json, type HeldSession } from "./helpers.ts";
+import { afterTurns, bodyOf, browserJar, COOKIE_NAME, json, type HeldSession } from "./helpers.ts";
 
 const refusals: Record<string, () => Response> = {
   "400 with no code": () => json(400, { message: "Bad Request" }),
@@ -112,9 +112,7 @@ describe("a sign-out in the client whose renewal has just failed", () => {
     getSession: (client) => client.auth.getSession(),
     refreshSession: (client) => client.auth.refreshSession(),
     // supabase-js renews it by itself.
-    "something else awaited": async () => {
-      for (let i = 0; i < 50; i++) await new Promise(setImmediate);
-    },
+    "something else awaited": () => afterTurns(50),
   };
   interface Options {
     scope?: "local" | "global" | "others";

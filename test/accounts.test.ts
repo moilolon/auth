@@ -8,10 +8,9 @@ import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, version
 import { NextRequest } from "next/server.js";
 import { createRouteClient } from "../src/next.ts";
 import { readStoredSession } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, json, SOMEONE, SUPABASE_URL, timed, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
+import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, HOUR, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
 const Q = "user-of-b";
-const HOUR = 3700_000;
 
 /** The session in the session cookies of a browser with one of each name. */
 const sessionIn = (jar: ReturnType<typeof browserJar>) =>
@@ -371,7 +370,7 @@ describe("a sign-in over a session that is being renewed", () => {
           const signedIn = new Promise<void>((resolve) => void (release = resolve));
           globalThis.fetch = async (input, init) => {
             if (String(input).includes("grant_type=password")) {
-              if (answers === "last") for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+              if (answers === "last") await afterTurns(50);
               isSignedIn = true;
               return json(200, session);
             }
@@ -382,10 +381,10 @@ describe("a sign-in over a session that is being renewed", () => {
           const request = new NextRequest(`https://${HOME}/callback`, { headers: { cookie: jar.header() } });
           jar.receive(await inRoute(request, async (response) => {
             const signing = createRouteClient(request, response).auth.signInWithPassword({ email: "someone@example.com", password: "x" });
-            for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+            await afterTurns(50);
             release();
             assert.equal((await signing).error, null);
-            for (let i = 0; i < 50; i++) await new Promise(setImmediate);
+            await afterTurns(50);
           }));
           supabase.add(d);
           globalThis.fetch = supabase.fetch;
@@ -400,7 +399,6 @@ describe("a sign-in over a session that is being renewed", () => {
   // supabase-js keeps one session and writes the one it has at that moment, so when the two come together it may
   // lose the new one, or write it twice at once.
   describe("keeps the sessions it writes over before the route answers", () => {
-    const wait = (ms: number) => new Promise<void>((resolve) => void setTimeout(resolve, ms));
     // How many sessions the browser keeps after a sign-in over two others, each call answered when `answer` says.
     async function keptAfter(answer: (call: "sign-in" | "renewal" | "keys") => Promise<unknown>): Promise<number> {
       const [a, b, d] = [await supabase.issue("a", "expired"), await supabase.issue("b", "expired", { user: Q }), await supabase.issue("d", "live", { user: "r" })];
@@ -429,7 +427,7 @@ describe("a sign-in over a session that is being renewed", () => {
 
     // Which order loses it is a matter of a few microtasks, so all are tried.
     it("in whatever order the sign-in and the renewal are answered", async (t) => {
-      naming(t, async () => { for (let i = 0; i < 10; i++) await new Promise(setImmediate); });
+      naming(t, () => afterTurns(10));
       const wrong: string[] = [];
       for (let apart = -20; apart <= 40; apart++) {
         const come: Record<string, () => void> = {};
@@ -438,7 +436,7 @@ describe("a sign-in over a session that is being renewed", () => {
           if (call === "keys") return;
           come[call]!();
           await both;
-          for (let i = 0; i < (call === "sign-in" ? apart : -apart); i++) await undefined;
+          await afterSteps(call === "sign-in" ? apart : -apart);
         });
         if (kept !== 3) wrong.push(`${apart}: ${kept}`); // The two and the copy.
       }
@@ -450,11 +448,11 @@ describe("a sign-in over a session that is being renewed", () => {
     it("however long the signing keys take", async (t) => {
       const wrong: string[] = [];
       let names = 0;
-      naming(t, () => (names > 0 ? wait(names) : Promise.resolve()));
+      naming(t, () => (names > 0 ? waiting(names) : Promise.resolve()));
       for (const keys of [100, 300, 600, 3000]) for (const signIn of [0, 100, 200, 300, 400, 700]) for (names of [0, 100]) {
         const { value: kept } = await timed(async () => {
           await forgetKeys();
-          return keptAfter((call) => wait(call === "keys" ? keys : call === "sign-in" ? signIn : 50));
+          return keptAfter((call) => waiting(call === "keys" ? keys : call === "sign-in" ? signIn : 50));
         });
         if (kept !== 3) wrong.push(`keys ${keys}, sign-in ${signIn}, names ${names}: ${kept}`);
       }
