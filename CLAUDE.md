@@ -631,9 +631,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   it. `safeNext` also checks the normalised result, so dot segments (`/.//evil.com`) cannot
   rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5
   has to serve that path.
-- **Which roles enter** (`requireRoleWith`): the one of the text, or those of the list. A text is made a list of one
-  before comparing, as `"owner".includes("own")` is true and a role called `own` would get in. An empty list lets
-  nobody in, nor does any list a session with no role (`null`).
+- **Which roles enter** (`requireRoleWith`): what is asked for is made a list before comparing, as
+  `"owner".includes("own")` is true and a role called `own` would get in. A session with no role (`null`)
+  never enters, whatever is asked for.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
   `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there.
   `updateSession` skips a last path segment with a dot (`/messages/a.b`, taken for a file), so a
