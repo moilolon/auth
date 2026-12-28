@@ -168,8 +168,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       nobody knows yet what it is for.
     - **For two time limits** (10 s) since Supabase refused, as an old refusal may not be so any more: in a request that
       goes on for longer, as one that is streamed, a client asks again from then on. The time is the one of the host of
-      `proxy.ts`, which may be another machine: one more than a second ahead counts for nothing (`MAX_AHEAD_MS`), and a
-      clock that is behind only makes it serve for less.
+      `proxy.ts`, which may be another machine. One more than a second ahead (`MAX_AHEAD_MS`) counts for nothing until the
+      clock of the page gets there, and then serves for as much later as that clock is behind: with the page 2 s behind,
+      from 1 s to 12 s after Supabase refused. When the clock of `proxy.ts` is the one behind, it only serves for less.
     - **Only of that session and refresh token.** Another session of the browser, another copy, or the one of a sign-in are
       renewed as always. Of two renewals of one visit, as when the first session is over, it has the last one refused. The
       hash (`hashOf`, the one of the names of the kept cookies) is of the `session_id` too: a refresh token of Supabase has
@@ -583,8 +584,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       for each token Supabase refuses.
     - **A renewal that Supabase refuses to `proxy.ts` and would take a moment later** leaves the visitor of an expired
       token unknown for that request, and one with a token still good with it not renewed: for 10 s the page does not ask
-      again. The cookies stay, and the next request asks. Until 0.2.0 each client of the page asked, and the first one could
-      get it. So after one bad second of Supabase:
+      again, or from 1 s to 12 s when its clock is 2 s behind the one of `proxy.ts`. The cookies stay, and the next request
+      asks. Until 0.2.0 each client of the page asked, and the first one could get it. So after one bad second of Supabase:
         - `requireRole` sends the visitor of an expired token to the sign-in, where 0.2.0 let them in;
         - when what Supabase would say by then is that the session is over, the cookies stay until the next request and the
           error is the first refusal, and not that one: `/api/session` of home answers 503, where it said that there is
