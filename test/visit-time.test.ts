@@ -1206,19 +1206,26 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
       }
     });
 
+    const failures: Record<string, number | (() => Promise<Response>)> = { "a 500": 500, "an error of the network": async () => { throw new TypeError("fetch failed"); } };
+
+    it("it is nobody when the second answer comes first and says nothing of it", async () => {
+      const late = async () => { await waiting(1500); return json(200, { id: SOMEONE }); };
+      for (const [what, second] of Object.entries(failures)) {
+        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, says: [late, second] }), { who: undefined, took: 3000, users: 2 }, what);
+      }
+    });
+
     /** A visit, and what the site asks of its token with the same client: how long after it begins, and how many times at once. */
     const askingAfter = (...asked: [ms: number, times: number][]) => async (cookies: Sent["cookies"], own: string) => {
       const { client } = clientWith(cookies, { fetch: globalThis.fetch });
-      const said: string[] = [];
-      const start = Date.now();
       const visiting = readSession(client);
-      for (const [ms, times] of asked) {
-        await waiting(ms - (Date.now() - start));
+      const said = await Promise.all(asked.map(async ([ms, times]) => {
+        await waiting(ms);
         const answers = await Promise.all(Array.from({ length: times }, () => client.auth.getUser(own)));
-        said.push(...answers.map(({ data, error }) => data.user?.id ?? String(error?.code)));
-      }
+        return answers.map(({ data, error }) => data.user?.id ?? String(error?.code));
+      }));
       await visiting;
-      return said;
+      return said.flat();
     };
 
     // The question is asked at 2,500 ms, so at 2,700 its answer is here, or on its way until 3,500.
@@ -1226,6 +1233,18 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
       for (const [user, users] of [[0, 2], [1000, 4]] as const) {
         const its = { token: 2600, user, says: [403, 200] };
         assert.deepEqual(await visitWith(make, askingAfter([2700, 2], [3600, 1]), its), { who: ["bad_jwt", "bad_jwt", SOMEONE], took: 3600 + user, users }, `${user}`);
+      }
+    });
+
+    it("a call that comes while another one waits for the answer gets it too", async () => {
+      assert.deepEqual(await visitWith(make, askingAfter([2700, 1], [2900, 1]), { token: 2600, user: 1000, says: [200, hang] }), { who: [SOMEONE, SOMEONE], took: 3500, users: 3 });
+    });
+
+    // The first answer, a refusal, comes at 4,000 ms, when the call that would have got it is over.
+    it("an answer that comes once a call has failed is not handed on to the next one", async () => {
+      const late = async () => { await waiting(1500); return json(403, { code: "bad_jwt", message: "x" }); };
+      for (const [what, second] of Object.entries(failures)) {
+        assert.deepEqual(await visitWith(make, askingAfter([2700, 1], [4100, 1]), { token: 2600, says: [late, second, 200] }), { who: ["undefined", SOMEONE], took: 4100, users: 3 }, what);
       }
     });
 
