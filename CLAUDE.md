@@ -16,9 +16,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - `src/` is the package and `test/` its tests. What each piece does and the variables a site sets
   are in the README (*What it includes*, *Configuration*): that table is the contract, and a
   change to it changes every site that installs the package.
-- The package holds no key and knows no table. It never clears a session because a renewal
-  failed on a rate limit (429), on the network or on a refusal of something else (a hook, a
-  gateway): only Supabase saying, by its code, that the session is over does.
+- The package holds no key and knows no table and no role by name: each site says which
+  roles may enter a page. It never clears a session because a renewal failed on a rate limit (429), on
+  the network or on a refusal of something else (a hook, a gateway): only Supabase saying, by its code,
+  that the session is over does.
 - **Compiled, not sources.** It publishes `dist/` (JavaScript as ES modules, with `.d.ts`),
   built by `tsc` in `prepack`. Sources would make every site list it in `transpilePackages` and
   compile TypeScript from `node_modules`, and Node refuses to type-strip files there. Source
@@ -630,6 +631,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   it. `safeNext` also checks the normalised result, so dot segments (`/.//evil.com`) cannot
   rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5
   has to serve that path.
+- **Which roles enter** (`requireRoleWith`): what is asked for is made a list before comparing, as
+  `"owner".includes("own")` is true and a role called `own` would get in. A session with no role (`null`)
+  never enters, whatever is asked for.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
   `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there.
   `updateSession` skips a last path segment with a dot (`/messages/a.b`, taken for a file), so a

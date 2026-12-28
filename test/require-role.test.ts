@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { inRoute } from "./sign-out-harness.ts"; // First: it sets Next.js up, and stops the clocks.
+import { NextRequest } from "next/server.js";
 import { createSessionClient } from "../src/client.ts";
+import { requireRole } from "../src/next.ts";
 import { assertAbsoluteNext, readSession, requireRoleWith } from "../src/session.ts";
-import { fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, standStill, testConfig } from "./helpers.ts";
-
-standStill();
+import { fakeSupabase, makeKey, memoryStore, sessionCookie, signToken, SOMEONE, testConfig } from "./helpers.ts";
 
 class Redirected extends Error {
   url: string;
@@ -45,7 +46,7 @@ async function outcome(promise: Promise<unknown>): Promise<string> {
 }
 
 const next = "https://dashboard.moilolon.com/messages?x=1";
-const ask = (client: Awaited<ReturnType<typeof setup>>, role = "owner") =>
+const ask = (client: Awaited<ReturnType<typeof setup>>, role: string | readonly string[] = "owner") =>
   requireRoleWith(client, role, { config, next, redirect });
 
 describe("requireRole", () => {
@@ -84,6 +85,56 @@ describe("requireRole", () => {
     assert.equal(session.role, "owner");
     assert.equal(session.userId, "11111111-1111-4111-8111-111111111111");
     assert.equal(session.email, "someone@example.com");
+  });
+
+  it("one of several roles: lets each of them through, and returns its session", async () => {
+    for (const user_role of ["owner", "editor"]) {
+      const client = await setup(withToken({ user_role }));
+      const session = await requireRoleWith(client, ["owner", "editor"], { config, next, redirect });
+      assert.deepEqual([session.role, session.userId, session.email, session.claims.user_role], [user_role, SOMEONE, "someone@example.com", user_role]);
+    }
+  });
+
+  it("none of several roles: redirects to «no access»", async () => {
+    const client = await setup(withToken({ user_role: "viewer" }));
+    assert.equal(await outcome(ask(client, ["owner", "editor"])), "https://moilolon.com/no-access");
+  });
+
+  // "owner".includes("own") is true.
+  it("a role that is a part of the one asked for, or has it inside, does not get in", async () => {
+    for (const user_role of ["own", "co-owner", "owners", "Owner"]) for (const role of ["owner", ["owner"], ["editor", "owner"]]) {
+      const client = await setup(withToken({ user_role }));
+      assert.equal(await outcome(ask(client, role)), "https://moilolon.com/no-access", `${user_role}, ${JSON.stringify(role)}`);
+    }
+  });
+
+  // From JavaScript, which has no types: a String and a Buffer have an `includes` that finds a part.
+  it("what is neither a text nor a list lets nobody in", async () => {
+    for (const user_role of ["owner", "own"]) for (const role of [null, new Set(["owner"]), new String("owner"), Buffer.from("owner")]) {
+      const client = await setup(withToken({ user_role }));
+      assert.equal(await outcome(ask(client, role as never)), "https://moilolon.com/no-access");
+    }
+  });
+
+  it("an empty list lets nobody in", async () => {
+    for (const claims of [{ user_role: "owner" }, {}]) {
+      assert.equal(await outcome(ask(await setup(withToken(claims)), [])), "https://moilolon.com/no-access", JSON.stringify(claims));
+    }
+  });
+
+  it("a session whose role is null does not get in, whatever is asked for", async () => {
+    for (const claims of [{}, { user_role: null }, { user_role: "" }, { user_role: ["owner"] }]) for (const role of ["owner", "null", "", ["owner", "editor"], ["null", ""]]) {
+      const client = await setup(withToken(claims));
+      assert.equal((await readSession(client))?.role, null);
+      assert.equal(await outcome(ask(client, role)), "https://moilolon.com/no-access", JSON.stringify([claims, role]));
+    }
+  });
+
+  it("no session: redirects to the sign-in with ?next=, also with a list or an empty one", async () => {
+    for (const role of [["owner", "editor"], []]) {
+      const url = new URL(await outcome(ask(await setup(async () => []), role)));
+      assert.deepEqual([url.origin + url.pathname, url.searchParams.get("next")], ["https://moilolon.com/login", next]);
+    }
   });
 
   it("the role, but the signature is another key's: treated as no session", async () => {
@@ -128,6 +179,36 @@ describe("requireRole", () => {
     assert.notEqual(await outcome(ask(client)), "allowed");
     assert.ok(askedSupabaseToCheck(), "Supabase was asked, and answered 401: that is the rejection");
   });
+});
+
+// The one a site calls, with Next.js's own `cookies()`, `headers()` and `redirect`.
+describe("requireRole of a page", () => {
+  async function page(user_role: string | undefined, role: string | readonly string[]): Promise<string | null> {
+    const key = await makeKey();
+    globalThis.fetch = fakeSupabase({ keys: [key] }).fetch;
+    const { name, value } = sessionCookie(await signToken(key, { user_role }));
+    const request = new NextRequest(next, { headers: user_role === undefined ? {} : { cookie: `${name}=${value}` } });
+    let entered: string | null = null;
+    try {
+      await inRoute(request, async () => void (entered = (await requireRole(role, { next })).role));
+    } catch (error) {
+      return String((error as { digest?: string }).digest).split(";")[2]!;
+    }
+    return entered;
+  }
+  const login = `https://moilolon.com/login?next=${encodeURIComponent(next)}`;
+  const noAccess = "https://moilolon.com/no-access";
+  const asked: [string | readonly string[], Record<string, string>][] = [
+    ["owner", { owner: "owner", editor: noAccess, own: noAccess }],
+    [["owner", "editor"], { owner: "owner", editor: "editor", own: noAccess }],
+    [[], { owner: noAccess }],
+  ];
+  for (const [role, expected] of asked) {
+    it(`asked for ${JSON.stringify(role)}`, async () => {
+      for (const [user_role, where] of Object.entries(expected)) assert.equal(await page(user_role, role), where, user_role);
+      assert.equal(await page(undefined, role), login);
+    });
+  }
 });
 
 describe("getSession", () => {

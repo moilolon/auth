@@ -58,17 +58,19 @@ export interface RequireRoleContext {
 }
 
 /**
- * The session, if it has the role. No session: redirect to the sign-in with `?next=`. A session
- * with another role, or none: redirect to the «no access» page.
+ * The session, if it has the role, or one of them. No session: redirect to the sign-in with `?next=`.
+ * A session with another role, or none: redirect to the «no access» page, as with an empty list.
  */
 export async function requireRoleWith(
   client: SupabaseClient,
-  role: string,
+  role: string | readonly string[],
   context: RequireRoleContext,
 ): Promise<Session> {
   const session = await readSession(client);
   if (!session) return context.redirect(loginRedirectUrl(context.config, context.next));
-  if (session.role !== role) return context.redirect(noAccessUrl(context.config));
+  // What is asked for is made a list: "owner".includes("own") is true, also of a String object.
+  const roles = [role].flat();
+  if (session.role === null || !roles.includes(session.role)) return context.redirect(noAccessUrl(context.config));
   return session;
 }
 

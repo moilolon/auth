@@ -256,11 +256,12 @@ export async function getSession(): Promise<Session | null> {
 }
 
 /**
- * The session, if it has the role; for a page or a route. No session redirects to the sign-in
+ * The session, if it has the role, or one of them; for a page or a route. No session redirects to the sign-in
  * with `?next=` (the page asked for, when the site's `proxy.ts` ran on it, or `options.next`, which
- * must be an absolute URL); a session without the role redirects to the «no access» page.
+ * must be an absolute URL); a session with another role, or none, redirects to the «no access» page. An
+ * empty list lets nobody in.
  */
-export async function requireRole(role: string, options: { next?: string } = {}): Promise<Session> {
+export async function requireRole(role: string | readonly string[], options: { next?: string } = {}): Promise<Session> {
   const config = readConfig();
   const incoming = await headers();
   const next = options.next === undefined ? incoming.get(NEXT_HEADER) : assertAbsoluteNext(options.next);
