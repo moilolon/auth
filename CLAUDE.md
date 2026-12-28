@@ -121,8 +121,6 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       token has run out.
         - **It is one more call** when the renewal takes more than 2.5 s and then is answered or gets to its limit. When it
           fails in between, only if the question is still on its way by then, or its answer says nothing of the token.
-        - **A refusal of Supabase that it would take back a moment later** leaves nobody for that request, as it is not asked
-          again.
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
@@ -543,6 +541,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       then; and for a token no key can verify, what Supabase says of it, which is asked for when 2.5 s have gone, or when
       the keys come if that is later. 0.1.7 asked for both afterwards, with a time of their own, and knew the visitor if
       they came in it. Such a time would close it, and a page would take 5 s more whenever Supabase hangs.
+    - **A refusal of Supabase that it would take back a moment later,** of a token no key can verify, leaves nobody for
+      that request, as it is not asked again. Asking again after a refusal would close it, at the price of one more call
+      for each token Supabase refuses.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
       to. It closes with the clock right.
