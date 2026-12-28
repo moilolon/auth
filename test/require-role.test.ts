@@ -88,10 +88,10 @@ describe("requireRole", () => {
   });
 
   it("one of several roles: lets each of them through, and returns its session", async () => {
-    for (const role of ["owner", "editor"]) {
-      const client = await setup(withToken({ user_role: role }));
+    for (const user_role of ["owner", "editor"]) {
+      const client = await setup(withToken({ user_role }));
       const session = await requireRoleWith(client, ["owner", "editor"], { config, next, redirect });
-      assert.deepEqual([session.role, session.userId, session.email, session.claims.user_role], [role, SOMEONE, "someone@example.com", role]);
+      assert.deepEqual([session.role, session.userId, session.email, session.claims.user_role], [user_role, SOMEONE, "someone@example.com", user_role]);
     }
   });
 
@@ -102,9 +102,17 @@ describe("requireRole", () => {
 
   // "owner".includes("own") is true.
   it("a role that is a part of the one asked for, or has it inside, does not get in", async () => {
-    for (const user_role of ["own", "co-owner"]) for (const role of ["owner", ["owner"], ["editor", "owner"]]) {
+    for (const user_role of ["own", "co-owner", "owners", "Owner"]) for (const role of ["owner", ["owner"], ["editor", "owner"]]) {
       const client = await setup(withToken({ user_role }));
       assert.equal(await outcome(ask(client, role)), "https://moilolon.com/no-access", `${user_role}, ${JSON.stringify(role)}`);
+    }
+  });
+
+  // From JavaScript, which has no types: a String and a Buffer have an `includes` that finds a part.
+  it("what is neither a text nor a list lets nobody in", async () => {
+    for (const user_role of ["owner", "own"]) for (const role of [null, new Set(["owner"]), new String("owner"), Buffer.from("owner")]) {
+      const client = await setup(withToken({ user_role }));
+      assert.equal(await outcome(ask(client, role as never)), "https://moilolon.com/no-access");
     }
   });
 
@@ -175,11 +183,11 @@ describe("requireRole", () => {
 
 // The one a site calls, with Next.js's own `cookies()`, `headers()` and `redirect`.
 describe("requireRole of a page", () => {
-  async function page(user_role: string | null, role: string | readonly string[]): Promise<string | null> {
+  async function page(user_role: string | undefined, role: string | readonly string[]): Promise<string | null> {
     const key = await makeKey();
     globalThis.fetch = fakeSupabase({ keys: [key] }).fetch;
     const { name, value } = sessionCookie(await signToken(key, { user_role }));
-    const request = new NextRequest(next, { headers: user_role === null ? {} : { cookie: `${name}=${value}` } });
+    const request = new NextRequest(next, { headers: user_role === undefined ? {} : { cookie: `${name}=${value}` } });
     let entered: string | null = null;
     try {
       await inRoute(request, async () => void (entered = (await requireRole(role, { next })).role));
@@ -198,7 +206,7 @@ describe("requireRole of a page", () => {
   for (const [role, expected] of asked) {
     it(`asked for ${JSON.stringify(role)}`, async () => {
       for (const [user_role, where] of Object.entries(expected)) assert.equal(await page(user_role, role), where, user_role);
-      assert.equal(await page(null, role), login);
+      assert.equal(await page(undefined, role), login);
     });
   }
 });

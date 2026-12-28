@@ -68,8 +68,8 @@ export async function requireRoleWith(
 ): Promise<Session> {
   const session = await readSession(client);
   if (!session) return context.redirect(loginRedirectUrl(context.config, context.next));
-  // One text is made a list: "owner".includes("own") is true.
-  const roles = typeof role === "string" ? [role] : role;
+  // What is asked for is made a list: "owner".includes("own") is true, also of a String object.
+  const roles = [role].flat();
   if (session.role === null || !roles.includes(session.role)) return context.redirect(noAccessUrl(context.config));
   return session;
 }
