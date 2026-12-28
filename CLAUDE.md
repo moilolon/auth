@@ -154,10 +154,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **A renewal that Supabase refuses in `proxy.ts` is not asked for again** by the page. When the answer says nothing of the
   session (what the guard keeps the cookie for: a hook, a ban, a 422, a 429, a 5xx, a 200 with no session)
   `updateSession` forwards it in `REFUSED_HEADER` (`next.ts`, `x-moilolon-auth-refused`; `refusal.ts`): a hash of
-  the refresh token it is of, the status, the version of the API and the body. `createClient` and `createRouteClient` pass it
-  (`ClientDeps.refused`), and `guardFetch` gives it to supabase-js as if it had asked (`toldOf`), so what the site gets
-  is what it got when each client asked: the same session or none, the same error with its code, the same cookies. With a
-  hook that takes 3 s a page takes 3 s, and not 6.
+  the session and refresh token it is of, when it came, the status, the version of the API and the body. `createClient` and
+  `createRouteClient` pass it (`ClientDeps.told`), and `guardFetch` gives it to supabase-js as if it had asked (`toldOf`), so
+  what the site gets is what it got when each client asked: the same session or none, the same error with its code, the
+  same cookies. With a hook that takes 3 s a page takes 3 s, and not 6 or more.
     - **It is not one of the other two headers** because they say less. With `UNREACHABLE_HEADER` `getSession`
       denies also a token with a minute left, and with either the error of Supabase is lost; and neither says which session
       it is about, when the one of the page may be another one.
@@ -166,17 +166,24 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       session, and so does a sign-in, which has to write the newest token of the session it keeps. So what supabase-js
       begins by itself, when the site awaits something else between making the client and using it, is asked for too:
       nobody knows yet what it is for.
-    - **Only of that refresh token.** Another session of the browser, another copy, or the one of a sign-in are renewed
-      as always. Of two renewals of one visit, as when the first session is over, it has the last one refused.
+    - **For two time limits** (10 s) since Supabase refused, as an old refusal may not be so any more: in a request that
+      goes on for longer, as one that is streamed, a client asks again from then on. The time is the one of the host of
+      `proxy.ts`, which may be another machine: one more than a second ahead counts for nothing (`MAX_AHEAD_MS`), and a
+      clock that is behind only makes it serve for less.
+    - **Only of that session and refresh token.** Another session of the browser, another copy, or the one of a sign-in are
+      renewed as always. Of two renewals of one visit, as when the first session is over, it has the last one refused. The
+      hash (`hashOf`, the one of the names of the kept cookies) is of the `session_id` too: a refresh token of Supabase has
+      60 bits, and whoever got the header out of a log could look for it. So of a session whose token has no `session_id`,
+      or one that is no id (`isId`), nothing is told, and the page asks again.
     - **What it is not written for,** and the page asks again: an error of the network (nobody has answered, and the
       next try usually works), a renewal that hangs (the other two headers) and an answer that takes more than 1,000
-      characters there (`MAX_LENGTH` of `refusal.ts`), which is a page of a gateway.
+      characters there (`MAX_TOLD_LENGTH`), which is a page of a gateway.
     - **Nor is it used** while the process has no signing keys and the browser has a newer copy of the session:
       they may come while the renewal is asked for, and the visit then goes on with that copy (`goOnWithNewest`).
     - **A visitor who sends it** gets nothing: where `proxy.ts` runs it is deleted. Where it does not, it only counts
-      for a refresh token they have, with a status from 400 to 499, and never ends a session, not even with the code of
-      one that is over. No token, user or role is taken from it: an expired token is no session, and
-      one still good is verified as always. It is less than `UNREACHABLE_HEADER` does there.
+      for a refresh token they have, for those 10 s, with a status from 400 to 499, and never ends a session, not
+      even with the code of one that is over. No token, user or role is taken from it: an expired token is no session, and one
+      still good is verified as always. It is less than `UNREACHABLE_HEADER` does there.
 - **The cookie.** `httpOnly`, `sameSite=lax`, `path=/`, set explicitly; `domain` is
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is
@@ -575,12 +582,20 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       that request, as it is not asked again. Asking again after a refusal would close it, at the price of one more call
       for each token Supabase refuses.
     - **A renewal that Supabase refuses to `proxy.ts` and would take a moment later** leaves the visitor of an expired
-      token unknown for that request, and one with a token still good with it not renewed: the page does not ask again.
-      The cookies stay, and the next request asks. Until 0.2.0 each client of the page asked, and the first one could get it. In
-      the same request `signOut({ scope: "others" })` after a visit of the same client returns that the session could not be
-      renewed; without that visit, and with the other scopes, it asks again. And when the signing keys are late or hang too, the
-      visit takes what one that is refused does, up to 2.5 s more than with a renewal that is accepted. Asking again in the page would close it, at the price of
-      that call and its time in each visit of whoever Supabase refuses.
+      token unknown for that request, and one with a token still good with it not renewed: for 10 s the page does not ask
+      again. The cookies stay, and the next request asks. Until 0.2.0 each client of the page asked, and the first one could
+      get it. So after one bad second of Supabase:
+        - `requireRole` sends the visitor of an expired token to the sign-in, where 0.2.0 let them in;
+        - when what Supabase would say by then is that the session is over, the cookies stay until the next request and the
+          error is the first refusal, and not that one: `/api/session` of home answers 503, where it said that there is
+          nobody;
+        - `signOut({ scope: "others" })` after a visit of the same client returns that the session could not be renewed;
+          without that visit, and with the other scopes, it asks again;
+        - when the signing keys are late or hang too, the visit takes what one that is refused does, up to 2.5 s more than
+          with a renewal that is accepted.
+
+      Asking again in the page would close it, at the price of that call and its time in each visit of whoever Supabase
+      refuses.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
       to. It closes with the clock right.
@@ -641,24 +656,23 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   and their older copies. `kept` has which session a visit reads, which it ends, asks about or keeps, its
   calls, and what happens when they fail. `accounts` has who the visitor is with sessions of two people,
   over ten visits, or that are over. `refused-renewal` runs each request twice, with what `proxy.ts` tells of a renewal
-  refused and without it, and compares them; and it sends that header as a visitor would. `visit-time` makes each endpoint slow or hang, by a clock of the
-  test, and says how long it takes and who is known, also while the same client has other calls on their way. That
-  clock (`timed`) goes on only when all is waiting, can end either of two timers that are due at once first, and
-  fails when nothing is left to wait for. In the rest the clocks stand still (`standStill`: `Date`, the timers and
-  `performance.now`, which the limit goes by) but for the ticks of a test, so a stall of the machine is no time
-  over; a call that waited would never end, and the test fails for that. The fake signs in another thread, so no count of
-  turns says that it has: a test that needs one answer after another holds it (`gate` in `sign-ins`). Only two go by
-  the time of the machine:
-  `next-build`, as its server is another process, and `timeout`, for the one of a real socket (its others
-  are on `timed`). A test that depends on the signing keys says at its start which ones the process has
-  (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving the clock on and back leaves those of
-  an earlier test fresh. `withClock` puts one host ahead of Supabase or behind it. They share
-  `visit-harness.ts`. They share `sign-out-harness.ts`, which runs the route with Next.js's own
-  `cookies()`, and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers
-  with the fields, claims and codes of the real one, in its order. `sign-out-errors` has what `signOut()`
-  returns for each answer, `sign-out-every-session` and `sign-out` the cases with a name, and `next-build`
-  what a real Next.js sends, and how long it takes with Supabase hung or refusing. `auth-calls` has which calls are of Supabase Auth,
-  with files of Storage at paths like theirs.
+  refused and without it, and compares them; it says for how long that serves and of which session, and sends that header
+  as a visitor would. `visit-time` makes each endpoint slow or hang, by a clock of the test, and says how long it takes
+  and who is known, also while the same client has other calls on their way. That clock (`timed`) goes on only when all is
+  waiting, can end either of two timers that are due at once first, and fails when nothing is left to wait for. In the
+  rest the clocks stand still (`standStill`: `Date`, the timers and `performance.now`, which the limit goes by) but for
+  the ticks of a test, so a stall of the machine is no time over; a call that waited would never end, and the test fails
+  for that. The fake signs in another thread, so no count of turns says that it has: a test that needs one answer after
+  another holds it (`gate` in `sign-ins`). Only two go by the time of the machine: `next-build`, as its server is another
+  process, and `timeout`, for the one of a real socket (its others are on `timed`). A test that depends on the signing
+  keys says at its start which ones the process has (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving
+  the clock on and back leaves those of an earlier test fresh. `withClock` puts one host ahead of Supabase or behind it.
+  They share `visit-harness.ts`. They share `sign-out-harness.ts`, which runs the route with Next.js's own `cookies()`,
+  and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims and
+  codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each answer,
+  `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a real Next.js sends, and how long
+  it takes with Supabase hung or refusing. `auth-calls` has which calls are of Supabase Auth, with files of Storage at
+  paths like theirs.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
   whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and
