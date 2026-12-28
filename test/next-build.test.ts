@@ -253,7 +253,7 @@ async function renewalHangs(t: TestContext) {
   async function visitor(lifetime = 60, signer = key) {
     const exp = Math.floor(Date.now() / 1000) + lifetime;
     const refresh = `refresh-${++visits}`;
-    const token = await signToken(signer, { user_role: "owner", exp, visit: visits }, key.kid);
+    const token = await signToken(signer, { user_role: "owner", exp, session_id: `s${visits}` }, key.kid);
     const cookie = `sb-127-auth-token=${sessionCookie(token, { expires_at: exp, refresh_token: refresh }).value}`;
     const get = async (path: string, headers: Record<string, string> = {}) => {
       const before = renewals.length;
