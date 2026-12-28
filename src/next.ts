@@ -41,7 +41,8 @@ export const SKIP_RENEWAL_HEADER = "x-moilolon-auth-skip-renewal";
 /**
  * The request header `updateSession` sets when Supabase refused a renewal and did not say that the session is over (a
  * hook, a 429, a 5xx…), with that answer (`refusalHeader`). A client that wants the same renewal goes on as if it had
- * asked and got it, except to sign out. It names the refresh token by a hash, so it says nothing of another session.
+ * asked and got it, except to sign out, and for two time limits. It names the session and its refresh token by a hash,
+ * so it says nothing of another one.
  */
 export const REFUSED_HEADER = "x-moilolon-auth-refused";
 
@@ -55,7 +56,7 @@ function skipsRenewal(incoming: Pick<Headers, "has">): ClientDeps["skipRenewal"]
 }
 
 /** What `updateSession` told the clients of this request. */
-const toldBy = (incoming: Headers): ClientDeps => ({ skipRenewal: skipsRenewal(incoming), refused: incoming.get(REFUSED_HEADER) ?? undefined });
+const toldBy = (incoming: Headers): ClientDeps => ({ skipRenewal: skipsRenewal(incoming), told: incoming.get(REFUSED_HEADER) ?? undefined });
 
 function writeCookies(response: NextResponse, list: Iterable<CookieToSet>): void {
   for (const { name, value, options } of list) response.cookies.set(name, value, options);
@@ -250,9 +251,9 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   // With a verified token, only the renewal may have been missing: the page verifies the token for itself,
   // and is only told not to wait for that renewal again.
   if (state.timedOut) requestHeaders.set(verified ? SKIP_RENEWAL_HEADER : UNREACHABLE_HEADER, "1");
-  const refused = state.refusal && (await refusalHeader(state.refusal));
-  if (refused) requestHeaders.set(REFUSED_HEADER, refused);
-  if (state.timedOut || refused) {
+  const told = state.refusedRenewal && (await refusalHeader(state.refusedRenewal));
+  if (told) requestHeaders.set(REFUSED_HEADER, told);
+  if (state.timedOut || told) {
     // The request headers Next.js forwards are written on the response; the cookies already there
     // stay.
     const forwarded = NextResponse.next({ request: { headers: requestHeaders } });

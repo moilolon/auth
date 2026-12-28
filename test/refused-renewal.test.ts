@@ -3,12 +3,14 @@
 // most tests run a request twice, the second time with the header taken off (`isTold: false`). How long each takes is
 // by a clock of the test (`timed`).
 import assert from "node:assert/strict";
-import { before, describe, it } from "node:test";
+import { createHash } from "node:crypto";
+import { before, describe, it, mock } from "node:test";
 import { inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it readies Next.js for the rest.
 import { NextRequest, NextResponse } from "next/server.js";
+import { guardFetch, newRefreshState } from "../src/client.ts";
 import { createClient, createRouteClient, getSession, REFUSED_HEADER, requireRole, SKIP_RENEWAL_HEADER, UNREACHABLE_HEADER, updateSession } from "../src/next.ts";
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
-import { bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, forwarded, giveKeys, hang, json, makeKey, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
+import { bodyOf, browserJar, COOKIE_NAME, cookiesOf, forge, forgetKeys, forwarded, giveKeys, hang, HOUR, json, makeKey, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
 
 const PAGE = "https://moilolon.com/messages";
 const SLOW = 3000;
@@ -48,7 +50,7 @@ interface Options {
   /** Without it the page gets the request with no `REFUSED_HEADER`. */
   isTold?: boolean;
   /** Changes the request the page gets. */
-  meanwhile?: (request: NextRequest) => NextRequest;
+  meanwhile?: (request: NextRequest) => NextRequest | Promise<NextRequest>;
 }
 
 const cookieHeader = (cookies: Cookies) => cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
@@ -94,7 +96,7 @@ async function request(sent: HeldSession[], page: Page, options: Options = {}) {
     const told = incoming.headers.get(REFUSED_HEADER);
     if (!isTold) incoming.headers.delete(REFUSED_HEADER);
     isPage = true;
-    incoming = meanwhile(incoming);
+    incoming = await meanwhile(incoming);
     let out: unknown;
     const lines = await inRoute(incoming, async (response) => void (out = await page(incoming, response)));
     const result = { out, told, written, lines, headers: incoming.headers, took: Date.now() - began, renewals: structuredClone(renewals), signOuts: [...signOuts], valid: [...supabase.valid.keys()] };
@@ -160,6 +162,28 @@ describe("a renewal refused in proxy.ts is not asked for again, and the page get
   it("the error is the one Supabase gave, with its code", async () => {
     const { out } = await request([await issue("a", "expired")], visit);
     assert.deepEqual(out, { id: null, error: { name: "AuthApiError", status: 403, code: "unknown", message: "This account may not sign in", digest: undefined } });
+  });
+
+  it("an answer with letters no header takes as they are", async () => {
+    const renewal = () => json(403, { code: "unknown", message: "Tu sesión no se renovó… al 100 % «no»" });
+    const now = await request([await issue("a", "expired")], visit, { renewal });
+    const asking = await request([await issue("a", "expired")], visit, { renewal, isTold: false });
+    assert.ok(now.told);
+    assert.deepEqual(now.renewals, { proxy: ["a"], page: [] });
+    assert.deepEqual(now.out, asking.out);
+  });
+
+  // As in another process than the one of proxy.ts, or one that has just begun.
+  it("a page with no signing keys, when the browser has no newer copy of the session", async () => {
+    for (const [, make] of TOKENS) {
+      const session = await make();
+      const options: Options = { ms: SLOW, keysIn: (isPage) => (isPage ? 1000 : 0), meanwhile: async (incoming) => (await forgetKeys(), incoming) };
+      const now = await request([session], visit, options);
+      const asking = await request([session], visit, { ...options, isTold: false });
+      assert.deepEqual([now.renewals.page, asking.renewals.page], [[], ["a"]]);
+      assert.deepEqual(now.out, asking.out);
+      assert.ok(now.took < asking.took);
+    }
   });
 
   it("with a token still good the visitor is known, and the data is asked for with it", async () => {
@@ -244,8 +268,13 @@ async function headerOf(session: HeldSession, answer = hook()): Promise<string> 
   assert.ok(told);
   return told;
 }
-/** It again, with something else in the place of each part: the refresh token (its hash), the status, the version, the body. */
-const rewritten = (header: string, change: (parts: unknown[]) => unknown) => encodeURIComponent(JSON.stringify(change(JSON.parse(decodeURIComponent(header)))));
+/** It again, with something else in the place of some of its parts. `hash` is of the session and its refresh token, and `at` when Supabase refused. */
+function rewritten(header: string, change: Partial<Record<"hash" | "at" | "status" | "version" | "body", unknown>>): string {
+  const [hash, at, status, version, body] = JSON.parse(decodeURIComponent(header));
+  const parts = { hash, at, status, version, body, ...change };
+  return encodeURIComponent(JSON.stringify([parts.hash, parts.at, parts.status, parts.version, parts.body]));
+}
+const sha = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 describe("a visitor who sends the header", () => {
   it("behind proxy.ts does not keep a session from being renewed", async () => {
@@ -295,15 +324,15 @@ describe("a visitor who sends the header", () => {
   it("in a route without proxy.ts cannot say that the session is over, nor lose its cookies", async () => {
     const session = await issue("a", "expired");
     const header = await headerOf(session, json(403, { code: "x", message: "y" }));
-    const over = rewritten(header, ([hash, , version]) => [hash, 400, version, '{"code":"refresh_token_not_found","message":"Not found"}']);
-    const { out, lines } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: over } });
+    const over = rewritten(header, { status: 400, body: '{"code":"refresh_token_not_found","message":"Not found"}' });
+    const { out, lines, renewals } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: over } });
     assert.equal((out as { id: null }).id, null);
-    assert.deepEqual(lines, []);
+    assert.deepEqual([lines, renewals.page], [[], []]);
   });
 
   it("in a route without proxy.ts gives no session with it: Supabase is asked", async () => {
     const [session, other] = [await issue("a", "expired"), await issue("other", "live", { user: "someone-else" })];
-    const given = rewritten(await headerOf(session), ([hash, , version]) => [hash, 200, version, JSON.stringify(bodyOf(other))]);
+    const given = rewritten(await headerOf(session), { status: 200, body: JSON.stringify(bodyOf(other)) });
     const { out, renewals } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: given } });
     assert.deepEqual(out, { id: "a", error: null });
     assert.deepEqual(renewals.page, ["a"]);
@@ -314,11 +343,15 @@ describe("a visitor who sends the header", () => {
     "a percent sign": () => "%",
     "a null": () => "null",
     "an empty list": () => "%5B%5D",
-    "a status that is no number": (header) => rewritten(header, ([hash, , ...rest]) => [hash, "x", ...rest]),
-    "a status out of range": (header) => rewritten(header, ([hash, , ...rest]) => [hash, 99, ...rest]),
-    "the status of an error of Supabase, which supabase-js would try again for long": (header) => rewritten(header, ([hash, , ...rest]) => [hash, 500, ...rest]),
-    "a version that is no header": (header) => rewritten(header, ([hash, status, , body]) => [hash, status, "\u0100", body]),
-    "the hash of another token": (header) => rewritten(header, ([, ...rest]) => ["0000000000000000", ...rest]),
+    "a status that is no number": (header) => rewritten(header, { status: "x" }),
+    "a status out of range": (header) => rewritten(header, { status: 99 }),
+    "the status of an error of Supabase, which supabase-js would try again for long": (header) => rewritten(header, { status: 500 }),
+    "a version that is no header": (header) => rewritten(header, { version: "\u0100" }),
+    "the hash of another token": (header) => rewritten(header, { hash: "0000000000000000" }),
+    "no time": (header) => rewritten(header, { at: undefined }),
+    "a time that is a text": (header) => rewritten(header, { at: String(Date.now()) }),
+    "a time with no end": (header) => rewritten(header, { at: 0 }).replace("%2C0%2C", "%2C1e999%2C"),
+    "a time of an hour later": (header) => rewritten(header, { at: Date.now() + HOUR }),
   };
   for (const [name, make] of Object.entries(junk)) {
     it(`in a route without proxy.ts, ${name}: the session is renewed`, async () => {
@@ -330,9 +363,52 @@ describe("a visitor who sends the header", () => {
     });
   }
 
-  it("does not read a refresh token in it", async () => {
+  it("does not read a refresh token in it, nor can look for it by its hash", async () => {
     const session = await issue("a", "expired");
-    assert.ok(!decodeURIComponent(await headerOf(session)).includes(bodyOf(session).refresh_token));
+    const header = decodeURIComponent(await headerOf(session));
+    for (const text of [bodyOf(session).refresh_token, sha(bodyOf(session).refresh_token)]) assert.ok(!header.includes(text));
+  });
+});
+
+describe("what is told serves for two time limits", () => {
+  const recovers = (_: unknown, isPage: boolean) => (isPage ? undefined : hook());
+  const later = (ms: number): Page => async (incoming, response) => {
+    await waiting(ms);
+    return who(createRouteClient(incoming, response));
+  };
+  // A page that goes on for long, as one that is streamed.
+  for (const [token, make] of [["an expired token", () => issue("a", "expired")], ["a token that runs out meanwhile", () => issue("a", "live", { life: 4 })]] as const) {
+    it(`a client made then goes by it, and one made a moment later asks, ${token}`, async () => {
+      const session = await make();
+      const last = await request([session], later(10_000), { renewal: recovers });
+      assert.equal((last.out as { id: null }).id, null);
+      assert.deepEqual(last.renewals.page, []);
+      const after = await request([session], later(10_001), { renewal: recovers });
+      assert.deepEqual(after.out, { id: "a", error: null });
+      assert.deepEqual(after.renewals.page, ["a"]);
+    });
+  }
+
+  it("since Supabase refused, and not since proxy.ts ended", async () => {
+    // It waits for the keys, as the token is still good.
+    const options: Options = { renewal: recovers, keysIn: (isPage) => (isPage ? 0 : 4000) };
+    const last = await request([await issue("a", "live", { life: 60 })], later(6000), options);
+    assert.deepEqual([last.took, last.renewals.page], [10_000, []]);
+    const after = await request([await issue("a", "live", { life: 60 })], later(6001), options);
+    assert.deepEqual([after.took, after.renewals.page], [10_001, ["a"]]);
+  });
+
+  // The clock of another machine.
+  it("also when its time is up to a second ahead, and not when it is more", async () => {
+    const ahead = (ms: number) => ({ url, headers }: NextRequest) => {
+      const told = new Headers(headers);
+      told.set(REFUSED_HEADER, rewritten(headers.get(REFUSED_HEADER)!, { at: Date.now() + ms }));
+      return new NextRequest(url, { headers: told });
+    };
+    for (const [ms, renewals] of [[1000, []], [1001, ["a"]]] as const) {
+      const run = await request([await issue("a", "expired")], visit, { renewal: recovers, meanwhile: ahead(ms) });
+      assert.deepEqual(run.renewals.page, renewals);
+    }
   });
 });
 
@@ -376,6 +452,64 @@ describe("what is told is of one session", () => {
     assert.deepEqual(renewals, { proxy: ["a"], page: ["b"] });
     assert.deepEqual(out, { id: "b", error: null });
   });
+
+  it("another copy of the session in the page, with another refresh token, is renewed", async () => {
+    const [before, newest] = [await issue("a", "expired", { ago: 4000 }), await issue("a", "expired")];
+    const meanwhile = ({ headers }: NextRequest) => new NextRequest(PAGE, { headers: { [REFUSED_HEADER]: headers.get(REFUSED_HEADER)!, cookie: cookieHeader(newest.cookies) } });
+    const { out, told, renewals } = await request([before, newest], visit, { cookies: before.cookies, renewal: (_, isPage) => (isPage ? undefined : hook()), meanwhile });
+    assert.ok(told);
+    assert.deepEqual(renewals, { proxy: ["a"], page: ["a"] });
+    assert.deepEqual(out, { id: "a", error: null });
+  });
+
+  it("a renewal of another token than the one of the cookies read: it is asked for, and nothing is told of it", async () => {
+    const [session] = storedSessions([(await issue("a", "expired")).cookies], SUPABASE_URL);
+    const asked: string[] = [];
+    const state = newRefreshState();
+    const base = async (_: unknown, init?: RequestInit) => (asked.push(JSON.parse(String(init?.body)).refresh_token), hook());
+    const renew = guardFetch(base as typeof fetch, state, `${SUPABASE_URL}/auth/v1/`, SLOW, { read: () => session, told: async () => hook() });
+    const answers = [];
+    for (const refresh_token of ["another", session!.refreshToken]) {
+      answers.push((await renew(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, { method: "POST", body: JSON.stringify({ refresh_token }) })).status);
+      assert.equal(state.refusedRenewal, undefined);
+    }
+    assert.deepEqual([asked, answers], [["another"], [403, 403]]);
+  });
+
+  /** The cookies of a session with something else in its access token, which is of nobody then. */
+  const saying = (session: HeldSession, claims: object) => {
+    const [header, payload = "", signature] = session.token.split(".");
+    const text = JSON.stringify({ ...JSON.parse(Buffer.from(payload, "base64url").toString()), ...claims });
+    const { access_token: _, ...rest } = bodyOf(session);
+    return cookiesOf([header, Buffer.from(text).toString("base64url"), signature].join("."), rest);
+  };
+
+  it("another session with the same refresh token is renewed", async () => {
+    const session = await issue("a", "expired");
+    const cookie = cookieHeader(saying(session, { session_id: "b" }));
+    const meanwhile = ({ headers }: NextRequest) => new NextRequest(PAGE, { headers: { [REFUSED_HEADER]: headers.get(REFUSED_HEADER)!, cookie } });
+    const { out, told, renewals } = await request([session], visit, { renewal: (_, isPage) => (isPage ? undefined : hook()), meanwhile });
+    assert.ok(told);
+    assert.deepEqual(renewals, { proxy: ["a"], page: ["a"] });
+    assert.deepEqual(out, { id: "a", error: null });
+  });
+
+  // Its hash would be of the refresh token alone.
+  for (const [name, id] of [["has none", undefined], ["is no text", 5], ["is no id", "a b"]] as const) {
+    it(`a session whose session_id ${name}: nothing is told of it, and the page asks again`, async () => {
+      const session = await issue("a", "expired");
+      const cookies = saying(session, { session_id: id });
+      const options: Options = { cookies, renewal: (_, isPage) => (isPage ? undefined : hook()) };
+      const { out, told, renewals } = await request([session], visit, options);
+      assert.equal(told, null);
+      assert.deepEqual(renewals, { proxy: ["a"], page: ["a"] });
+      assert.deepEqual(out, { id: "a", error: null });
+      // Nor does it count when a visitor says it.
+      const header = rewritten(await headerOf(session), { hash: sha(`${id}.${bodyOf(session).refresh_token}`) });
+      const alone = await request([session], visit, { ...options, hasProxy: false, headers: { [REFUSED_HEADER]: header } });
+      assert.deepEqual(alone.renewals.page, ["a"]);
+    });
+  }
 
   // They come while the page asks for the renewal, and say that the newest copy is good.
   it("an older copy of the session: it is asked for again while there are no keys to verify the newest", async () => {
@@ -422,6 +556,29 @@ describe("a sign-out after a refused renewal asks again", () => {
       if (recovers) assert.deepEqual(now.valid, { global: [], local: ["elsewhere"], others: ["a"] }[scope]);
     });
   }
+
+  it("others, called while a visit of the same client reads what proxy.ts said", async () => {
+    const [session, elsewhere] = [await issue("a", "expired"), await issue("elsewhere", "live")];
+    const { out, renewals, valid } = await request([session, elsewhere], async (incoming, response) => {
+      const client = createRouteClient(incoming, response);
+      let leaving: ReturnType<typeof client.auth.signOut> | undefined;
+      const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
+      const { digest } = subtle;
+      const hashing = mock.method(subtle, "digest", function (this: SubtleCrypto, ...args: Parameters<typeof digest>) {
+        leaving ??= client.auth.signOut({ scope: "others" });
+        return digest.apply(this, args);
+      });
+      try {
+        await client.auth.getClaims();
+        return [Boolean(leaving), said((await leaving)?.error)];
+      } finally {
+        hashing.mock.restore();
+      }
+    }, { cookies: session.cookies, renewal: (_, isPage) => (isPage ? undefined : hook()) });
+    assert.deepEqual(out, [true, null]);
+    assert.deepEqual(renewals.page, ["a"]);
+    assert.deepEqual(valid, ["a"]);
+  });
 
   // A visit before it in the same client went by what proxy.ts said: the sign-out does not.
   for (const scope of ["global", "local"] as const) {
@@ -508,6 +665,29 @@ describe("when Supabase would take the renewal a moment after it refused it to p
     assert.deepEqual([...written, ...lines], []);
     const next = await request([session], visit, { renewal: () => undefined });
     assert.ok(next.written.some((line) => line.startsWith(`${COOKIE_NAME}=base64-`)));
+  });
+
+  it("requireRole sends the visitor to the sign-in, where it let them in", async () => {
+    const options: Options = { renewal: (_, isPage) => (isPage ? undefined : hook()) };
+    const page = pages["requireRole"]!;
+    const now = await request([await issue("a", "expired")], page, options);
+    const asking = await request([await issue("a", "expired")], page, { ...options, isTold: false });
+    // Of the person, who has no role here.
+    const [to, before] = [now, asking].map(({ out }) => (out as { digest: string }).digest);
+    assert.match(to!, /login/);
+    assert.match(before!, /no-access/);
+  });
+
+  it("when what it would say is that the session is over, the cookies stay until the next request, and the error is the first refusal", async () => {
+    const session = await issue("a", "expired");
+    const options: Options = { known: [], renewal: (_, isPage) => (isPage ? undefined : hook()) };
+    const now = await request([session], visit, options);
+    const asking = await request([session], visit, { ...options, isTold: false });
+    assert.deepEqual([now, asking].map(({ out }) => (out as { error: { code: string } }).error.code), ["unknown", "refresh_token_not_found"]);
+    assert.deepEqual([now.written, now.lines], [[], []]);
+    assert.ok(asking.lines.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
+    const next = await request([session], visit, { known: [], renewal: () => undefined });
+    assert.ok(next.written.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
   });
 
   it("signOut with the scope others after a visit of the same client says that it could not", async () => {
