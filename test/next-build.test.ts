@@ -218,6 +218,7 @@ async function renewalHangs(t: TestContext) {
   const renewals: string[] = [];
   const queries: (string | undefined)[] = [];
   let renewed: (() => Promise<string>) | undefined;
+  let isRefused = false;
   let keysGiven = 0;
   const supabase = createHttpServer(async (request, response) => {
     const answer = (body: unknown) => response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -230,6 +231,10 @@ async function renewalHangs(t: TestContext) {
     let body = "";
     for await (const chunk of request) body += chunk;
     renewals.push(JSON.parse(body).refresh_token);
+    if (isRefused) {
+      await sleep(1_000);
+      return void response.writeHead(403, { "content-type": "application/json" }).end('{"code":"unknown","message":"This account may not sign in"}');
+    }
     if (!renewed) return;
     const user = { id: "11111111-1111-4111-8111-111111111111" };
     const expires_at = Math.floor(Date.now() / 1000) + 3600;
@@ -320,6 +325,22 @@ async function renewalHangs(t: TestContext) {
   assert.equal(again.renewals, 1);
   assert.ok(again.cookies.some((line) => line.startsWith("sb-127-auth-token=base64-")));
   assert.equal((await (await visitor(3600, await makeKey())).get("/api/who", forged)).body, null);
+
+  // Refused, not hung: with `proxy.ts` it is asked for once, whatever the page creates; without it, once per client.
+  isRefused = true;
+  const refusals: [string, number, number][] = [["/api/who", 60, 1], ["/api/data", 60, 1], ["/api/direct-data", 60, 2], ["/api/who", -60, 1], ["/api/direct", -60, 1]];
+  await Promise.all(refusals.map(async ([path, lifetime, times]) => {
+    const result = await (await visitor(lifetime)).get(path);
+    t.diagnostic(`renewal refused after 1 s, ${path}, ${lifetime} s left: ${result.ms} ms, ${result.renewals} renewal(s)`);
+    assert.equal(result.renewals, times, log);
+    assert.equal(result.body?.role, lifetime > 0 ? "owner" : undefined, log);
+    assert.deepEqual(result.cookies, []);
+  }));
+  // Nobody can send that answer through `proxy.ts`.
+  isRefused = false;
+  const told = await (await visitor()).get("/api/who", { "x-moilolon-auth-refused": "1" });
+  assert.equal(told.renewals, 1);
+  assert.ok(told.cookies.some((line) => line.startsWith("sb-127-auth-token=base64-")));
 }
 
 // A sign-out with a domain, in routes that also write on the response or through `cookies()`: what

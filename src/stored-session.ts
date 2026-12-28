@@ -106,9 +106,14 @@ export async function keptCookiesOf(session: StoredSession, supabaseUrl: string,
   const value = keptValueOf(session, short);
   // The name says nothing of the tokens, and is the same for whoever keeps the same session: two
   // visits at once may get two access tokens for it, but the same refresh token.
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${session.id}.${session.refreshToken}`));
-  const id = [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  const id = await hashOf(`${session.id}.${session.refreshToken}`);
   return createChunks(keptCookieName(id, supabaseUrl), value);
+}
+
+/** What stands for a token where it must not be read. */
+export async function hashOf(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest).slice(0, 8)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function decodeKept(value: string): StoredSession | undefined {
