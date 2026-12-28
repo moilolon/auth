@@ -398,6 +398,14 @@ describe("what is told serves for two time limits", () => {
     assert.deepEqual([after.took, after.renewals.page], [10_001, ["a"]]);
   });
 
+  it("since Supabase answered, and not since proxy.ts asked", async () => {
+    const options: Options = { renewal: recovers, ms: SLOW };
+    const last = await request([await issue("a", "expired")], later(10_000), options);
+    assert.deepEqual([last.took, last.renewals.page], [SLOW + 10_000, []]);
+    const after = await request([await issue("a", "expired")], later(10_001), options);
+    assert.deepEqual([after.took, after.renewals.page], [SLOW + 10_001 + SLOW, ["a"]]);
+  });
+
   // The clock of another machine.
   it("also when its time is up to a second ahead, and not when it is more", async () => {
     const ahead = (ms: number) => ({ url, headers }: NextRequest) => {
@@ -494,12 +502,13 @@ describe("what is told is of one session", () => {
     assert.deepEqual(out, { id: "a", error: null });
   });
 
-  // Its hash would be of the refresh token alone.
-  for (const [name, id] of [["has none", undefined], ["is no text", 5], ["is no id", "a b"]] as const) {
-    it(`a session whose session_id ${name}: nothing is told of it, and the page asks again`, async () => {
+  // Its hash would be of the refresh token alone. A 5xx is recorded apart from the other refusals.
+  const ids = [["has none", undefined], ["is no text", 5], ["is no id", "a b"]] as const;
+  for (const refusal of ["the 403 of a hook", "a 500"]) for (const [name, id] of ids) {
+    it(`a session whose session_id ${name}, after ${refusal}: nothing is told of it, and the page asks again`, async () => {
       const session = await issue("a", "expired");
       const cookies = saying(session, { session_id: id });
-      const options: Options = { cookies, renewal: (_, isPage) => (isPage ? undefined : hook()) };
+      const options: Options = { cookies, renewal: (_, isPage) => (isPage ? undefined : refusals[refusal]!()) };
       const { out, told, renewals } = await request([session], visit, options);
       assert.equal(told, null);
       assert.deepEqual(renewals, { proxy: ["a"], page: ["a"] });
