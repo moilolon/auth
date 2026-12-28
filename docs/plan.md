@@ -7,7 +7,7 @@ it. What is built is what `main` holds; this file is the plan for the rest.
 
 ## 1. Ground rules
 
-1. The package holds no key and knows no table (`CLAUDE.md`, *Structure*).
+1. The package holds no key and knows no table and no role by name: each site says which roles may enter a page (`CLAUDE.md`, *Structure*).
 2. The README's *Configuration* and *What it includes* tables are the contract with the sites
    that install it. Changing them changes those sites, which are outside this repository: it
    waits for the owner by the common rule (`.claude/rules/orchestration.md`).

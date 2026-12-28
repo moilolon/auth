@@ -26,7 +26,7 @@ It is written for my own sites, and it is public so that they can install it wit
 | --- | --- |
 | **Who signs in** | Whoever is on the list of the Supabase project, with GitHub |
 | **Where** | Only at `moilolon.com/login`; the other sites send the visitor there |
-| **What a site gets** | The session, its role, and a way to keep a page for one role |
+| **What a site gets** | The session, its role, and a way to keep a page for one role or several |
 
 ---
 
@@ -36,7 +36,7 @@ It is written for my own sites, and it is public so that they can install it wit
 | --- | --- |
 | `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token. Under `x-moilolon-auth-skip-renewal` they use the token as it is, without renewing it; under `x-moilolon-auth-unreachable` too, unless it has expired: then they renew it, which is what a sign-out needs to revoke the session |
 | `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it in time and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`; when only the renewal hung and the token is still valid, with `x-moilolon-auth-skip-renewal`. It removes both from whatever the browser sent |
-| `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role sends anyone else to the sign-in (with `?next=`) or to «no access» |
+| `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role, or for a list of them, sends anyone else to the sign-in (with `?next=`) or to «no access» |
 | `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
 | `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
 
@@ -160,8 +160,9 @@ token used without being renewed, or an expired one refused as always.
 
 ### 🔐 What is public
 
-All of it. The package holds no key and knows no table: each site gives it the address and the
-publishable key of the Supabase project through its own environment.
+All of it. The package holds no key and knows no table and no role by name: each site gives it the address
+and the publishable key of the Supabase project through its own environment, and says in its pages
+which roles may enter.
 
 ---
 
@@ -215,6 +216,13 @@ export default async function Page() {
   const session = await requireRole("owner"); // the sign-in with ?next=, or «no access»
   return <p>{session.email}</p>;
 }
+```
+
+A page for several roles takes a list, and any one of them is enough. `session.role` says which one the
+visitor has. An empty list lets nobody in:
+
+```ts
+const session = await requireRole(["owner", "editor"]);
 ```
 
 In this repo:
