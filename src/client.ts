@@ -793,8 +793,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // Only a visit goes by what `proxy.ts` said. A sign-out asks again, as a session is ended only with a token Supabase
   // takes, and so does what supabase-js begins by itself: the site may sign out or in next, and waits for it then. And so
   // does a visit with a newer copy of the session when the process has no signing keys: they may come meanwhile, and it
-  // goes on with that copy.
-  const goesByTold = () => isVisit && !hasToSignOut && !onlyItsSession;
+  // goes on with that copy. The client that asks about a session the site gives has read none, so nothing is told of it.
+  const goesByTold = () => isVisit && !hasToSignOut;
   const toldOf = told === undefined ? undefined : async (session: StoredSession): Promise<Response | undefined> => {
     const answer = goesByTold() ? await refusalOf(told, session, 2 * timeoutMs) : undefined;
     // Somebody may have called `signOut` meanwhile.
