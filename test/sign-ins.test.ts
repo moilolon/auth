@@ -29,6 +29,11 @@ async function shown(jar: Jar): Promise<(string | undefined)[]> {
   mock.timers.setTime(start);
   return who;
 }
+/** Something that others wait for. How long the fake takes to sign a token is not known, so no count of turns says that it has. */
+function gate(): { passed: Promise<void>; open: () => void } {
+  let open = () => {};
+  return { passed: new Promise<void>((resolve) => (open = resolve)), open };
+}
 const six = (user?: string) => Array.from({ length: 6 }, () => user);
 
 function browser(held: [session: HeldSession, domain: string, host?: string][]): Jar {
@@ -260,15 +265,19 @@ describe("a sign-in in a route without proxy.ts, over a session whose token ran 
   for (const [where, ahead, kind] of [["", 0, "expired"], [" on a host an hour ahead", HOUR / 1000, "live"]] as const) it(`keeps what the renewal gives also when it has the same refresh token${where}`, async () => {
     const [a, q] = [await supabase.issue("a", kind), await supabase.issue("q", "live", { user: Q })];
     const jar = browser([[a, DOMAIN]]);
+    const renewal = gate();
     globalThis.fetch = async (input, init) => {
       if (String(input).includes("grant_type=password")) {
-        await afterTurns(30); // After the renewal.
+        await renewal.passed;
+        await afterTurns(9);
         supabase.add(q);
         return json(200, bodyOf(q));
       }
       if (!String(input).includes("grant_type=refresh_token")) return supabase.fetch(input, init);
       const { refresh_token } = JSON.parse(String(init?.body));
-      return json(200, { ...(await (await supabase.fetch(input, init)).json()), refresh_token });
+      const session = await (await supabase.fetch(input, init)).json();
+      renewal.open();
+      return json(200, { ...session, refresh_token });
     };
     const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
     await withClock(ahead, async () => jar.receive(await inRoute(request, async (response) => assert.equal((await withPassword(createRouteClient(request, response), q)).error, null))));
@@ -877,13 +886,13 @@ describe("the session of a sign-in, whatever ends after it", () => {
 
 describe("several things at once in one client", () => {
   /** A route with a client, for a browser with a session, an expired one if nothing is said. Each sign-in gets the next of `sessions`. */
-  async function route(sessions: HeldSession[], run: (client: Client) => Promise<unknown>, wait: (url: string) => Promise<void> = async () => {}, size: SessionOptions = {}, kind: "expired" | "live" = "expired"): Promise<Jar> {
+  async function route(sessions: HeldSession[], run: (client: Client) => Promise<unknown>, wait: (url: string) => Promise<void> = async () => {}, size: SessionOptions = {}, kind: "expired" | "live" = "expired", answered: (url: string) => void = () => {}): Promise<Jar> {
     const jar = browser([[await supabase.issue("a", kind, size), DOMAIN]]);
     const next = [...sessions];
     globalThis.fetch = async (input, init) => {
       const url = String(input);
       await wait(url);
-      if (!url.includes("grant_type=password")) return supabase.fetch(input, init);
+      if (!url.includes("grant_type=password")) return supabase.fetch(input, init).finally(() => answered(url));
       const session = next.shift()!;
       supabase.add(session);
       return json(200, bodyOf(session));
@@ -965,10 +974,11 @@ describe("several things at once in one client", () => {
 
   // The clocks stand still here: a call that waited for that one to be written would never end.
   it("a sign-out, a renewal and a sign-in that is refused: it does not wait for what supabase-js drops", async () => {
+    const renewal = gate();
     await route(await issue(["c"]), (client) => Promise.all([client.auth.signOut({ scope: "local" }), client.auth.refreshSession(), enter(client)]), async (url) => {
       if (url.includes("grant_type=password")) throw new TypeError("fetch failed");
-      if (url.includes("/logout")) await afterTurns(9); // After the renewal.
-    }, {}, "live");
+      if (url.includes("/logout")) await renewal.passed.then(() => afterTurns(9));
+    }, {}, "live", (url) => void (url.includes("grant_type=refresh_token") && renewal.open()));
   });
 
   it("a sign-out after another asks for nothing more", async () => {
@@ -1212,12 +1222,21 @@ describe("several things at once in one client", () => {
     }
   });
 
-  // The renewal of the first one waits for the second, which takes its place.
+  // The renewal of the first one waits for the second, which takes its place. That of the second is answered after it, as
+  // the last one is the one saved last.
   it("each of two sessions the site gives at once on a host an hour ahead is the one its call answers with", async () => {
     for (const how of ["setSession", "refreshSession"] as const) for (let turns = 0; turns < 12; turns++) {
       const jar = browser([[await supabase.issue("a", "live"), DOMAIN]]);
       const sessions = [await supabase.issue("p", "live"), await supabase.issue("q", "live", { user: Q })];
       for (const session of sessions) supabase.add(session);
+      const first = gate();
+      globalThis.fetch = async (input, init) => {
+        const answer = await supabase.fetch(input, init);
+        const id = String(input).includes("grant_type=refresh_token") ? supabase.sessionOf(init) : undefined;
+        if (id === "p") first.open();
+        if (id === "q") await first.passed;
+        return answer;
+      };
       const request = new NextRequest(`https://${HOME}/route`, { headers: { cookie: jar.header() } });
       let users: (string | undefined)[] = [];
       await withClock(HOUR / 1000, async () => jar.receive(await inRoute(request, async (response) => {
@@ -1227,10 +1246,9 @@ describe("several things at once in one client", () => {
           return auth[how](bodyOf(session));
         }))).map(({ data }) => data.user?.id);
       })));
+      globalThis.fetch = supabase.fetch;
       assert.deepEqual(users, [SOMEONE, Q], `${how}, ${turns} later`);
-      // Of two called at the same moment, either may be the last.
-      const who = await shown(jar);
-      assert.deepEqual(who, six(turns === 0 && who[0] === SOMEONE ? SOMEONE : Q), `${how}, ${turns} later`);
+      assert.deepEqual(await shown(jar), six(Q), `${how}, ${turns} later`);
     }
   });
 

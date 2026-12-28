@@ -42,16 +42,16 @@ export async function makeKey(named?: string): Promise<TestKey> {
 }
 
 /**
- * A token signed with `key` and announcing `kid`, which may be another key's (a bad signature).
- * `sorted` puts its claims in the order of their names.
+ * A token signed with `key` and announcing the `kid` `said`, which may be another key's (a bad signature), or with a whole
+ * `header` of its own instead. `sorted` puts its claims in the order of their names.
  */
 export async function signToken(
   key: TestKey,
   claims: Record<string, unknown> = {},
-  kid: string = key.kid,
+  said: string | { header: object } = key.kid,
   sorted = false,
 ): Promise<string> {
-  const header = b64(JSON.stringify({ alg: "ES256", typ: "JWT", kid }));
+  const header = b64(JSON.stringify(typeof said === "string" ? { alg: "ES256", typ: "JWT", kid: said } : said.header));
   const now = Math.floor(Date.now() / 1000);
   const all = {
     sub: "11111111-1111-4111-8111-111111111111",

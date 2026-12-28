@@ -27,6 +27,7 @@ import {
   standStill,
   SUPABASE_URL,
   testConfig,
+  type TestKey,
 } from "./helpers.ts";
 
 standStill();
@@ -176,17 +177,18 @@ describe("two clients on one response", () => {
     };
     return () => json(200, session);
   };
-  const expired = async (size: number) => {
+  const expired = async (size: number, key?: TestKey) => {
     const exp = Math.floor(Date.now() / 1000) - 60;
-    return sessionCookie(await signToken(await makeKey(), { exp, session_id }), { expires_at: exp, user: user(size) });
+    return sessionCookie(await signToken(key ?? (await makeKey()), { exp, session_id }), { expires_at: exp, user: user(size) });
   };
 
   for (const domain of [".moilolon.com", undefined]) {
     for (const status of [204, 500]) {
       it(`a sign-out answered ${status} removes the chunks the first one wrote (${domain ?? "no domain"})`, async (t) => {
         if (domain) process.env.AUTH_COOKIE_DOMAIN = domain;
-        await giveKeys(await makeKey()); // Or the first client asks for them too.
-        const { name, value } = await expired(0);
+        const key = await makeKey();
+        await giveKeys(key); // Or the first client asks for them too.
+        const { name, value } = await expired(0, key);
         const logout = () => new Response(null, { status });
         const supabase = fakeSupabase({ token: await renewed(CHUNK), logout });
         t.mock.method(globalThis, "fetch", supabase.fetch);

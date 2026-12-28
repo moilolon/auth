@@ -44,6 +44,15 @@ export function parseAllowedHosts(value: string | undefined): string[] {
   return hosts;
 }
 
+/**
+ * Where Supabase Auth of a project is, with the slash at the end, as supabase-js makes it: `SUPABASE_URL` may
+ * have a path or end in a slash.
+ */
+export function authUrlOf(supabaseUrl: string): string {
+  const { origin, pathname } = new URL("auth/v1/", supabaseUrl.endsWith("/") ? supabaseUrl : `${supabaseUrl}/`);
+  return origin + pathname;
+}
+
 export function readConfig(env: Env = process.env): AuthConfig {
   const supabaseUrl = env.SUPABASE_URL?.trim();
   const publishableKey = env.SUPABASE_PUBLISHABLE_KEY?.trim();

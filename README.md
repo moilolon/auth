@@ -145,9 +145,10 @@ waits for its own calls: 5 seconds for each client it creates.
 
 | What hangs | With `proxy.ts` | Without it |
 | --- | --- | --- |
-| The signing keys, or the renewal of an expired token | About 5 s, no session | About 5 s per client, no session |
+| The renewal of an expired token | About 5 s, no session | About 5 s per client, no session |
 | The renewal of a token still valid | About 5 s, with the session | About 5 s per client, with the session |
-| That renewal and the signing keys | About 5 s, no session | About 5 s per client, no session |
+| The signing keys, when the server got them in the last ten minutes | With the session, at once. If that renewal hangs too, about 5 s | With the session, at once. If that renewal hangs too, about 5 s per client |
+| The signing keys, when it did not | About 5 s, no session | About 5 s per client, no session |
 
 Under either header a sign-out uses the token it has, without renewing it first. Only when the
 token has expired and Supabase did not answer `proxy.ts` does it try the renewal once more, so
