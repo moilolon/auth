@@ -578,7 +578,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       token unknown for that request, and one with a token still good with it not renewed: the page does not ask again.
       The cookies stay, and the next request asks. Until 0.2.0 each client of the page asked, and the first one could get it. In
       the same request `signOut({ scope: "others" })` after a visit of the same client returns that the session could not be
-      renewed; without that visit, and with the other scopes, it asks again. Asking again in the page would close it, at the price of
+      renewed; without that visit, and with the other scopes, it asks again. And when the signing keys are late or hang too, the
+      visit takes what one that is refused does, up to 2.5 s more than with a renewal that is accepted. Asking again in the page would close it, at the price of
       that call and its time in each visit of whoever Supabase refuses.
     - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
       0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
