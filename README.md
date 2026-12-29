@@ -56,7 +56,7 @@ flowchart LR
 
 The session lives in a cookie of the whole domain that JavaScript cannot read. The browser never
 talks to Supabase: signing in, coming back and reading data all go through each site's server.
-A site renews the session in its `proxy.ts`, only on its private routes, so the public pages stay
+A site renews the session in its `proxy.ts`, never on a public page, so those stay
 static. The role comes inside the token, as the claim `user_role`, written by the Supabase project and
 never by the visitor, and it is checked against the token's signature, not against what the
 cookie says.
@@ -111,9 +111,11 @@ of the domain. Until somebody signs in, the page goes on with the person that si
 id of their session, and no token, in a cookie of that host alone, `sb-<ref>-auth-token-person`. It counts
 until that session is signed out or over, or until somebody signs in on any of the sites.
 
-A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as an access token lasts (an
-hour by default). It has the ids of the sessions it signed out and no token: if a page that was still
-loading writes one of them back, the next one asks Supabase before it believes it.
+A sign-out leaves one cookie, `sb-<ref>-auth-token-signed-out`, for as long as the access tokens it found
+last, and an hour at least. The Supabase project says how long a token lasts, and the package reads it from the
+token: ten minutes at `moilolon.com`, where the cookie then lasts an hour. It has the ids of the sessions it
+signed out and no token: if a page that was still loading writes one of them back, the next one asks Supabase
+before it believes it.
 
 `signOut()` returns an error unless Supabase confirms, for every session the browser sent with that request (a
 site is not sent the cookies of another site's own host), that it ended it or has no such session: a call
@@ -129,8 +131,8 @@ it counts as unreachable and the cookie stays. The request then has no session (
 sends the visitor to the sign-in, `updateSession` lets the page run), except when it was the
 renewal of a token with less than 90 seconds left: that token is still verified and used. The
 sign-out has the same 5 seconds, and removes the cookies whether Supabase answers or not; without
-an answer only this browser is sure to be signed out, as the refresh token may stay valid at
-Supabase until it expires.
+an answer only this browser is sure to be signed out, as the session may stay valid at
+Supabase.
 
 The 5 seconds are of each client. On the routes of `proxy.ts`, when `updateSession` runs out of time
 and it cannot verify the visitor, the page does not ask again, so it is held for about 5 seconds
@@ -197,8 +199,9 @@ In a site:
 npm install @moilolon/auth @supabase/ssr @supabase/supabase-js
 ```
 
-`proxy.ts` (Next.js reads the matcher as a literal, so it is written out; `authMatcher` gives
-the same list to check it against):
+`proxy.ts` (Next.js reads the matcher as a literal, so it is written out; `authMatcher` gives a
+list to check it against: the private routes and, unless told `{ authRoutes: false }`, `/api/session`
+and the ones of a site that signs people in):
 
 ```ts
 import type { NextRequest } from "next/server";
@@ -206,10 +209,10 @@ import { updateSession } from "@moilolon/auth";
 
 export const proxy = (request: NextRequest) => updateSession(request);
 
-export const config = { matcher: ["/messages/:path*", "/api/session"] };
+export const config = { matcher: ["/p/panel/:path*", "/api/session"] };
 ```
 
-A last path segment with a dot (`/messages/a.b`) is taken for a file and is not renewed. Where a
+A last path segment with a dot (`/p/panel/a.b`) is taken for a file and is not renewed. Where a
 route has no `proxy.ts`, `requireRole("owner", { next })` takes an absolute `next`
 (`https://site/page`).
 
