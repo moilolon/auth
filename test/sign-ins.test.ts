@@ -16,6 +16,9 @@ const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
 type Client = ReturnType<typeof createRouteClient>;
 type Fetch = typeof globalThis.fetch;
 
+// The clock stands still between the tests, but `timed` goes by the one of the machine: a test that moves it on puts it
+// back, or a session that the next one makes with a token that ran out would still be good inside `timed`.
+
 /** What each host shows, now and an hour later, each visit after the one before. */
 async function shown(jar: Jar): Promise<(string | undefined)[]> {
   const who = [];
@@ -1007,6 +1010,7 @@ describe("several things at once in one client", () => {
   // supabase-js signs out the session it has by then, which may be the new one.
   it("a sign-out that has waited as long as it does for a sign-in ends the session read, and leaves none that no cookie has, whenever that one is answered", async (t) => check(t, "states", async (add) => {
     for (const kind of ["live", "expired"] as const) for (let steps = 0; steps < 40; steps++) {
+      const start = Date.now();
       const jar = browser([[await supabase.issue("a", kind), DOMAIN]]);
       const [session] = await issue(["c"]);
       let answer = () => {};
@@ -1036,11 +1040,13 @@ describe("several things at once in one client", () => {
       const isLeft = jar.header().includes(bodyOf(session!).refresh_token) || jar.header().includes(`${SIGNED_IN}=c`);
       const isRight = !supabase.valid.has("a") && supabase.valid.has("c") === (who === "user-of-c") && supabase.valid.has("c") === isLeft;
       add(`${kind}, after ${steps}`, { wrong: error || isRight ? "" : `shows ${who}, ${[...supabase.valid.keys()]} valid, and no error` });
+      mock.timers.setTime(start);
     }
   }));
 
   // The sign-in is waiting for the renewal of the session before, to write what it gives, when the sign-out ends both.
   it("a sign-out that has waited as long as it does for a sign-in is the last to write, also when that one waits for a renewal", async () => {
+    const start = Date.now();
     const jar = browser([[await supabase.issue("a", "live"), DOMAIN]]);
     const [session] = await issue(["c"]);
     let renewals = 0;
@@ -1077,6 +1083,7 @@ describe("several things at once in one client", () => {
     globalThis.fetch = supabase.fetch;
     assert.equal(renewals, 1);
     assert.deepEqual([[...supabase.valid.keys()], jar.names()], [[], []]);
+    mock.timers.setTime(start);
   });
 
   // supabase-js would sign in with it, and a client that does not write it again would leave the browser without it.
@@ -1371,6 +1378,7 @@ describe("several things at once in one client", () => {
   it("a sign-in is written, and the session before is kept, when the process was busy past the time limit", async (t) => check(t, "states", async (add) => {
     const places = { "one cookie": [DOMAIN], "two people": ["", DOMAIN], "two people, the host last": [DOMAIN, ""] };
     for (const kind of ["live", "expired"] as const) for (const [what, domains] of Object.entries(places)) for (let turns = 0; turns < 25; turns += 4) {
+      const start = Date.now();
       const held = await Promise.all(domains.map((_, i) => supabase.issue(`a${i}`, kind, { user: `user-of-a${i}` })));
       const jar = browser(held.map((session, i) => [session, domains[i]!]));
       const [session] = await issue(["c"]);
@@ -1395,6 +1403,7 @@ describe("several things at once in one client", () => {
       globalThis.fetch = supabase.fetch;
       const who = await shown(jar);
       add(`${what}, ${kind}, after ${turns}`, { wrong: `${who}` === `${six("user-of-c")}` ? await signOutOfBoth(jar) : `shows ${who}` });
+      mock.timers.setTime(start);
     }
   }));
 });
