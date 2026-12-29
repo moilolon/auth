@@ -1,8 +1,9 @@
 name: Label pull requests
 
-# Every pull request is labelled by the files it changes (.github/labeler.yml) and assigned to
-# the owner. pull_request and not pull_request_target: the workflow and labeler.yml are read from
-# the pull request itself, so a change to either is seen working before it is merged.
+# Every pull request but Dependabot's is labelled by its branch and by the files it changes
+# (.github/labeler.yml) and assigned to the owner. pull_request and not pull_request_target: the
+# workflow and labeler.yml are read from the pull request itself, so a change to either is seen
+# working before it is merged.
 on:
   pull_request:
     types: [opened, synchronize, reopened]

@@ -13,7 +13,7 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-// What a pull request's type does to the version; any other type releases nothing.
+// What a pull request's type does to the version; any other releases nothing, unless it has a "!".
 export const BUMPS = { feature: 'minor', bugfix: 'patch', hotfix: 'patch' };
 export const INITIAL = '0.1.0';
 // What a repo with no release yet has in its files: never a version to tag.
