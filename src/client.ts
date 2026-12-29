@@ -708,17 +708,15 @@ const newestFirst = (a: StoredSession, b: StoredSession) => (b.exp ?? 0) - (a.ex
 const PATIENCE = 1 / 20;
 /** How long the signing keys have to serve after the time limit of a renewal: its timer ends late on a busy machine. */
 const MARGIN_MS = 1_000;
-// Whether nothing was issued between two copies of a session: a renewal waits for a token to be about to
-// expire, so a copy in between would put them two lives apart. It assumes that none was renewed long before its time,
-// and that the copy in between, which nobody has here, would last as long as the older one. If the project gave its
-// tokens a shorter life between the two, that copy could have lasted less, and this would say that there was none: the
-// older one would be sent, which is two behind or more, and Supabase would end the session. Only where the newer one
-// has no mark nor, in a site with `AUTH_COOKIE_DOMAIN`, a copy kept with its access token (`isEverywhere`). With a
-// longer life it is not wrong that way: at most the newer one is read, as when nobody came for long.
+// Whether nothing was issued between two copies of a session, by their times. A token is renewed when it is about to
+// expire, so one in between would have been given a life of the older one after it, and the newer one a life of that one
+// later. Nobody has that one here, so its life is taken for the shorter of the two: the project may have changed what it
+// gives, and one that lasted longer only puts them further apart. When it is wrong is in `CLAUDE.md`, *The limits that
+// stay*. In doubt it says no, and the newer one is read: an older one that is two behind would end the session.
 function isNextOf(newer: StoredSession, older: StoredSession): boolean {
   const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
   return older.exp !== undefined && older.exp === older.expiresAt &&
-    issuedAt(newer) - issuedAt(older) < 2 * ((older.life ?? 0) - RENEWAL_MARGIN);
+    issuedAt(newer) - issuedAt(older) < (older.life ?? 0) + Math.min(older.life ?? 0, newer.life ?? 0) - 2 * RENEWAL_MARGIN;
 }
 
 // What a client has written the session cookies on. The sessions the browser sent are dealt with by
