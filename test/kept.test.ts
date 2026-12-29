@@ -326,7 +326,8 @@ describe("the session the visitor goes on with", () => {
     it("looks at no signature when a renewal is refused and there is no other copy", async (t) => {
       const only = await supabase.issue("a", "expired");
       const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
-      const verify = t.mock.method(crypto.subtle, "verify");
+      // Where `timed` looks too: one of its own on `crypto.subtle` would stay, and hide the ones of the tests after it.
+      const verify = t.mock.method(Object.getPrototypeOf(crypto.subtle) as SubtleCrypto, "verify");
       const { value } = await timed(async () => {
         await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk })));
         supabase.start([only]);
