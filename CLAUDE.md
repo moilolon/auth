@@ -254,9 +254,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           they run out (`issueOf`): Supabase always says it.
         - **Only copies Supabase signed are compared so,** among themselves (`signedOf`, `sorted`). One it did not sign, or
           that nobody can tell, goes by when it runs out, as before 0.2.3: what it says of when it was issued may be a lie,
-          and it would go before the real one. The keys are waited for only when there are copies in doubt (`areInDoubt`):
-          one that says to be the newer and does not run out last. With tokens of equal life, as Supabase gives them, there
-          are none. Nor are they waited for when the same one is sent whichever of them Supabase signed (`isReadSent`).
+          and it would go before the real one. To compare them so, the keys are waited for only when the process has none and
+          there are copies in doubt (`areInDoubt`): one that says to be the newer and does not run out last. With tokens of
+          equal life, as Supabase gives them, there are none. Nor are they waited for when the same one is sent whichever of
+          them Supabase signed (`isReadSent`).
         - **Between copies of different sessions,** first the session with the copy that runs out last (`sorted`,
           `firstSigned`), and of that one the newest. Which copy needs a renewal does not count there, as that changes
           with the time of the visit: with sessions of two people the visitor would be one and then the other, with no
@@ -579,10 +580,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       that only gets shorter, or only longer, does not do it by itself. It closes with the mark, which a renewal writes
       where `AUTH_COOKIE_DOMAIN` is set, but for a host that goes on with a cookie of its own (`isApart`).
     - **An older copy that runs out after a newer one, when nothing says that Supabase signed them:** the signing keys take
-      more than half the time limit, or the project signs with a secret (HS256). The older one then counts as the newest, as
-      until 0.2.2: when both need a renewal it is sent, and Supabase ends the session. In a sign-out it is enough that the
-      keys take 250 ms, or, with eight sessions or fewer, that the process has none: then it may return an error for a
-      session it has ended. Going by what the copies say would close it, and a forged one would go before the real one.
+      more than half the time limit, or the project signs with a secret (HS256), or the project has just changed its signing
+      key and the process has only the old ones, for ten minutes at most. The older one then counts as the newest, as until
+      0.2.2: when both need a renewal it is sent, and Supabase ends the session. In a sign-out it is enough that the keys
+      take 250 ms, or, with eight sessions or fewer, that the process has none: then it may return an error for a session it
+      has ended. Going by what the copies say would close it, and a forged one would go before the real one.
     - **A sign-out from eight sessions or fewer, one with a forged copy, when the process has no signing keys:** the real
       copy may wait for the forged one half the time left, as with 0.2.2. When Supabase then takes longer than the other
       half, that session stays valid, and the error says it. Asking for the keys before would close it, at one more call.
@@ -590,11 +592,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
       request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
       close it.
-    - **A copy that says to be the newer and runs out first, when the process has no signing keys that serve:** the renewal
-      waits for them, up to 2.5 s, before one of the two is sent. Until 0.2.2 it waited so only for one that ran out last,
-      and 250 ms for this one. When the renewal then takes longer than what is left of the 5 s, the visitor of an expired
-      token is unknown for that request, and `requireRole` sends them to the sign-in. The cookies stay, and the next request
-      asks again. Not waiting would close it, and the older one would be sent, which may end the session.
+    - **A copy that says to be the newer and runs out first, when the process has no signing keys:** the renewal waits for
+      them, up to 2.5 s, before one of the two is sent. Until 0.2.2 it waited so only for one that ran out last, and 250 ms
+      for this one. When the renewal then takes longer than what is left of the 5 s, the visitor of an expired token is
+      unknown for that request, and `requireRole` sends them to the sign-in. The cookies stay, and the next request asks
+      again. A cookie Supabase did not sign can cause it too, in the visits of that browser and no other. When Supabase
+      takes that renewal and its answer comes too late, the browser keeps the copy before, and a later visit that sends an
+      older one ends the session. Not waiting would close it, and the older one would be sent, which may end the session.
     - **`refreshSession()` and `updateUser()` while an older copy with a good token is read** and the newest has run out:
       the first sends the older one and the second writes it over the newest, and Supabase ends the session, then or at a
       later renewal. Sending the refresh token of the last one issued would close it.
@@ -694,7 +698,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       when it is awaited where supabase-js tells of one: that sign-out takes 10 s, and then ends the session of
       the sign-in too, whose cookies it removes. 0.1.7 left that one valid with no error. Of several called at once
       each has those waits, one after another: with a sign-in, a sign-out and both again, the last one begins 20 s
-      later at most.
+      later at most. With a copy that Supabase did not sign a sign-out may take longer than until 0.2.2, and never more than
+      those 10 s: the copy it signed has its time first, and the session that stayed valid is ended.
     - **A visit in a client where a sign-in does not answer** takes up to 5 s, when its token has to be renewed: the
       renewal waits for the sign-in, or the new session could be lost. In 0.1.7 it did not wait, and could lose it.
 - **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes the
