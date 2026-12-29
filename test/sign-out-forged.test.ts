@@ -117,6 +117,14 @@ describe("a sign-out from eight sessions or fewer, one of them with a forged cop
     }
   });
 
+  it("does not wait for one nobody can tell that says to be the newest, when the one read may be sent", async () => {
+    const [read, newer] = [await supabase.issue("a", "expired", { life: 600, ago: 600 }), await supabase.issue("a", "expired", { life: 600, ago: 90 })];
+    // It says to be issued after both, and it names no key.
+    const forged = forge(read, -1, { iat: Math.floor(Date.now() / 1000) - 640, header: { alg: "HS256", typ: "JWT" } });
+    supabase.start([read, newer], "families");
+    assert.deepEqual((await signOutSlowly([...forged, ...newer.cookies, ...read.cookies], 4000)).valid, []);
+  });
+
   it("asks for the newest copy before a cookie with its access token and an older refresh token", async () => {
     const read = await supabase.issue("a", "live");
     const copies = [];

@@ -560,10 +560,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           is of the same person;
         - two hosts asked for at the same time may send two copies of one session, and if the older gets
           to Supabase when the newer has been used, it ends the session: the visitor goes on with another
-          one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends. So it is now too when the
-          older one runs out last and has the mark or is a kept one: until 0.2.2 the host with both took it for the newest
-          and sent it, as the other host did, and the session went on if none had been issued in between. Nothing in the
-          cookies says whether one was;
+          one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends;
+        - since 0.2.3 that is so too with tokens of different lives, when the older one runs out last and has the mark or is
+          a kept one, and the newer one is of one host alone. That host sends the newer one (but when the older is the last
+          cookie and the newer may be next to it). Another host, which has the older one and not the newer, sends the older
+          one after: at the same time or, without `AUTH_COOKIE_DOMAIN`, also in a later visit, as the renewal of the first
+          host does not reach it. Then Supabase ends the session. Until 0.2.2 both took the older one for the newest and sent
+          it, and the session went on if none had been issued in between. With tokens of equal life it ended already. Nothing
+          in the cookies says whether one was issued in between, and when it was, sending the older one ends the session;
         - a sign-out in one host does not see it. With the scope `global` its session ends if it is of a
           person who signed out; one of somebody else stays valid.
     - **Two copies of one session with another issued between them that lasted less than both, and that the browser does not
@@ -586,6 +590,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
       request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
       close it.
+    - **A copy that says to be the newer and runs out first, when the process has no signing keys that serve:** the renewal
+      waits for them, up to 2.5 s, before one of the two is sent. Until 0.2.2 it waited so only for one that ran out last,
+      and 250 ms for this one. When the renewal then takes longer than what is left of the 5 s, the visitor of an expired
+      token is unknown for that request, and `requireRole` sends them to the sign-in. The cookies stay, and the next request
+      asks again. Not waiting would close it, and the older one would be sent, which may end the session.
     - **`refreshSession()` and `updateUser()` while an older copy with a good token is read** and the newest has run out:
       the first sends the older one and the second writes it over the newest, and Supabase ends the session, then or at a
       later renewal. Sending the refresh token of the last one issued would close it.
