@@ -877,9 +877,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // By the keys the process has, with no call.
   const isSignedNow = async (token: string) => (hasKeyOf(url, token) ? isSigned(token) : undefined);
   // The copies in doubt that Supabase signed: only they are compared by when they were issued. When there are any in doubt
-  // the keys are waited for until then, and with no `until` they are not.
+  // the keys are waited for until then, and with no `until` they are not. A token that names no key puts none in doubt, as
+  // nothing here can say that Supabase signed it.
   async function signedOf(sessions: StoredSession[], until?: number): Promise<Set<StoredSession>> {
-    const inDoubt = sessions.filter((one) => sessions.some((other) => areInDoubt(one, other)));
+    const named = sessions.filter(({ accessToken }) => namesKey(accessToken));
+    const inDoubt = named.filter((one) => named.some((other) => areInDoubt(one, other)));
     const areSigned = await Promise.all(inDoubt.map(async ({ accessToken }) =>
       (await isSignedNow(accessToken)) ?? (until === undefined ? undefined : isSignedBy(accessToken, until))));
     return new Set(inDoubt.filter((_, i) => areSigned[i]));
