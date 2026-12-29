@@ -713,8 +713,8 @@ const MARGIN_MS = 1_000;
 // and that the copy in between, which nobody has here, would last as long as the older one. If the project gave its
 // tokens a shorter life between the two, that copy could have lasted less, and this would say that there was none: the
 // older one would be sent, which is two behind or more, and Supabase would end the session. Only where the newer one
-// has neither the mark nor a copy with its access token kept for the domain (`isEverywhere`). With a longer life it is
-// not wrong that way: at most the newer one is read, as when nobody came for long.
+// has no mark nor, in a site with `AUTH_COOKIE_DOMAIN`, a copy kept with its access token (`isEverywhere`). With a
+// longer life it is not wrong that way: at most the newer one is read, as when nobody came for long.
 function isNextOf(newer: StoredSession, older: StoredSession): boolean {
   const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
   return older.exp !== undefined && older.exp === older.expiresAt &&
