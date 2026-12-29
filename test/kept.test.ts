@@ -356,6 +356,18 @@ describe("the session the visitor goes on with", () => {
       assert.deepEqual(await visitWithLateKeys(sent, [r1!, r2!, r3!], 3000, answer), { who: "a", refreshToken: refreshOf(r3!.cookies) });
     });
 
+    // With tokens of equal life, as Supabase gives them. The time that takes is for a sign-out to come meanwhile too.
+    it("looks at no signature of the one read when its renewal is refused and the newer one was issued after it", async (t) => {
+      const [older, newer] = await copiesAt(4200, [[0, 3600], [3500, 3600]]);
+      const verify = t.mock.method(Object.getPrototypeOf(crypto.subtle) as SubtleCrypto, "verify");
+      const answer: Answer = async (path) => (path === "token" ? waiting(1000).then(() => json(429, { code: "over_request_rate_limit" })) : undefined);
+      const visited = await visitWithLateKeys([...(await keep(newer!.cookies)), ...older!.cookies], [older!, newer!], 3000, answer);
+      assert.deepEqual(visited, { who: "a", refreshToken: refreshOf(newer!.cookies) });
+      const checked = verify.mock.calls.map(({ arguments: [, , , signed] }) => Buffer.from(signed as Uint8Array).toString());
+      const isChecked = ({ token }: HeldSession) => checked.includes(token.slice(0, token.lastIndexOf(".")));
+      assert.deepEqual([isChecked(newer!), isChecked(older!)], [true, false]);
+    });
+
     it("is the one issued last when the process has no keys yet, also when the one read is over", async () => {
       const [r1, r2, r3] = await copiesAt(3700, [[0, 3600], [600, 600], [1110, 600]]);
       const ended = await supabase.issue("b", "dead");
@@ -488,6 +500,21 @@ describe("the session the visitor goes on with", () => {
       "a key that is not published": { alg: "ES256", typ: "JWT", kid: "gone" },
       "a secret": { alg: "HS256", typ: "JWT" },
     };
+
+    it("is not waited for when the process has the keys, and the other names one that is not published", async () => {
+      const real = await supabase.issue("a", "expired", { ago: 60 });
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const forged = forge(real, -120, { iat: Math.floor(Date.now() / 1000) - 180, header: headers["a key that is not published"] });
+      const { value } = await timed(async () => {
+        await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk })));
+        supabase.start([real], "families");
+        // The keys and the renewal take 3 s each, and there are 5 for both.
+        const { client, paths } = clientWith([...(await keep(forged)), ...real.cookies], { answer: async () => void (await waiting(3000)) });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, paths };
+      });
+      assert.deepEqual(value, { who: "a", paths: ["token"] });
+    });
+
     for (const [what, header] of Object.entries(headers)) {
       const forged = (real: HeldSession, life: number) => forge(real, life, { iat: Math.floor(Date.now() / 1000) - 5, header });
 
@@ -538,6 +565,20 @@ describe("the session the visitor goes on with", () => {
       const { who, paths } = await visit([...planted, ...a.cookies], { known: [a] });
       assert.deepEqual([who, paths], ["a", ["token"]]);
     }
+  });
+
+  it("is not a forged one with a good token when the renewal of the one read is refused", async () => {
+    const only = await supabase.issue("a", "expired");
+    const answer: Answer = (path) => (path === "token" ? json(429, { code: "over_request_rate_limit" }) : undefined);
+    const { who, writes } = await visit([...(await keep(forge(only, 1800))), ...only.cookies], { known: [only], answer });
+    assert.deepEqual([who, writes], [undefined, []]);
+  });
+
+  it("is the newer one with no renewal while its token is good, though it may be next to the one read and has no mark", async () => {
+    const older = await supabase.issue("a", "expired", { ago: 60 });
+    const newer = await supabase.issue("a", "live");
+    const { who, paths } = await visit([...newer.cookies, ...older.cookies], { known: [older, newer] });
+    assert.deepEqual([who, paths], ["a", []]);
   });
 
   // Such a token names no key of the project's, so only Supabase can say that it is none of its own.

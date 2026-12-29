@@ -877,13 +877,14 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // By the keys the process has, with no call.
   const isSignedNow = async (token: string) => (hasKeyOf(url, token) ? isSigned(token) : undefined);
   // The copies in doubt that Supabase signed: only they are compared by when they were issued. When there are any in doubt
-  // the keys are waited for until then, and with no `until` they are not. A token that names no key puts none in doubt, as
-  // nothing here can say that Supabase signed it.
+  // and the process has no keys, those are waited for until then, and with no `until` they are not. A token that names no
+  // key, or one that is not among the keys the process has, goes by when it runs out: nothing here can say that Supabase
+  // signed it.
   async function signedOf(sessions: StoredSession[], until?: number): Promise<Set<StoredSession>> {
     const named = sessions.filter(({ accessToken }) => namesKey(accessToken));
     const inDoubt = named.filter((one) => named.some((other) => areInDoubt(one, other)));
     const areSigned = await Promise.all(inDoubt.map(async ({ accessToken }) =>
-      (await isSignedNow(accessToken)) ?? (until === undefined ? undefined : isSignedBy(accessToken, until))));
+      (await isSignedNow(accessToken)) ?? (until === undefined || hasKeys(url) ? undefined : isSignedBy(accessToken, until))));
     return new Set(inDoubt.filter((_, i) => areSigned[i]));
   }
   const ranked = async (sessions: StoredSession[], until?: number) => sorted(sessions, await signedOf(sessions, until));
@@ -1179,13 +1180,12 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // Nor is the signature of the one read looked at then: a sign-out that comes meanwhile would get the refusal.
     if (newer.length === 0) return undefined;
     // Not one that Supabase issued before the one read, though it runs out later: supabase-js would write it over that one.
-    const isReadSigned = await isSignedNow(read.accessToken);
     const isBefore = (one: StoredSession) => {
       const issuedAt = issueOf([one, read]);
       return issuedAt(one) < issuedAt(read);
     };
-    // No call: the keys are here.
-    for (const one of newer) if ((await isSigned(one.accessToken)) && !(isReadSigned && isBefore(one))) return answerOf(one);
+    // No call: the keys are here. Whether Supabase signed the one read is looked at only for one of those, as it takes time.
+    for (const one of newer) if ((await isSigned(one.accessToken)) && !(isBefore(one) && (await isSignedNow(read.accessToken)))) return answerOf(one);
     return undefined;
   }
   // The copies of a session that run out after it, with a token that needs no renewal, whoever signed it.
