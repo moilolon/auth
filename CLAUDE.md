@@ -541,11 +541,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           person who signed out; one of somebody else stays valid.
     - **Two copies of one session with another issued between them that lasted less than both,** as when the project
       goes from an hour to ten minutes and back to an hour: by their times it may look as if there were none
-      (`isNextOf`), and the same goes for one that was renewed long before its time. When the last cookie is the older
-      copy, both need a renewal and the newer one has no mark nor, with `AUTH_COOKIE_DOMAIN`, a copy kept with its
-      access token, the older one is sent and Supabase ends the session. A life that only gets shorter, or only longer,
-      does not do it. It closes with the mark, which a renewal writes where `AUTH_COOKIE_DOMAIN` is set, but for a host
-      that goes on with a cookie of its own (`isApart`).
+      (`isNextOf`). It may also look so when the life stays the same, if a copy was renewed before it had 90 s left, as
+      by a host whose clock is ahead, and the renewal after it was not late by as much: one second is enough. When the
+      last cookie is the older copy, both need a renewal and the newer one has no mark nor, with `AUTH_COOKIE_DOMAIN`, a
+      copy kept with its access token, the older one is sent and Supabase ends the session. A life that only gets
+      shorter, or only longer, does not do it by itself. It closes with the mark, which a renewal writes where
+      `AUTH_COOKIE_DOMAIN` is set, but for a host that goes on with a cookie of its own (`isApart`).
     - **Sessions of two people in one browser** are never ended by a visit, and a host that reads its own
       cookie never changes person but for a sign-in. One that reads the cookie of the domain shows whoever
       wrote it last, as in 0.1.7, or the last one to sign in while the browser has that session. That one
