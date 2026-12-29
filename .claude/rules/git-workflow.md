@@ -10,7 +10,7 @@ Types: `feature`, `bugfix`, `hotfix`, `refactor`, `docs`, `style`, `test`, `chor
 
 ## Commits
 
-Conventional format, imperative, lowercase, in English:
+Conventional format, imperative, lowercase; in English, pull request titles too:
 
 ```text
 type(scope): description
@@ -29,9 +29,10 @@ type(scope): description
 - Title `type: Description`, squash-merged into `main` (GitHub appends `(#N)`), with the PR title
   and body as the commit.
 - Body: *What changes*, *Why* and *How to check it*.
-- Assignee: `moilolon`. The labeler workflow assigns a pull request that has none when it is
-  opened; Dependabot's come assigned from `dependabot.yml`.
-- Checks (`.github/workflows/checks.yml`, job `checks`) must be green before merging.
+- Assignee: `moilolon`. The labeler workflow adds it when a pull request is opened or reopened; it
+  skips Dependabot's, which come assigned from `dependabot.yml`.
+- Checks (`.github/workflows/checks.yml`, job `checks`), if the repo has them, must be green before
+  merging.
 
 ## Versions
 
@@ -39,20 +40,27 @@ type(scope): description
   `orca-plugin.json` and `src/manifest.base.json`). It is never changed by hand: the
   `moilolon-release` app writes it.
 - The pull request's title decides the version: `feature` bumps the minor, `bugfix` and `hotfix`
-  the patch, and a `!` after the type (`feature!: …`) the major. Any other type, and Dependabot's
+  the patch, and a `!` after the type (`feature!: …`) the major. Any other title, and Dependabot's
   pull requests, release nothing. A repo's first version is `0.1.0`.
-- When the pull request is opened, or its title changes, `.github/workflows/version.yml` gives it
-  the `major`, `minor` or `patch` label and its size label, and the app adds the commit
-  `chore: bump the version to X.Y.Z` to the branch: `git pull` before working on it again.
-- When it is merged, `.github/workflows/release.yml` tags the squash commit as `vX.Y.Z` and
-  publishes the release, with its notes grouped by label (`.github/release.yml`).
-- Those two workflows, their script (`.github/scripts/release.mjs`) and the common block of
-  `.github/labeler.yml` come from workbench's templates: they are changed there, not here.
+- When the pull request is opened, reopened or edited (its title, for example), or gets new
+  commits, `.github/workflows/version.yml` gives it its size label and, only while its title
+  releases a version, the `major`, `minor` or `patch` one. If the branch does not carry the version
+  it should (the next one if the title releases, `main`'s if not), the app adds the commit
+  `chore: bump the version to X.Y.Z` to it: `git pull` before working on it again. When another
+  pull request releases a version, `.github/workflows/release.yml` adds that commit to the ones
+  still open that need it. Dependabot's pull requests, and any from a fork, are left out.
+- When a pull request whose title releases a version is merged, `.github/workflows/release.yml`
+  tags the squash commit as `vX.Y.Z` and publishes the release, with its notes grouped by label
+  (`.github/release.yml`).
+- Those two workflows, their script (`.github/scripts/release.mjs`), `.github/release.yml`, the
+  labeler workflow and the common block of `.github/labeler.yml` come from workbench's templates:
+  they are changed there, not here.
 
 ## This repo
 
 - The repo is public: `main` has a ruleset, and a pull request needs the `checks` job green and
   an approval before it is merged.
-- A release publishes the package to npm (`.github/workflows/publish.yml`). A `feature`,
-  `bugfix` or `hotfix` title is therefore a new version for every site that installs it: say in
-  the pull request body what a site has to change, or that it has to change nothing.
+- A release publishes the package to npm (`.github/workflows/publish.yml`). A `feature`, `bugfix`
+  or `hotfix` title, or any type with a `!` before the colon, is therefore a new version for every
+  site that installs it: say in the pull request body what a site has to change, or that it has to
+  change nothing.
