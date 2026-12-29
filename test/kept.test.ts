@@ -165,6 +165,37 @@ describe("the session the visitor goes on with", () => {
     }
   });
 
+  // The life the project gives its tokens may have changed between the copies. Each was renewed as soon as it could be, with
+  // 90 s left, which is when three come closest together. `lives` has that of each one, in minutes.
+  const copies = (lives: readonly number[], late = 0) => {
+    const issuedAt = lives.map((_, i) => lives.slice(0, i).reduce((sum, life) => sum + life * 60 - 90, i && late));
+    const end = issuedAt.at(-1)! + lives.at(-1)! * 60 + 60; // The newest ran out a minute ago.
+    return Promise.all(lives.map((life, i) => supabase.issue("a", "expired", { life: life * 60, ago: end - issuedAt[i]! - life * 60 })));
+  };
+  const refreshOf = (cookies: Cookie[]) => storedSessions([cookies.filter(({ name }) => !name.endsWith(" "))], SUPABASE_URL)[0]?.refreshToken;
+  const allLives = [[60, 60, 60], [10, 10, 10], [60, 10, 10], [10, 60, 60], [60, 60, 10], [10, 10, 60], [60, 30, 10], [10, 30, 60]] as const;
+  for (const domain of [".moilolon.com", ""]) for (const hasMark of [false, true]) {
+    const where = `${hasMark ? "with" : "without"} the mark, ${domain ? "with" : "without"} AUTH_COOKIE_DOMAIN`;
+    const cookiesOf = (one: HeldSession) => (hasMark ? [ofDomain(one)] : one.cookies);
+
+    for (const lives of allLives) it(`is never the older one when another was issued between: tokens of ${lives.join(", then ")} minutes, ${where}`, async () => {
+      const [first, between, last] = await copies(lives);
+      const { who, paths } = await visit([...cookiesOf(last!), ...first!.cookies], { domain, known: [first!, between!, last!] });
+      assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", ["token"], true]);
+    });
+
+    // As late as it may be: a second more, and one could have been issued between.
+    for (const lives of [[60, 60], [10, 10], [60, 10], [10, 60]] as const) it(`is the ${hasMark ? "newer" : "older"} one when nothing was issued between: tokens of ${lives.join(", then ")} minutes, ${where}`, async () => {
+      const most = Math.min(...lives) * 60 - 90;
+      for (const [late, isNext] of [[0, true], [most - 1, true], [most, false]] as const) {
+        const [older, newer] = await copies(lives, late);
+        const { who, paths, writes } = await visit([...cookiesOf(newer!), ...older!.cookies], { domain, known: [older!, newer!] });
+        const isOlderSent = refreshOf(writes) === refreshOf(newer!.cookies);
+        assert.deepEqual([who, paths, isOlderSent], ["a", ["token"], isNext && !hasMark], `${late} s late`);
+      }
+    });
+  }
+
   it("is not a forged one that says to be newer, nor one that supabase-js cannot read", async () => {
     const session = storedSessions([a.cookies], SUPABASE_URL)[0]!;
     const broken = { name: COOKIE_NAME, value: JSON.stringify({ ...JSON.parse(cookieValueOf(session)), user: true }) };
