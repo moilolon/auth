@@ -78,12 +78,13 @@ The coordinator runs on the model the owner chose for the session.
 ## What waits for the owner
 
 - Any change to `docs/plan.md`, to a GitHub Actions workflow or to a repository setting.
-- Merging a pull request that releases a version (a `feature`, `bugfix` or `hotfix` title), and
-  anything outside this repository.
+- Merging a pull request that releases a version (a `feature`, `bugfix` or `hotfix` title, or any
+  type with a `!` before the colon, such as `refactor!: …` or `refactor(api)!: …`), and anything
+  outside this repository.
 - A spike that answers no: its phase stops and the alternative is proposed.
 
-Everything else (a `refactor`, `test`, `docs` or `chore` pull request) is merged by squash once
-the reviewer approved and every check passes.
+Everything else (a `refactor`, `style`, `test`, `docs` or `chore` pull request with no `!` before
+the colon of its title) is merged by squash once the reviewer approved and every check passes.
 
 ## The report
 
