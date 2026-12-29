@@ -98,8 +98,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       renewal. Never to sign out (but when the site awaits something else between making the client and `signOut()`:
       supabase-js renews an expired token by itself, and nobody knows yet what it is for). To choose which
       cookie to read, a renewal waits for the keys a twentieth of the limit (`PATIENCE`, 250 ms) and then goes
-      on as if they said nothing; half of it when the browser has a newer copy, as sending the old one could
-      end the session. A token that needs no renewal waits it all, as nothing is known without the keys. A
+      on as if they said nothing; half of it when the browser has a newer copy, or one that says to be, as sending the
+      old one could end the session. A token that needs no renewal waits it all, as nothing is known without the keys. A
       sign-out waits the twentieth and takes the newest copy, as it asks for the others too; it waits half
       only to sort more than nine sessions (`bounded`).
     - **When the process has the keys, supabase-js verifies with those** (`knownKeys`), as its own cache may be empty: only
@@ -128,7 +128,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
       its token is still good, with no other call (`goOnWithNewest`), but never
-      with one issued before the one it sent. Of two timers that run out at once
+      with one issued before the one it sent, when Supabase signed both. Of two timers that run out at once
       either may be the first, so each one says that the time is over (`by`), and a process that was busy
       may find it gone before any timer runs, so the end of the call says it too (`sharing`). A timer may also end a
       little before its time: less than 2 ms is none (`msUntil`), or the keys would be asked for twice. A page
@@ -244,13 +244,19 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the others have the older: when both need a renewal and, by their times, nothing was issued between
       them, the older one is sent, as 0.1.7 did. Supabase takes the token before the last one and gives
       the last, so every host gets the same session. Not when the browser has a copy Supabase signed that was issued
-      between the two: the older one is two behind then, and would end the session.
+      between the two: the older one is two behind then, and would end the session. One with the refresh token of either of
+      them is not in between: Supabase gives the last one again when the one before comes back.
         - **The newest is the last one issued** (`newestFirst`: `exp` less `life`), and not the one that runs out last: when
           the project shortens the life of its tokens and a copy is renewed long before its time, that copy runs out after
           the ones that follow it. But a copy whose token needs no renewal goes before one that needs it: nothing is sent
           then, and the visitor is known also while Supabase does not answer. When a token does not say when it was
           issued, or says what cannot be (a life of none, or of more than a week), the ones compared with it go by when
           they run out (`issueOf`): Supabase always says it.
+        - **Only copies Supabase signed are compared so,** among themselves (`signedOf`, `sorted`). One it did not sign, or
+          that nobody can tell, goes by when it runs out, as before 0.2.3: what it says of when it was issued may be a lie,
+          and it would go before the real one. The keys are waited for only when there are copies in doubt (`areInDoubt`):
+          one that says to be the newer and does not run out last. With tokens of equal life, as Supabase gives them, there
+          are none.
         - **Between copies of different sessions,** first the session with the copy that runs out last (`sorted`,
           `firstSigned`), and of that one the newest. Which copy needs a renewal does not count there, as that changes
           with the time of the visit: with sessions of two people the visitor would be one and then the other, with no
@@ -495,9 +501,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **The older copies of a session wait** for the newest to be signed out, half the time left at
       most: their refresh token would end it as «used» first, and that says less.
 - **How many a sign-out revokes.** The session it reads and `MAX_OTHER_SESSIONS` (eight) more without
-  looking, all at once. When there are more, the ones Supabase signed go first, up to `MAX_SESSIONS`
+  asking for the keys, all at once. When there are more, the ones Supabase signed go first, up to `MAX_SESSIONS`
   (32), with eight at most of those it did not or that nothing can tell (short kept ones). What is left
   out is an error, unless what it did revoke ended it too. A mix of chunks counts as any other.
+    - **Of a session with several copies** (`signedFirst`), the ones Supabase signed go before the others, and of them the
+      newest first, or the real one would wait for a forged one. With eight sessions or fewer that is known only when the
+      process has their key, as no call is made for it. The others go after them in the order they came: the session cookies
+      before the kept ones, and of each the ones that run out last first. No copy waits for the one read when those keys say
+      that Supabase did not sign it.
     - **Beyond those 32 signed ones** (`endAll`), the people the rest are of are signed out of everywhere
       (`global`), whatever the scope: one call for each person, with a token of theirs that Supabase signed,
       at the same time as the others. **That ends their sessions in other devices too,** which the owner
@@ -549,7 +560,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           is of the same person;
         - two hosts asked for at the same time may send two copies of one session, and if the older gets
           to Supabase when the newer has been used, it ends the session: the visitor goes on with another
-          one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends;
+          one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends. So it is now too when the
+          older one runs out last and has the mark or is a kept one: until 0.2.2 the host with both took it for the newest
+          and sent it, as the other host did, and the session went on if none had been issued in between. Nothing in the
+          cookies says whether one was;
         - a sign-out in one host does not see it. With the scope `global` its session ends if it is of a
           person who signed out; one of somebody else stays valid.
     - **Two copies of one session with another issued between them that lasted less than both, and that the browser does not
@@ -560,6 +574,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       `AUTH_COOKIE_DOMAIN`, a copy kept with its access token, the older one is sent and Supabase ends the session. A life
       that only gets shorter, or only longer, does not do it by itself. It closes with the mark, which a renewal writes
       where `AUTH_COOKIE_DOMAIN` is set, but for a host that goes on with a cookie of its own (`isApart`).
+    - **An older copy that runs out after a newer one, when nothing says that Supabase signed them:** the signing keys take
+      more than half the time limit, or the project signs with a secret (HS256). The older one then counts as the newest, as
+      until 0.2.2: when both need a renewal it is sent, and Supabase ends the session. In a sign-out it is enough that the
+      keys take 250 ms, or, with eight sessions or fewer, that the process has none: then it may return an error for a
+      session it has ended. Going by what the copies say would close it, and a forged one would go before the real one.
+    - **A sign-out from eight sessions or fewer, one with a forged copy, when the process has no signing keys:** the real
+      copy may wait for the forged one half the time left, as with 0.2.2. When Supabase then takes longer than the other
+      half, that session stays valid, and the error says it. Asking for the keys before would close it, at one more call.
     - **An older copy that runs out after a newer one, in its last 90 s,** or while the signing keys are late: the newer one
       is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
       request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
