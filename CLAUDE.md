@@ -699,7 +699,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the sign-in too, whose cookies it removes. 0.1.7 left that one valid with no error. Of several called at once
       each has those waits, one after another: with a sign-in, a sign-out and both again, the last one begins 20 s
       later at most. With a copy that Supabase did not sign a sign-out may take longer than until 0.2.2, and never more than
-      those 10 s: the copy it signed has its time first, and the session that stayed valid is ended.
+      those 10 s: the copy it signed has its time first.
     - **A visit in a client where a sign-in does not answer** takes up to 5 s, when its token has to be renewed: the
       renewal waits for the sign-in, or the new session could be lost. In 0.1.7 it did not wait, and could lose it.
 - **`updateSession` and the other sessions.** Renewing or removing the session it reads also takes the
