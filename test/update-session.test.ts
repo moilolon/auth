@@ -18,7 +18,7 @@ afterEach(() => {
 
 const expiredAt = () => Math.floor(Date.now() / 1000) - 60;
 
-async function expiredRequest(path = "/messages", headers: Record<string, string> = {}) {
+async function expiredRequest(path = "/p/panel", headers: Record<string, string> = {}) {
   const key = await makeKey();
   const cookie = sessionCookie(await signToken(key, { user_role: "owner", exp: expiredAt() }), { expires_at: expiredAt() });
   const request = new NextRequest(`https://dashboard.moilolon.com${path}`, {
@@ -50,7 +50,7 @@ describe("the cookies updateSession forwards after a renewal", () => {
         token: () => json(200, { ...decodeCookie(sessionCookie(access_token).value), refresh_token: "refresh-token-2" }),
       });
       const cookie = [others, ...(other ? [`${COOKIE_NAME}=${other}`] : []), `${COOKIE_NAME}=${read}`].join("; ");
-      const request = new NextRequest("https://dashboard.moilolon.com/messages", { headers: { cookie } });
+      const request = new NextRequest("https://dashboard.moilolon.com/p/panel", { headers: { cookie } });
       const response = await updateSession(request, { fetch: supabase.fetch });
       const pairs = response.headers.get("x-middleware-request-cookie")?.split("; ") ?? [];
       const values = pairs.filter((pair) => pair.startsWith(`${COOKIE_NAME}=`)).map((pair) => pair.slice(COOKIE_NAME.length + 1));
@@ -128,7 +128,7 @@ describe("updateSession", () => {
     const unknown = Buffer.from(JSON.stringify({ alg: "XX999", typ: "JWT", kid: key.kid })).toString("base64url");
     for (const h of [header, unknown]) {
       const crafted = sessionCookie(`${h}.${payload}.${signature}`);
-      const request = new NextRequest("https://dashboard.moilolon.com/messages", { headers: { cookie: `${crafted.name}=${crafted.value}` } });
+      const request = new NextRequest("https://dashboard.moilolon.com/p/panel", { headers: { cookie: `${crafted.name}=${crafted.value}` } });
       const supabase = fakeSupabase({ keys: [key] });
       const response = await updateSession(request, { fetch: supabase.fetch });
       assert.equal(response.status, 200);
@@ -146,10 +146,10 @@ describe("updateSession", () => {
   });
 
   it("tells the page which URL was asked for, whatever the visitor sent in that header", async () => {
-    const { request } = await expiredRequest("/messages?id=3", { [NEXT_HEADER]: "https://evil.com/" });
+    const { request } = await expiredRequest("/p/panel?id=3", { [NEXT_HEADER]: "https://evil.com/" });
     const supabase = fakeSupabase({ token: () => json(429, {}) });
     const response = await updateSession(request, { fetch: supabase.fetch });
-    assert.equal(response.headers.get(`x-middleware-request-${NEXT_HEADER}`), "https://dashboard.moilolon.com/messages?id=3");
+    assert.equal(response.headers.get(`x-middleware-request-${NEXT_HEADER}`), "https://dashboard.moilolon.com/p/panel?id=3");
   });
 
   it("does nothing for a file", async () => {

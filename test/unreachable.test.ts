@@ -24,7 +24,7 @@ afterEach(() => {
 type Options = (key: TestKey, fresh: string) => FakeSupabaseOptions;
 
 // `lifetime` is the seconds the access token has left; `null` sends no session.
-async function proxy(lifetime: number | null, options: Options, path = "/messages") {
+async function proxy(lifetime: number | null, options: Options, path = "/p/panel") {
   const key = await makeKey();
   const headers: Record<string, string> = { [UNREACHABLE_HEADER]: "forged", [SKIP_RENEWAL_HEADER]: "forged" };
   if (lifetime !== null) {

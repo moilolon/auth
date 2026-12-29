@@ -12,7 +12,7 @@ import { createClient, createRouteClient, getSession, REFUSED_HEADER, requireRol
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
 import { bodyOf, browserJar, COOKIE_NAME, cookiesOf, forge, forgetKeys, forwarded, giveKeys, hang, HOUR, json, makeKey, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
 
-const PAGE = "https://moilolon.com/messages";
+const PAGE = "https://moilolon.com/p/panel";
 const SLOW = 3000;
 const issue = supabase.issue;
 // The keys of the fake: the process has them unless a test says otherwise.
