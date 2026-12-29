@@ -699,7 +699,21 @@ const RENEWAL_MARGIN = 90;
 const needsRenewal = ({ exp = 0 }: StoredSession) => exp - Date.now() / 1000 < RENEWAL_MARGIN;
 // Whether the expiry of a cookie is the one of its token, as Supabase gives them. A kept one has the token's.
 const isAsGiven = ({ expiresAt, exp, text }: StoredSession) => text === undefined || expiresAt === exp;
-const newestFirst = (a: StoredSession, b: StoredSession) => (b.exp ?? 0) - (a.exp ?? 0);
+// When each of some sessions was issued, to compare them. The one that runs out last may not be the last one issued, as
+// the project may have shortened the life of its tokens since. Supabase says it in each token: when one of them does not,
+// or says what cannot be, all go by when they run out, or the two times would be compared with each other.
+function issueOf(sessions: StoredSession[]): (session: StoredSession) => number {
+  const isSaid = ({ exp, life = 0 }: StoredSession) => exp === undefined || (life > 0 && life <= WEEK);
+  const areSaid = sessions.every(isSaid);
+  return ({ exp = 0, life = 0 }) => (areSaid ? exp - life : exp);
+}
+// The order in which a visit takes some sessions: before all, those with a token that needs no renewal, as nothing is sent
+// of them, and then the last one issued, as Supabase ends a session when an old refresh token comes back.
+function newestFirst(sessions: StoredSession[]): (a: StoredSession, b: StoredSession) => number {
+  const issuedAt = issueOf(sessions);
+  return (a, b) => Number(needsRenewal(a)) - Number(needsRenewal(b)) || issuedAt(b) - issuedAt(a);
+}
+const sorted = (sessions: StoredSession[]) => sessions.toSorted(newestFirst(sessions));
 
 /**
  * What part of the time limit a renewal waits for the signing keys, to know whose cookie to read, before
@@ -897,7 +911,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const isOwn = hasLatest ? (one: StoredSession) => !isLastIn && isIn(one)
       : owner ? ({ id }: StoredSession) => id === owner.id
       : ({ id }: StoredSession) => pinned !== undefined && pinned.user !== last?.user && id === pinned.id;
-    const own = both.filter(isOwn).toSorted(newestFirst);
+    const own = sorted(both.filter(isOwn));
     // One kept with no room for its access token has to be renewed first: Supabase gives another, or says why not.
     const found = signingOut ? undefined : kept.find((one) => !one.accessToken && isOwn(one));
     const short = found && toRenew(found);
@@ -927,7 +941,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       return next === "unknown" ? without : giving(next);
     }
     const asRead = read === last ? cookies : giving(read!);
-    const newer = both.filter(({ id, exp = 0 }) => id && id === read?.id && exp > (read.exp ?? 0));
+    const copiesOfRead = both.filter(({ id }) => id && id === read?.id);
+    const compare = newestFirst([...copiesOfRead, ...(read ? [read] : [])]);
+    const newer = copiesOfRead.filter((one) => compare(one, read!) < 0);
     // When the last cookie has none, the chunks sent may be of two people. Then only the session every host
     // has will do: another would be written for the domain, and the hosts that read that one would change
     // accounts.
@@ -958,7 +974,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // would be written over this one, which nobody would know of any more.
   function ownerIn(good: StoredSession[]): StoredSession | undefined {
     const ofDomain = good.find(({ isOfDomain }) => isOfDomain);
-    return ofDomain && good.filter(({ id, user, isOfDomain }) => !isOfDomain && id && user && user !== ofDomain.user).toSorted(newestFirst)[0];
+    return ofDomain && sorted(good.filter(({ id, user, isOfDomain }) => !isOfDomain && id && user && user !== ofDomain.user))[0];
   }
   // Whether Supabase did not sign the token of a session. When its key is not one of the project, only
   // Supabase can say, and it is asked while the token has not run out; a renewal says it of the others.
@@ -1011,7 +1027,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
   // The newest one with a token Supabase signed, or that nobody can tell by then if `takesUnknown`.
   async function firstSigned(sessions: StoredSession[], until: number, takesUnknown = false): Promise<StoredSession | undefined> {
-    for (const session of sessions.toSorted(newestFirst).slice(0, MAX_OTHER_SESSIONS)) {
+    for (const session of sorted(sessions).slice(0, MAX_OTHER_SESSIONS)) {
       const signed = session.accessToken ? await isSignedBy(session.accessToken, until) : false;
       if (signed || (takesUnknown && signed === undefined)) return session;
     }
@@ -1025,10 +1041,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   async function nextOf(read: StoredSession, all: Cookie[][], until: number, renew?: (session: StoredSession, ms: number) => Promise<"over" | "unknown" | "good">): Promise<StoredSession | "unknown" | undefined> {
     const rest = () => msUntil(until);
     const signedOut = signedOutIn(all);
-    const others = [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
+    const others = sorted([...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
       .filter(({ id, user, accessToken, refreshToken }) =>
-        accessToken && user && user === read.user && id && id !== read.id && !signedOut.includes(id) && refreshToken !== read.refreshToken)
-      .toSorted(newestFirst);
+        accessToken && user && user === read.user && id && id !== read.id && !signedOut.includes(id) && refreshToken !== read.refreshToken));
     // The newest copy of each: Supabase ends a session when an old refresh token comes back.
     const newest = others.filter(({ id }, i) => others.findIndex((one) => one.id === id) === i);
     for (const other of newest.slice(0, MAX_OTHER_SESSIONS)) {
@@ -1063,7 +1078,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const pins = valuesOf(personCookieName(url), all).map((value) => value.split("."));
     if (pins.length === 0) return undefined;
     const latest = latestIn(all);
-    return [...storedSessions(all, url).filter(isAsGiven), ...keptSessions(all, url)].toSorted(newestFirst).find(({ id, user }) =>
+    return sorted([...storedSessions(all, url).filter(isAsGiven), ...keptSessions(all, url)]).find(({ id, user }) =>
       id && user && pins.some(([its, seen]) => its === id && latest.every((one) => one === seen)));
   }
   // supabase-js reads them several times in each call: the answer is the same while they are.
@@ -1112,13 +1127,15 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     for (const one of await newerThan(read)) if (await isSigned(one.accessToken)) return answerOf(one);
     return undefined;
   }
-  // The newer copies of a session with a token that needs no renewal, whoever signed it.
-  async function newerThan({ id, exp = 0 }: StoredSession): Promise<StoredSession[]> {
-    if (!id) return [];
+  // The copies issued after the one of a session, with a token that needs no renewal, whoever signed it. Not one that only
+  // runs out later: supabase-js would write it over the last one issued.
+  async function newerThan(session: StoredSession): Promise<StoredSession[]> {
+    if (!session.id) return [];
     const all = await lists();
-    return [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
-      .filter((one) => one.accessToken && one.id === id && !needsRenewal(one) && (one.exp ?? 0) > exp)
-      .toSorted(newestFirst).slice(0, MAX_OTHER_SESSIONS);
+    const copies = [...storedSessions(all, url).filter((one) => isAsGiven(one) && isReadable(one.text ?? "")), ...keptSessions(all, url)]
+      .filter((one) => one.accessToken && one.id === session.id);
+    const issuedAt = issueOf([...copies, session]);
+    return sorted(copies.filter((one) => !needsRenewal(one) && issuedAt(one) > issuedAt(session))).slice(0, MAX_OTHER_SESSIONS);
   }
   // A session the browser has, as if a renewal had given it.
   function answerOf(session: StoredSession): Response {
@@ -1589,7 +1606,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // And the one before as it was renewed meanwhile, which no cookie may have, or only a kept one.
       const inCookies = distinct([...stored, ...rest, ...state.entered, ...state.renewed], known);
       current = [...known, ...inCookies, ...distinct(keptSessions(all, url), [...known, ...inCookies])];
-      const { asking, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
+      const { asking: unordered, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
+      // What may be a mix of chunks says nothing sure of its times, and goes after the rest.
+      const isWhole = (one: StoredSession) => Boolean(one.accessToken) && isAsGiven(one) && !one.isSpliced;
+      const asking = [...sorted(unordered.filter(isWhole)), ...unordered.filter((one) => !isWhole(one))];
       // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
       // sign it out. So the older copies of a session wait for the first ones, but not for long: what a
       // cookie says to be may be a lie, and the session behind it has to be asked for too.
@@ -1678,7 +1698,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     let beyond: StoredSession[][] = [];
     if (good.length > MAX_SESSIONS) {
       const ids = new Set(read && (await isSignedBy(read.accessToken, until)) ? [read.id] : []);
-      const each = good.toSorted(newestFirst).filter(({ id }) => id && !ids.has(id) && ids.add(id));
+      const each = sorted(good).filter(({ id }) => id && !ids.has(id) && ids.add(id));
       const people = new Map<string | undefined, StoredSession[]>();
       for (const one of each) people.set(one.user, [...(people.get(one.user) ?? []), one]);
       // The people with the fewest go first, and of those the visitor: so the ones to sign out of everywhere

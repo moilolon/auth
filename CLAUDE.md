@@ -127,7 +127,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - So keys and renewal that each come in less than 5 s leave the visitor known, and whatever hangs a
       client is done in 5 s. An older copy may be sent because the keys were late: when that renewal fails
       for no reason of the session and by then the keys came, the visit goes on with the newest copy if
-      its token is still good, with no other call (`goOnWithNewest`). Of two timers that run out at once
+      its token is still good, with no other call (`goOnWithNewest`), but never
+      with one issued before the one it sent. Of two timers that run out at once
       either may be the first, so each one says that the time is over (`by`), and a process that was busy
       may find it gone before any timer runs, so the end of the call says it too (`sharing`). A timer may also end a
       little before its time: less than 2 ms is none (`msUntil`), or the keys would be asked for twice. A page
@@ -243,6 +244,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the others have the older: when both need a renewal and, by their times, nothing was issued between
       them, the older one is sent, as 0.1.7 did. Supabase takes the token before the last one and gives
       the last, so every host gets the same session.
+        - **The newest is the last one issued** (`newestFirst`: `exp` less `life`), and not the one that runs out last: when
+          the project shortens the life of its tokens and a copy is renewed long before its time, that copy runs out after
+          the ones that follow it. But a copy whose token needs no renewal goes before one that needs it: nothing is sent
+          then, and the visitor is known also while Supabase does not answer. When a token does not say when it was
+          issued, or says what cannot be (a life of none, or of more than a week), the ones compared with it go by when
+          they run out (`issueOf`): Supabase always says it.
     - **The one of the last sign-in,** before all the rest (`latestIn`). A sign-in leaves its `session_id`,
       and no token, in `sb-<ref>-auth-token-signed-in` (`signedInCookieName`), for the whole domain, and every
       host reads that session while the browser has it, in a session cookie or in a kept one: every sign-in keeps

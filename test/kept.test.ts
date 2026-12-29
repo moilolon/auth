@@ -196,6 +196,98 @@ describe("the session the visitor goes on with", () => {
     });
   }
 
+  // The life of the tokens went from an hour to ten minutes, and R1 was renewed long before its time: it runs out after the
+  // two that came later. By `now`, in seconds since R1 was given: at 3,700 all have run out, at 1,800 all but R1.
+  describe("when an older copy runs out last", () => {
+    const issue = (now: number, more: object = {}) => Promise.all(([[0, 3600], [600, 600], [1110, 600]] as const).map(([at, life]) =>
+      supabase.issue("a", "expired", { life, ago: now - at - life, ...more })));
+    const keep = (one: HeldSession) => keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+    const signedIn = { name: `${COOKIE_NAME}-signed-in`, value: "a" };
+    type Ways = Record<string, (r1: HeldSession, r3: HeldSession) => Cookie[] | Promise<Cookie[]>>;
+    const newestSent: Ways = {
+      "both with the mark, the newest the last": (r1, r3) => [ofDomain(r1), ofDomain(r3)],
+      "the older one kept, the newest with the mark": async (r1, r3) => [...(await keep(r1)), ofDomain(r3)],
+      "the newest with the mark, the older one the last": (r1, r3) => [ofDomain(r3), ...r1.cookies],
+      "the older one with the mark, the newest the last": (r1, r3) => [ofDomain(r1), ...r3.cookies],
+      "the newest kept, the older one the last": async (r1, r3) => [...(await keep(r3)), ...r1.cookies],
+      "both kept, of the last sign-in, under somebody else": async (r1, r3) => [signedIn, ...(await keep(r1)), ...(await keep(r3)), ...theirs.cookies],
+    };
+    for (const [what, sent] of Object.entries(newestSent)) {
+      it(`is the one issued last once all need a renewal: ${what}`, async () => {
+        const [r1, r2, r3] = await issue(3700);
+        const { who, paths } = await visit(await sent(r1!, r3!), { known: [r1!, r2!, r3!, theirs] });
+        assert.deepEqual([who, paths[0], supabase.valid.has("a")], ["a", "token", true]);
+        // With less left than supabase-js renews a token with, too.
+        const [s1, s2, s3] = await issue(3550);
+        const soon = await visit(await sent(s1!, s3!), { known: [s1!, s2!, s3!, theirs] });
+        assert.deepEqual([soon.who, soon.paths[0], supabase.valid.has("a")], ["a", "token", true]);
+      });
+
+      it(`is the one with a token still good, with no renewal, while there is one: ${what}`, async () => {
+        const [r1, r2, r3] = await issue(1800);
+        for (const answer of [undefined, hang]) {
+          const { who, paths, writes } = await visit(await sent(r1!, r3!), { known: [r1!, r2!, r3!, theirs], answer });
+          assert.deepEqual([who, paths, writes], ["a", [], []]);
+        }
+      });
+    }
+
+    it("is the one issued last of two with a token still good", async () => {
+      const [r1, r2] = await issue(700);
+      const { client, writes } = await visit([ofDomain(r2!), ...r1!.cookies], { known: [r1!, r2!] });
+      assert.equal((await client.auth.getSession()).data.session?.access_token, r2!.token);
+      assert.deepEqual(writes, []);
+    });
+
+    it("does not give way to the older one when its renewal is refused for no reason of the session", async () => {
+      const [r1, r2] = await issue(700);
+      const { client, writes } = await visit([ofDomain(r2!), ...r1!.cookies], { known: [r1!, r2!], answer: () => json(429, { code: "over_request_rate_limit" }) });
+      assert.ok((await client.auth.refreshSession()).error);
+      assert.deepEqual(writes, []);
+    });
+
+    it("is the one issued last also when the visitor goes on with that session, as the one read is over", async () => {
+      const [r1, r2, r3] = await issue(3700);
+      const ended = await supabase.issue("b", "dead");
+      const { who, paths } = await visit([...(await keep(r1!)), ...(await keep(r3!)), ofDomain(ended)], { known: [r1!, r2!, r3!] });
+      assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", ["token", "token"], true]);
+    });
+
+    it("signs out with the one issued last first, so no error says that the session may go on", async () => {
+      const [r1, r2, r3] = await issue(3700);
+      for (const sent of [[ofDomain(r3!), ...r1!.cookies], [ofDomain(r1!), ofDomain(r3!)], [...r1!.cookies, ofDomain(r3!), ...theirs.cookies], [...r1!.cookies, ...(await keep(r3!)), ...theirs.cookies]]) {
+        supabase.start([r1!, r2!, r3!, theirs], "families");
+        const { client } = clientWith(sent);
+        assert.equal((await client.auth.signOut({ scope: "local" })).error, null);
+        assert.equal(supabase.valid.has("a"), false);
+      }
+    });
+
+    // Supabase always says when it issued a token. Where one of them does not, or says what cannot be, nothing else is
+    // known than when each runs out.
+    for (const [what, iat] of Object.entries({ "no": undefined, "a text for": "0", "a zero for": 0, "a negative": -5, "a later than its end": 9e9 })) {
+      it(`is the one that runs out last when a token has ${what} time of issue`, async () => {
+        const between = await supabase.issue("a", "expired", { ago: 1000 });
+        for (const [one, other] of [[{ iat }, {}], [{}, { iat }], [{ iat }, { iat }]]) {
+          const [first, last] = [await supabase.issue("a", "expired", { ago: 2000, ...one }), await supabase.issue("a", "expired", other)];
+          for (const sent of [[ofDomain(last), ...first.cookies], [ofDomain(first), ofDomain(last)]]) {
+            const { who, paths } = await visit(sent, { known: [first, between, last] });
+            assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", ["token"], true]);
+          }
+        }
+      });
+    }
+
+    it("is not a forged one that says to be issued later", async () => {
+      const [r1, r2, r3] = await issue(3700);
+      const seconds = Math.floor(Date.now() / 1000);
+      for (const [life, iat] of [[7200, seconds], [-30, seconds - 60]] as const) {
+        const { who, paths } = await visit([...forge(r3!, life, { iat }), ofDomain(r3!), ...r1!.cookies], { known: [r1!, r2!, r3!] });
+        assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", ["token"], true]);
+      }
+    });
+  });
+
   it("is not a forged one that says to be newer, nor one that supabase-js cannot read", async () => {
     const session = storedSessions([a.cookies], SUPABASE_URL)[0]!;
     const broken = { name: COOKIE_NAME, value: JSON.stringify({ ...JSON.parse(cookieValueOf(session)), user: true }) };
