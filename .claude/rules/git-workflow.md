@@ -10,7 +10,7 @@ Types: `feature`, `bugfix`, `hotfix`, `refactor`, `docs`, `style`, `test`, `chor
 
 ## Commits
 
-Conventional format, imperative, lowercase, in English (pull request titles too):
+Conventional format, imperative, lowercase; in English, pull request titles too:
 
 ```text
 type(scope): description
