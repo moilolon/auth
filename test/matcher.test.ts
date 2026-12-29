@@ -42,7 +42,7 @@ describe("authMatcher", () => {
     assert.deepEqual(authMatcher(["/admin/:id"], { authRoutes: false }), ["/admin/:id"]);
   });
 
-  it("refuses the root and a path without a slash", () => {
+  it("refuses the root and a path that does not start with a slash", () => {
     assert.throws(() => authMatcher(["/"]));
     assert.throws(() => authMatcher(["p/panel"]));
   });

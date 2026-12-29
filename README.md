@@ -212,9 +212,9 @@ export const proxy = (request: NextRequest) => updateSession(request);
 export const config = { matcher: ["/p/panel/:path*", "/api/session"] };
 ```
 
-A last path segment with a dot (`/p/panel/a.b`) is taken for a file and is not renewed. Where a
-route has no `proxy.ts`, `requireRole("owner", { next })` takes an absolute `next`
-(`https://site/page`).
+A last path segment that ends in a dot and letters or digits (`/p/panel/a.b`) is taken for a file
+and is not renewed. Where a route has no `proxy.ts`, `requireRole("owner", { next })` takes an
+absolute `next` (`https://site/page`).
 
 A private page:
 

@@ -339,8 +339,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   with the token before. And it may save the
   new one twice, for the two of them, as when the keys take longer than `PATIENCE`: the writes of a client go one
   after another (`inTurn`), and the second one leaves the copy too. It may also be the new one that is
-  renewed at once, where the clock of the host is ahead by the life of the token, less the 90 s supabase-js renews it
-  before (so by 8.5 minutes at moilolon.com): then what is left to write of the sign-in is
+  renewed at once, where the clock of the host is ahead by the life of the token or more (ten minutes at
+  moilolon.com): then what is left to write of the sign-in is
   only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
   supabase-js writes one, and the others are kept (`RefreshState.entered`). It writes the one it saved last, which may
   not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in,
@@ -356,7 +356,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
   So the call may take until 5 s after the client was made, when it would have been answered before. Behind `proxy.ts`
   too, when the renewal hung there: the client begins it again, and the request takes 10 s. And on a host whose clock
-  is that far ahead, or more, that renewal may be the one of the new session, which supabase-js begins as soon as it is
+  is that far ahead, that renewal may be the one of the new session, which supabase-js begins as soon as it is
   written over another: the call waits for that one, also when nothing was renewing the one before. A route that gives
   up on it sooner answers with the new session all the same, and the one before is kept with its old token. With no
   renewal on its way it waits for nothing. The call returns once all that the client is writing is written
@@ -383,11 +383,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **The copy of the session.** Every sign-in keeps one of the session it writes. So does a visit, of the one it
   renews, when it drops others, when it writes for the domain a session no cookie with the mark had (the first
   renewal of one of 0.1.7, or of one of this host alone), and when it renews one long before its time (`isEarly`: less
-  than half a life after the one before), as a host may whose clock is ahead by more than that half, less those 90 s
-  (3.5 minutes at moilolon.com), or a site that calls `refreshSession()`. That is known by the times
-  of its two tokens, both of Supabase, and by no clock. Another host asked for at the same time may write over the
-  cookie of the domain, or somebody else sign in, and only the copy says that session to the hosts and to a
-  sign-out.
+  than half a life after the one before), as a host may whose clock is ahead by more than that half, less the 90 s
+  supabase-js renews a token before (3.5 minutes at moilolon.com), or a site that calls `refreshSession()`. That is
+  known by the times of its two tokens, both of Supabase, and by no clock. Another host asked for at the same time
+  may write over the cookie of the domain, or somebody else sign in, and only the copy says that session to the
+  hosts and to a sign-out.
     - **It lasts two renewals.** The first one leaves it short (147 characters), and the second one removes it, or
       whoever finds the session over: when Supabase signed the token that says which one it is, and one cookie has
       it with the refresh token (`isOfOneCookie`), as a forged one or a mix of chunks says nothing of the session it
@@ -510,7 +510,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       global sign-out, and 32 do not.
 - **The limits that stay.** The README lists none; keep them here, exact, each with what would close it:
     - **A session whose refresh token was used** (`refresh_token_already_used`) may have an access token
-      that is good until it runs out, ten minutes after it was given at moilolon.com. Ending it takes that token
+      that is good until it runs out: at moilolon.com, ten minutes after it was given. Ending it takes that token
       or an admin key, and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase
       shortens it.
     - **A refresh token Supabase has deleted,** a day after it was used, in a project that does so: the answer
@@ -689,16 +689,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `requireRole(role, { next })`, where `next` must be an absolute URL (`https://site/page`): the
   sign-in is on another host, so a relative one would resolve there, and `requireRole` throws on
   it. `safeNext` also checks the normalised result, so dot segments (`/.//evil.com`) cannot
-  rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5
-  has to serve that path.
+  rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`, and home
+  serves it.
 - **Which roles enter** (`requireRoleWith`): what is asked for is made a list before comparing, as
   `"owner".includes("own")` is true and a role called `own` would get in. A session with no role (`null`)
   never enters, whatever is asked for.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
   `proxy.ts`; `authMatcher` returns a list to test it against (the private routes and, by default, the
   sign-in ones and `/api/session`), it cannot be called there.
-  `updateSession` skips a last path segment with a dot (`/p/panel/a.b`, taken for a file), so a
-  private dynamic route whose last segment has a dot is never refreshed there.
+  `updateSession` skips a last path segment that ends in a dot and letters or digits (`/p/panel/a.b`,
+  taken for a file), so a private dynamic route with such a segment is never refreshed there.
 - `next`, `@supabase/ssr` and `@supabase/supabase-js` are peer dependencies: the site owns
   their versions, and `@supabase/ssr` returns its client typed against the other.
 - `.github/workflows/checks.yml` (job `checks`, the status the `main` ruleset requires) runs the

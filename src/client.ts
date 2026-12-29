@@ -712,8 +712,9 @@ const MARGIN_MS = 1_000;
 // expire, so a copy in between would put them two lives apart. It assumes that none was renewed long before its time,
 // and that the copy in between, which nobody has here, would last as long as the older one. If the project gave its
 // tokens a shorter life between the two, that copy could have lasted less, and this would say that there was none: the
-// older one would be sent, which is two behind, and Supabase would end the session. With a longer life it is not wrong
-// that way: at most the newer one is read, as when nobody came for long.
+// older one would be sent, which is two behind or more, and Supabase would end the session. Only where the newer one
+// has neither the mark nor a copy with its access token kept for the domain (`isEverywhere`). With a longer life it is
+// not wrong that way: at most the newer one is read, as when nobody came for long.
 function isNextOf(newer: StoredSession, older: StoredSession): boolean {
   const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
   return older.exp !== undefined && older.exp === older.expiresAt &&
@@ -893,7 +894,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const owner = last || signingOut || hasLatest ? undefined : ownerIn(good);
     isApart = owner !== undefined;
     const pinned = signingOut ? undefined : pinnedIn(all);
-    // Its chunks may be mixed with those of a visit that ended later, in a site with an older version.
+    // Its chunks may be mixed with those of a visit that ended later, in a site with a version before 0.1.8.
     const isLastIn = isIn(last) && isAsGiven(last!);
     const isOwn = hasLatest ? (one: StoredSession) => !isLastIn && isIn(one)
       : owner ? ({ id }: StoredSession) => id === owner.id
@@ -1142,7 +1143,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const all = await lists();
     const last = readStoredSession(store.getAll(), url);
     // Which of two cookies of one name the browser sent last, by what it sent: the one of the domain says
-    // so, once this version has written it, and then the other one is of the host alone.
+    // so, once 0.1.8 or a later version has written it, and then the other one is of the host alone.
     const sent = all.at(-1) ?? [];
     const sentLast = lastIn(sent);
     const ofDomain = storedSessions([sent], url).filter((one) => one.isOfDomain && isAsGiven(one));

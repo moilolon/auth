@@ -59,7 +59,7 @@ describe("safeNext refuses", () => {
     ["a control character", "/\u0001/evil.com"],
     ["a bare host", "evil.com"],
     ["a bare listed host", "moilolon.com/x"],
-    ["a relative path with no slash", "p/panel"],
+    ["a relative path that does not start with a slash", "p/panel"],
     ["a scheme with no slashes", "https:evil.com"],
     ["an ftp URL", "ftp://moilolon.com/"],
     ["a host with a wildcard", "https://*.moilolon.com/"],
