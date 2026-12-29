@@ -60,6 +60,7 @@ type(scope): description
 
 - The repo is public: `main` has a ruleset, and a pull request needs the `checks` job green and
   an approval before it is merged.
-- A release publishes the package to npm (`.github/workflows/publish.yml`). A `feature`,
-  `bugfix` or `hotfix` title is therefore a new version for every site that installs it: say in
-  the pull request body what a site has to change, or that it has to change nothing.
+- A release publishes the package to npm (`.github/workflows/publish.yml`). A `feature`, `bugfix`
+  or `hotfix` title, or any type with a `!` before the colon, is therefore a new version for every
+  site that installs it: say in the pull request body what a site has to change, or that it has to
+  change nothing.
