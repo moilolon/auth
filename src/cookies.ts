@@ -39,8 +39,8 @@ export const keptCookieName = (id: string, supabaseUrl: string): string => `${se
 export const NOT_ALL_KEPT = "more";
 
 /**
- * What a sign-out leaves for as long as an access token lasts: the `session_id` of each session it
- * signed out, and no token. A visit that was still running may write its cookies after the sign-out,
+ * What a sign-out leaves for as long as the access tokens it found last, and an hour at least: the `session_id` of
+ * each session it signed out, and no token. A visit that was still running may write its cookies after the sign-out,
  * and its token would be good until it runs out.
  */
 export const signedOutCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-signed-out`;

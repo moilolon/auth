@@ -689,7 +689,8 @@ const MAX_PEOPLE = 8;
 /** What the ids a sign-out leaves may take: the ones of `MAX_SESSIONS`, each a UUID. */
 const MAX_SIGNED_OUT_LENGTH = MAX_SESSIONS * 37;
 
-// How long an access token may last at Supabase: an hour by default and a week at most.
+// How long the access tokens of some sessions last, by the longest: a week at most, as at Supabase, and never less than
+// an hour, its default, also where the project gives them less: a session kept with no access token does not say it.
 const [HOUR, WEEK] = [60 * 60, 7 * 24 * 60 * 60];
 const lifeOf = (sessions: StoredSession[]) => Math.min(WEEK, Math.max(HOUR, ...sessions.map(({ life = 0 }) => life)));
 
@@ -708,7 +709,11 @@ const PATIENCE = 1 / 20;
 /** How long the signing keys have to serve after the time limit of a renewal: its timer ends late on a busy machine. */
 const MARGIN_MS = 1_000;
 // Whether nothing was issued between two copies of a session: a renewal waits for a token to be about to
-// expire, so a copy in between would put them two lives apart.
+// expire, so a copy in between would put them two lives apart. It assumes that none was renewed long before its time,
+// and that the copy in between, which nobody has here, would last as long as the older one. If the project gave its
+// tokens a shorter life between the two, that copy could have lasted less, and this would say that there was none: the
+// older one would be sent, which is two behind, and Supabase would end the session. With a longer life it is not wrong
+// that way: at most the newer one is read, as when nobody came for long.
 function isNextOf(newer: StoredSession, older: StoredSession): boolean {
   const issuedAt = ({ exp = Infinity, life = 0 }: StoredSession) => exp - life;
   return older.exp !== undefined && older.exp === older.expiresAt &&
@@ -1379,8 +1384,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         if (isOutdated(list)) return;
         if (!(await write(list, headers))) return;
         const more = await settle();
-        // By now the session of a sign-in may have been renewed, as when the clock of the host is an hour ahead,
-        // and that write come first. It no longer saw the ones this one took the cookies of: they are kept all
+        // By now the session of a sign-in may have been renewed, as when the clock of the host is ahead by the life of
+        // its token, and that write come first. It no longer saw the ones this one took the cookies of: they are kept all
         // the same, and the id of the sign-in left.
         const isLeft = (one: CookieToSet) => !isRemoval(one) && (isKeptCookie(one.name, url) || one.name === signedInCookieName(url));
         const after = isOutdated(list) ? more.filter(isLeft) : more;
@@ -1444,8 +1449,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       if (answer.error || !session) return answer;
       enterWith(state, session);
       closed = closed.filter(({ id }) => id !== claimsOf(session.access_token).id);
-      // supabase-js asks whose it is again or, where the clock of the host is an hour ahead, for its renewal: the
-      // answers are here, so nothing can fail by now.
+      // supabase-js asks whose it is again or, where the clock of the host is ahead by the life of the token, for its
+      // renewal: the answers are here, so nothing can fail by now.
       if (user) state.users.set(session.access_token, user);
       state.given = session;
       return answer;
@@ -1457,7 +1462,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // With a renewal of the one before on its way, supabase-js answers with what comes of that one.
     if (!isIt(entered)) entered = await setSession.call(client.auth, session);
     state.given = undefined;
-    // And on a host whose clock is an hour ahead, with the one that somebody signs in with at the same time.
+    // And on a host whose clock is that far ahead, with the one that somebody signs in with at the same time.
     return entered.error || isIt(entered) ? entered : answer;
   }
   // Whether a refresh token is of the session the client has, as when none is given.
