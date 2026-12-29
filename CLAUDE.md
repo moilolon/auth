@@ -243,13 +243,18 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       which is of the whole domain too, the newer one may be of this host alone, and
       the others have the older: when both need a renewal and, by their times, nothing was issued between
       them, the older one is sent, as 0.1.7 did. Supabase takes the token before the last one and gives
-      the last, so every host gets the same session.
+      the last, so every host gets the same session. Not when the browser has a copy Supabase signed that was issued
+      between the two: the older one is two behind then, and would end the session.
         - **The newest is the last one issued** (`newestFirst`: `exp` less `life`), and not the one that runs out last: when
           the project shortens the life of its tokens and a copy is renewed long before its time, that copy runs out after
           the ones that follow it. But a copy whose token needs no renewal goes before one that needs it: nothing is sent
           then, and the visitor is known also while Supabase does not answer. When a token does not say when it was
           issued, or says what cannot be (a life of none, or of more than a week), the ones compared with it go by when
           they run out (`issueOf`): Supabase always says it.
+        - **Between copies of different sessions,** first the session with the copy that runs out last (`sorted`,
+          `firstSigned`), and of that one the newest. Which copy needs a renewal does not count there, as that changes
+          with the time of the visit: with sessions of two people the visitor would be one and then the other, with no
+          sign-in.
     - **The one of the last sign-in,** before all the rest (`latestIn`). A sign-in leaves its `session_id`,
       and no token, in `sb-<ref>-auth-token-signed-in` (`signedInCookieName`), for the whole domain, and every
       host reads that session while the browser has it, in a session cookie or in a kept one: every sign-in keeps
@@ -275,8 +280,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
         - A planted one only chooses among the sessions the browser has, as the person cookie below. One for the
           domain does it until somebody signs in or out, on any host. One of a host alone does it there, and
           no other host sees it: a sign-in or a sign-out on that host removes it, and so does its next renewal,
-          whatever is read. Until that renewal, beside the one of the domain, the newest token of the two sessions
-          is read. When the one it names is over, the visitor is nobody for one visit.
+          whatever is read. Until that renewal, beside the one of the domain, the session of the last session cookie is
+          read when it is one of the two, and if not the one of them whose token runs out last, in its newest copy,
+          whenever the visit is. When the one it names is over, the visitor is nobody for one visit.
     - **When the host reads its own cookie and not the one of the domain,** and they are of two people, a
       visit writes over the one of the domain and removes its own, and the next host to renew writes its
       own person there. So it leaves which session it was in `sb-<ref>-auth-token-person`
@@ -315,10 +321,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   a secret (HS256) nothing here can check it, and the last is read.
 - **A visit goes on with another session of the same person** (`goOnWithAnother`) when Supabase says
   that the one read is over: another host may have ended it. Never with one of somebody else, as the
-  visitor would change accounts and not know. The newest first (`nextOf`): one with a token still good is
-  asked about (`GET /auth/v1/user`), as the person may have signed out everywhere from another device, and
-  an expired one is renewed; when it is over too, the next. When Supabase does not say, the visitor is
-  unknown for that request and the cookies stay.
+  visitor would change accounts and not know. First the one whose token runs out last (`nextOf`), in
+  its newest copy: one with a token still good is asked about (`GET /auth/v1/user`), as the person may have
+  signed out everywhere from another device, and an expired one is renewed; when it is over too, the next. When
+  Supabase does not say, the visitor is unknown for that request and the cookies stay.
 - **A visit leaves the browser with one session** (`settling`). Writing a renewed session, or removing
   one that is over, takes the cookies of the others: those of the same names, and all their chunks when
   the one read is a single cookie. So once that is written, the visit writes again: every chunk of the
@@ -546,14 +552,21 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           one of theirs or signs in again. As in 0.1.7: neither host sees what the other sends;
         - a sign-out in one host does not see it. With the scope `global` its session ends if it is of a
           person who signed out; one of somebody else stays valid.
-    - **Two copies of one session with another issued between them that lasted less than both,** as when the project
-      goes from an hour to ten minutes and back to an hour: by their times it may look as if there were none
-      (`isNextOf`). It may also look so when the life stays the same, if a copy was renewed before it had 90 s left, as
-      by a host whose clock is ahead, and the renewal after it was not late by as much: one second is enough. When the
-      last cookie is the older copy, both need a renewal and the newer one has no mark nor, with `AUTH_COOKIE_DOMAIN`, a
-      copy kept with its access token, the older one is sent and Supabase ends the session. A life that only gets
-      shorter, or only longer, does not do it by itself. It closes with the mark, which a renewal writes where
-      `AUTH_COOKIE_DOMAIN` is set, but for a host that goes on with a cookie of its own (`isApart`).
+    - **Two copies of one session with another issued between them that lasted less than both, and that the browser does not
+      have,** as when the project goes from an hour to ten minutes and back to an hour: by their times it may look as if
+      there were none (`isNextOf`). It may also look so when the life stays the same, if a copy was renewed before it had 90
+      s left, as by a host whose clock is ahead, and the renewal after it was not late by as much: one second is enough.
+      When the last cookie is the older copy, both need a renewal and the newer one has no mark nor, with
+      `AUTH_COOKIE_DOMAIN`, a copy kept with its access token, the older one is sent and Supabase ends the session. A life
+      that only gets shorter, or only longer, does not do it by itself. It closes with the mark, which a renewal writes
+      where `AUTH_COOKIE_DOMAIN` is set, but for a host that goes on with a cookie of its own (`isApart`).
+    - **An older copy that runs out after a newer one, in its last 90 s,** or while the signing keys are late: the newer one
+      is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
+      request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
+      close it.
+    - **`refreshSession()` and `updateUser()` while an older copy with a good token is read** and the newest has run out:
+      the first sends the older one and the second writes it over the newest, and Supabase ends the session, then or at a
+      later renewal. Sending the refresh token of the last one issued would close it.
     - **Sessions of two people in one browser** are never ended by a visit, and a host that reads its own
       cookie never changes person but for a sign-in. One that reads the cookie of the domain shows whoever
       wrote it last, as in 0.1.7, or the last one to sign in while the browser has that session. That one

@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { check, DOMAIN, linesOf, routes, signOut, supabase } from "./sign-out-harness.ts";
-import { forge } from "./helpers.ts"; // After the harness, which loads what Next.js needs first.
+import { keptCookiesOf, storedSessions, type Cookie } from "../src/stored-session.ts"; // After the harness, which loads what Next.js needs first.
+import { forge, forgetKeys, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
+import { clientWith } from "./visit-harness.ts";
 
 const LONG = 3500; // More than one cookie holds.
 const shapes = [["whole", 0], ["chunks", LONG]] as const;
@@ -57,4 +59,24 @@ describe("a sign-out from a session among many forged ones", () => {
       });
     });
   }
+});
+
+describe("a sign-out from more than eight sessions, two of them with a forged copy", () => {
+  it("asks for the ones Supabase signed first, so each has all the time however slow it is", async () => {
+    const held = await Promise.all([..."abcdefgh"].map((id) => supabase.issue(id, "live")));
+    const [read, ...others] = held as [HeldSession, ...HeldSession[]];
+    // They say to be issued after the real ones, and to run out after them.
+    const iat = Math.floor(Date.now() / 1000) + 60;
+    const forged = others.slice(0, 2).map((one, n) => forge(one, 7200, { n, iat }));
+    const keep = (cookies: Cookie[]) => keptCookiesOf(storedSessions([cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+    const kept = (await Promise.all([...others.map(({ cookies }) => cookies), ...forged].map(keep))).flat();
+    supabase.start(held, "families");
+    const answer = async (path: string) => void (path.includes("jwks") || (await waiting(3000)));
+    const { client } = clientWith([...kept, ...read.cookies], { answer, fetch: supabase.fetch });
+    const { value: { error } } = await timed(async () => {
+      await forgetKeys();
+      return client.auth.signOut({ scope: "local" });
+    });
+    assert.deepEqual([[...supabase.valid.keys()], error], [[], null]);
+  });
 });

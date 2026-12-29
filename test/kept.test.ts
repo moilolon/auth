@@ -263,6 +263,64 @@ describe("the session the visitor goes on with", () => {
       }
     });
 
+    // Copies of a session given at those seconds, with those lives, as they are at `now`.
+    const copiesAt = (now: number, given: [number, number][]) => Promise.all(given.map(([at, life]) => supabase.issue("a", "expired", { life, ago: now - at - life })));
+
+    it("is the one issued last of those newer than the one read, and not the one of them that runs out last", async () => {
+      const [r0, r1, r2, r3] = await copiesAt(4200, [[0, 600], [510, 3600], [1100, 600], [1610, 600]]);
+      const { who, paths } = await visit([...(await keep(r1!)), ofDomain(r3!), ...r0!.cookies], { known: [r0!, r1!, r2!, r3!] });
+      assert.deepEqual([who, paths[0], supabase.valid.has("a")], ["a", "token", true]);
+    });
+
+    // By their times the first and the last may be next to each other, and then the older is sent. Here the browser has the
+    // one in between.
+    for (const [what, now, given] of [
+      ["runs out last", 4200, [[0, 600], [510, 3600], [1000, 600]]],
+      ["lasts the same", 5000, [[0, 3600], [200, 3600], [400, 3600]]],
+    ] as [string, number, [number, number][]][]) {
+      it(`is the one issued last when the browser has the one in between, which ${what}`, async () => {
+        const [r1, r2, r3] = await copiesAt(now, given);
+        const sent = [...(await keep(r2!)), ...r3!.cookies, ...r1!.cookies];
+        for (const domain of [undefined, ""]) {
+          const { who, paths } = await visit(sent, { known: [r1!, r2!, r3!], domain });
+          assert.deepEqual([who, paths[0], supabase.valid.has("a")], ["a", "token", true]);
+        }
+      });
+    }
+
+    it("is not the newer one for a forged copy that says to be in between", async () => {
+      const [r1, r2] = await copiesAt(4200, [[0, 600], [510, 600]]);
+      const forged = forge(r1!, -60, { iat: Math.floor(Date.now() / 1000) - 4000 });
+      const { client } = await visit([...forged, ...r2!.cookies, ...r1!.cookies], { known: [r1!, r2!] });
+      // The older one was sent, so Supabase gives the refresh token of the newer: the other hosts may send theirs too.
+      assert.equal((await client.auth.getSession()).data.session?.refresh_token, storedSessions([r2!.cookies], SUPABASE_URL)[0]!.refreshToken);
+    });
+
+    // The one of the first person was given before and runs out after, so which one has a good token, and which one was
+    // issued last, say another person as time goes by.
+    for (const [what, ids] of Object.entries({
+      "the last sign-in": ["a", "b"].map((value) => ({ name: `${COOKIE_NAME}-signed-in`, value })),
+      "the host": ["a.", "b."].map((value) => ({ name: `${COOKIE_NAME}-person`, value })),
+    })) {
+      it(`is of one person, whenever the visit is, with two ids of ${what} and tokens of other lives`, async () => {
+        const seen: unknown[] = [];
+        for (let now = 700; now <= 4900; now += 466) {
+          const first = await supabase.issue("a", "expired", { life: 3600, ago: now - 3600 });
+          const second = await supabase.issue("b", "expired", { life: 600, ago: now - 1200, user: SOMEONE_ELSE });
+          seen.push((await visit([...ids, ...(await keep(first)), ...(await keep(second))], { known: [first, second] })).who);
+        }
+        assert.deepEqual(seen, Array(10).fill("a"));
+      });
+    }
+
+    it("asks a sign-out for the newest first also when its access token is cut in two chunks", async () => {
+      const [older, between, newest] = await Promise.all([4000, 2000, 60].map((ago) => supabase.issue("a", "expired", { pad: 1500, ago })));
+      supabase.start([older!, between!, newest!, theirs], "families");
+      const { client } = clientWith([...newest!.cookies, ...(await keep(older!)), ofDomain(theirs)]);
+      assert.equal((await client.auth.signOut({ scope: "local" })).error, null);
+      assert.equal(supabase.valid.has("a"), false);
+    });
+
     // Supabase always says when it issued a token. Where one of them does not, or says what cannot be, nothing else is
     // known than when each runs out.
     for (const [what, iat] of Object.entries({ "no": undefined, "a text for": "0", "a zero for": 0, "a negative": -5, "a later than its end": 9e9 })) {
