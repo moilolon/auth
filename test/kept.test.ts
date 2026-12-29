@@ -7,7 +7,7 @@ import { after, before, describe, it, mock } from "node:test";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
 import { cookieValueOf, keptCookiesOf, keptSessions, storedSessions, type Cookie } from "../src/stored-session.ts";
-import { COOKIE_NAME, cookiesOf, forge, forgetKeys, hang, json, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
+import { COOKIE_NAME, cookiesOf, forge, forgetKeys, giveKeys, hang, json, standStill, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
 import { clientWith, idsOf, KEPT, ofDomain, SIGNED_OUT, SOMEONE_ELSE, supabase, visit, type Answer } from "./visit-harness.ts";
 
 standStill();
@@ -320,6 +320,20 @@ describe("the session the visitor goes on with", () => {
       const answer: Answer = (path) => (path === "token" ? json(429, { code: "over_request_rate_limit" }) : undefined);
       const { who, paths, writes } = await visit([...newer!.cookies, ...older!.cookies], { known: [older!, newer!], answer });
       assert.deepEqual([who, paths, writes], [undefined, ["token"], []]);
+    });
+
+    // That takes time, and a sign-out that came meanwhile would get the refusal, with the session still valid.
+    it("looks at no signature when a renewal is refused and there is no other copy", async (t) => {
+      const only = await supabase.issue("a", "expired");
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const verify = t.mock.method(crypto.subtle, "verify");
+      const { value } = await timed(async () => {
+        await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk })));
+        supabase.start([only]);
+        const { client, paths } = clientWith(only.cookies, { answer: (path) => (path === "token" ? json(429, { code: "over_request_rate_limit" }) : undefined) });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, paths };
+      });
+      assert.deepEqual([value, verify.mock.callCount()], [{ who: undefined, paths: ["token"] }, 0]);
     });
 
     // With no keys in the process when the visit begins, and coming when said.

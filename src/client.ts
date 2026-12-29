@@ -1175,6 +1175,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   async function goOnWithNewest(): Promise<Response | undefined> {
     const read = readStoredSession(given, url);
     if (onlyItsSession || signingOut || !read || !hasKeys(url)) return undefined;
+    const newer = await newerThan(read);
+    // Nor is the signature of the one read looked at then: a sign-out that comes meanwhile would get the refusal.
+    if (newer.length === 0) return undefined;
     // Not one that Supabase issued before the one read, though it runs out later: supabase-js would write it over that one.
     const isReadSigned = await isSignedNow(read.accessToken);
     const isBefore = (one: StoredSession) => {
@@ -1182,7 +1185,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       return issuedAt(one) < issuedAt(read);
     };
     // No call: the keys are here.
-    for (const one of await newerThan(read)) if ((await isSigned(one.accessToken)) && !(isReadSigned && isBefore(one))) return answerOf(one);
+    for (const one of newer) if ((await isSigned(one.accessToken)) && !(isReadSigned && isBefore(one))) return answerOf(one);
     return undefined;
   }
   // The copies of a session that run out after it, with a token that needs no renewal, whoever signed it.
