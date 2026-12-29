@@ -7,7 +7,7 @@ const ok = (url: string) => safeNext(url, { allowedHosts: hosts });
 
 describe("safeNext lets through", () => {
   it("a page of a listed host", () => {
-    assert.equal(ok("https://dashboard.moilolon.com/messages"), "https://dashboard.moilolon.com/messages");
+    assert.equal(ok("https://dashboard.moilolon.com/p/panel"), "https://dashboard.moilolon.com/p/panel");
     assert.equal(ok("https://moilolon.com/"), "https://moilolon.com/");
     assert.equal(ok("https://portfolio.moilolon.com/a?b=1#c"), "https://portfolio.moilolon.com/a?b=1#c");
   });
@@ -17,7 +17,7 @@ describe("safeNext lets through", () => {
   });
 
   it("a path of the same site", () => {
-    assert.equal(ok("/messages?id=3"), "/messages?id=3");
+    assert.equal(ok("/p/panel?id=3"), "/p/panel?id=3");
     assert.equal(ok("/"), "/");
   });
 
@@ -59,7 +59,7 @@ describe("safeNext refuses", () => {
     ["a control character", "/\u0001/evil.com"],
     ["a bare host", "evil.com"],
     ["a bare listed host", "moilolon.com/x"],
-    ["a relative path with no slash", "messages"],
+    ["a relative path that does not start with a slash", "p/panel"],
     ["a scheme with no slashes", "https:evil.com"],
     ["an ftp URL", "ftp://moilolon.com/"],
     ["a host with a wildcard", "https://*.moilolon.com/"],

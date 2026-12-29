@@ -41,7 +41,7 @@ describe("a call Supabase never answers", () => {
 
     it(`${name}: updateSession goes on, and writes no cookie`, async () => {
       const { cookie, supabase } = await setup();
-      const request = new NextRequest("https://dashboard.moilolon.com/messages", {
+      const request = new NextRequest("https://dashboard.moilolon.com/p/panel", {
         headers: { cookie: `${cookie.name}=${cookie.value}` },
       });
       const { value: response, took } = await timed(() => updateSession(request, { fetch: supabase.fetch }));

@@ -45,7 +45,7 @@ async function outcome(promise: Promise<unknown>): Promise<string> {
   }
 }
 
-const next = "https://dashboard.moilolon.com/messages?x=1";
+const next = "https://dashboard.moilolon.com/p/panel?x=1";
 const ask = (client: Awaited<ReturnType<typeof setup>>, role: string | readonly string[] = "owner") =>
   requireRoleWith(client, role, { config, next, redirect });
 
@@ -225,9 +225,9 @@ describe("getSession", () => {
 
 describe("assertAbsoluteNext", () => {
   it("lets an absolute URL through", () => {
-    assert.equal(assertAbsoluteNext("https://dashboard.moilolon.com/messages"), "https://dashboard.moilolon.com/messages");
+    assert.equal(assertAbsoluteNext("https://dashboard.moilolon.com/p/panel"), "https://dashboard.moilolon.com/p/panel");
   });
-  for (const value of ["/messages", "messages", "//dashboard.moilolon.com/x", ""]) {
+  for (const value of ["/p/panel", "p/panel", "//dashboard.moilolon.com/x", ""]) {
     it(`refuses ${JSON.stringify(value)} with a clear message`, () => {
       assert.throws(() => assertAbsoluteNext(value), /must be an absolute URL/);
     });

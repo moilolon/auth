@@ -189,6 +189,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `AUTH_COOKIE_DOMAIN` or none; `secure` always, except under `NODE_ENV=development` with no
   domain (plain `http://localhost`, which Safari refuses a `Secure` cookie on). Its name is
   `@supabase/ssr`'s default, `sb-<project ref>-auth-token`, the same on every site.
+- **How long an access token lasts** is what the Supabase project says (`jwt_expiry`): ten minutes in the one of
+  moilolon.com, and an hour, Supabase's default, in most tests. The package reads it from each token (`exp` less
+  `iat`, `life` in `claimsOf`), and has a figure of its own only for how long two cookies last (`lifeOf`: an hour at
+  least and a week at most).
 - **Removing a cookie** (`cookieRemoval`, `hostOnlyRemovals`). A removal carries `Expires` as well
   as `Max-Age=0`: when a route also writes through `cookies()`, Next.js merges both into one cookie
   per name and drops a `Max-Age` of 0. With `AUTH_COOKIE_DOMAIN` there are two per name, the one of
@@ -244,7 +248,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       host reads that session while the browser has it, in a session cookie or in a kept one: every sign-in keeps
       a copy of its session (below). So nothing brings back the person before: neither a cookie of one host alone,
       nor a visit that ends after the sign-in and writes over the cookie of the domain, or removes it. But for a
-      sign-in in a site with a version before this one, and session cookies so long that there is no room for
+      sign-in in a site with a version before 0.1.8, and session cookies so long that there is no room for
       the copy (*The limits that stay*). When the
       copy had no room for its access token, it is renewed to be read (`toRenew`), and until Supabase answers
       the visitor is nobody, never the one of the cookie.
@@ -335,7 +339,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   with the token before. And it may save the
   new one twice, for the two of them, as when the keys take longer than `PATIENCE`: the writes of a client go one
   after another (`inTurn`), and the second one leaves the copy too. It may also be the new one that is
-  renewed at once, where the clock of the host is an hour ahead: then what is left to write of the sign-in is
+  renewed at once, where the clock of the host is ahead by the life of the token or more (ten minutes at
+  moilolon.com): then what is left to write of the sign-in is
   only the ones it keeps and its id, and the renewal keeps the copy. Of several sign-ins at once in one client
   supabase-js writes one, and the others are kept (`RefreshState.entered`). It writes the one it saved last, which may
   not be the one Supabase answered last, as with a `setSession` beside a password: that one is then the last sign-in,
@@ -351,7 +356,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   renewal (`RefreshState.renewing`), inside the limit that one has, to write what it gave.
   So the call may take until 5 s after the client was made, when it would have been answered before. Behind `proxy.ts`
   too, when the renewal hung there: the client begins it again, and the request takes 10 s. And on a host whose clock
-  is an hour or more ahead that renewal may be the one of the new session, which supabase-js begins as soon as it is
+  is that far ahead, that renewal may be the one of the new session, which supabase-js begins as soon as it is
   written over another: the call waits for that one, also when nothing was renewing the one before. A route that gives
   up on it sooner answers with the new session all the same, and the one before is kept with its old token. With no
   renewal on its way it waits for nothing. The call returns once all that the client is writing is written
@@ -377,11 +382,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       any case.
 - **The copy of the session.** Every sign-in keeps one of the session it writes. So does a visit, of the one it
   renews, when it drops others, when it writes for the domain a session no cookie with the mark had (the first
-  renewal of one of 0.1.7, or of one of this host alone), and when it renews one long before its time (`isEarly`),
-  as a host does whose clock is an hour ahead, or a site that calls `refreshSession()`. That is known by the times
-  of its two tokens, both of Supabase, and by no clock. Another host asked for at the same time may write over the
-  cookie of the domain, or somebody else sign in, and only the copy says that session to the hosts and to a
-  sign-out.
+  renewal of one of 0.1.7, or of one of this host alone), and when it renews one long before its time (`isEarly`: less
+  than half a life after the one before), as a host may whose clock is ahead by more than that half, less the 90 s
+  supabase-js renews a token before (3.5 minutes at moilolon.com), or a site that calls `refreshSession()`. That is
+  known by the times of its two tokens, both of Supabase, and by no clock. Another host asked for at the same time
+  may write over the cookie of the domain, or somebody else sign in, and only the copy says that session to the
+  hosts and to a sign-out.
     - **It lasts two renewals.** The first one leaves it short (147 characters), and the second one removes it, or
       whoever finds the session over: when Supabase signed the token that says which one it is, and one cookie has
       it with the refresh token (`isOfOneCookie`), as a forged one or a mix of chunks says nothing of the session it
@@ -425,7 +431,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   token, so whoever keeps the same one writes the same cookie. The attributes are those of the session
   cookie, and so is the lifetime, 400 days: a refresh token has no expiry, so with a shorter one a
   session could be valid and nothing find it. Only one whose refresh token Supabase refused as used
-  lasts what an access token does. A sign-out revokes them after the current ones and removes them.
+  lasts what the longest access token of the session cookies does, an hour at least (`lifeOf`). A sign-out revokes
+  them after the current ones and removes them.
   All of them take `MAX_KEPT_LENGTH` (4,000 characters of the header, names included) at most, whatever
   the visits: some twenty-five sessions, of which the first have their access token too (two of the ones of the sites,
   three short). When one does
@@ -445,9 +452,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       1,300 more when that is longer. Where one has a longer one of its own, *The limits that stay*.
 - **What a sign-out leaves.** `sb-<ref>-auth-token-signed-out`: the `session_id` of each session it signed
   out (32 at most, 1,184 characters; no token), with the attributes of the session cookie, for the life
-  of an access token (an hour to a week). A visit still running may write its cookies after the
-  sign-out, and its access token would be good until it ran out. So when the session read is one of
-  those, the visit asks Supabase: if it is over, the visitor is nobody and the cookies are removed; if
+  of the longest access token it found, an hour at least and a week at most (`lifeOf`). A visit still running may
+  write its cookies after the sign-out, and its access token would be good until it ran out. So when the session read
+  is one of those, the visit asks Supabase: if it is over, the visitor is nobody and the cookies are removed; if
   not, everything goes on as before. **A planted one signs nobody out:** it makes each client of a visit
   ask once more, makes the visit not fall back to a session it names and, while Supabase does not
   answer that call, makes the visitor nobody for that request, with the cookies left as they were.
@@ -503,8 +510,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       global sign-out, and 32 do not.
 - **The limits that stay.** The README lists none; keep them here, exact, each with what would close it:
     - **A session whose refresh token was used** (`refresh_token_already_used`) may have an access token
-      that is good until it runs out, an hour by default. Ending it takes that token or an admin key,
-      and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase
+      that is good until it runs out: at moilolon.com, ten minutes after it was given. Ending it takes that token
+      or an admin key, and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase
       shortens it.
     - **A refresh token Supabase has deleted,** a day after it was used, in a project that does so: the answer
       (`refresh_token_not_found`) is the one for a session that is over. So where that is the only token the browser
@@ -597,9 +604,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 
       Asking again in the page would close it, at the price of that call and its time in each visit of whoever Supabase
       refuses.
-    - **A host whose clock is an hour or more ahead** takes every token for expired: it shows nobody, as in
-      0.1.7, and each of its visits renews the session and leaves a copy of it. The other hosts show who they have
-      to. It closes with the clock right.
+    - **A host whose clock is ahead by the life of a token or more** (ten minutes at moilolon.com) takes every token for
+      expired: it shows nobody, as in 0.1.7, and each of its visits renews the session, and leaves a copy of it when
+      the last renewal was less than half a life before. From 90 s less on, each visit renews it already, and shows the
+      visitor. The other hosts show who they have to. It closes with the clock right.
     - **A sign-out with no answer** (Supabase down for longer than the limit): the cookies are removed and
       the session stays valid; the error says it. The refresh token is needed to try again, and keeping
       it would leave the visitor signed in. Only a queue on the server, with a store, would close it.
@@ -608,14 +616,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       shortens it.
     - **A site without `AUTH_COOKIE_DOMAIN`** under the domain cannot write the cookies of the domain:
       its sign-out revokes them and they stay, over. It closes when the site sets it.
-    - **A site with a version before this one** neither reads nor removes the kept cookies nor the
+    - **A site with a version before 0.1.8** neither reads nor removes the kept cookies nor the
       `…-signed-out`, and its sign-in does not leave its id. After a sign-out there, the session of the last
-      sign-in, when it is kept too, is shown again in the sites of this version until its access token runs out.
-      After a **sign-in** there, while the browser keeps the session of the last sign-in of this version (until
-      its next renewal, or for longer when there are more), the sites of this version go on with that one, and
+      sign-in, when it is kept too, is shown again in the sites of a later version until its access token runs out.
+      After a **sign-in** there, while the browser keeps the session of the last sign-in of a later version (until
+      its next renewal, or for longer when there are more), the sites of a later version go on with that one, and
       after their next renewal both do, for good. Nothing in the browser tells that sign-in from a visit that ended
-      late. So update first the site that signs people in (home) and never put it back to an older version while
-      the others have this one; it closes with every site updated.
+      late. So update first the site that signs people in (home) and never put it back to a version before 0.1.8
+      while the others have a later one; it closes with every site updated.
     - **A renewal that wrote nothing to the browser** (the route answered before it ended, as with one that
       supabase-js began by itself) leaves there the token before, which Supabase still takes: for a day, where it
       deletes them. As in 0.1.7.
@@ -651,9 +659,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   those of GitHub take; and `sign-out-visits` reads who is visiting before it
   signs out, in four ways (`-proxy` and `-routes` from every state of two sessions, `-planted` beside forged and
   broken cookies, planted chunks and long tokens); `watch` says what is wrong of a visit.
-  `sign-out-renewals` makes a visit an hour for twenty hours and measures the `Cookie` header, and `-kept`
-  the same when the visits have to keep the other session. `sign-out-hosts` visits two hosts in turns,
-  each with cookies of its own, and `-race` both at the same time, from every placement of two sessions
+  `sign-out-renewals` makes a visit an hour for twenty hours, each with the token run out, and measures the
+  `Cookie` header, and `-kept` the same when the visits have to keep the other session. `sign-out-hosts` visits two
+  hosts in turns, each with cookies of its own, and `-race` both at the same time, from every placement of two sessions
   and their older copies. `kept` has which session a visit reads, which it ends, asks about or keeps, its
   calls, and what happens when they fail. `accounts` has who the visitor is with sessions of two people,
   over ten visits, or that are over. `refused-renewal` runs each request twice, with what `proxy.ts` tells of a renewal
@@ -681,15 +689,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `requireRole(role, { next })`, where `next` must be an absolute URL (`https://site/page`): the
   sign-in is on another host, so a relative one would resolve there, and `requireRole` throws on
   it. `safeNext` also checks the normalised result, so dot segments (`/.//evil.com`) cannot
-  rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`: home's phase 5
-  has to serve that path.
+  rebuild `//host`. The «no access» page is `/no-access` next to `AUTH_LOGIN_URL`, and home
+  serves it.
 - **Which roles enter** (`requireRoleWith`): what is asked for is made a list before comparing, as
   `"owner".includes("own")` is true and a role called `own` would get in. A session with no role (`null`)
   never enters, whatever is asked for.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
-  `proxy.ts`; `authMatcher` returns the same list to test it against, it cannot be called there.
-  `updateSession` skips a last path segment with a dot (`/messages/a.b`, taken for a file), so a
-  private dynamic route whose last segment has a dot is never refreshed there.
+  `proxy.ts`; `authMatcher` returns a list to test it against (the private routes and, by default, the
+  sign-in ones and `/api/session`), it cannot be called there.
+  `updateSession` skips a last path segment that ends in a dot and letters or digits (`/p/panel/a.b`,
+  taken for a file), so a private dynamic route with such a segment is never refreshed there.
 - `next`, `@supabase/ssr` and `@supabase/supabase-js` are peer dependencies: the site owns
   their versions, and `@supabase/ssr` returns its client typed against the other.
 - `.github/workflows/checks.yml` (job `checks`, the status the `main` ruleset requires) runs the

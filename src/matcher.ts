@@ -12,8 +12,8 @@ export interface MatcherOptions {
 }
 
 /**
- * The matcher for a site's `proxy.ts`: its private routes (`/messages` also covers
- * `/messages/anything`), the sign-in routes and `/api/session`. Never `/`, a file such as
+ * The matcher for a site's `proxy.ts`: its private routes (`/p/panel` also covers
+ * `/p/panel/anything`), the sign-in routes and `/api/session`. Never `/`, a file such as
  * `/nav.js`, or a public page: those are served from the build with no function.
  */
 export function authMatcher(privatePaths: readonly string[], options: MatcherOptions = {}): string[] {

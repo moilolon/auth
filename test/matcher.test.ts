@@ -15,11 +15,11 @@ function matches(matcher: string[], pathname: string): boolean {
 }
 
 describe("authMatcher", () => {
-  const matcher = authMatcher(["/messages"]);
+  const matcher = authMatcher(["/p/panel"]);
 
   it("covers the private routes and what is under them", () => {
-    assert.ok(matches(matcher, "/messages"));
-    assert.ok(matches(matcher, "/messages/42"));
+    assert.ok(matches(matcher, "/p/panel"));
+    assert.ok(matches(matcher, "/p/panel/42"));
   });
 
   it("covers the sign-in routes and /api/session", () => {
@@ -29,22 +29,22 @@ describe("authMatcher", () => {
   });
 
   it("never covers public pages nor files", () => {
-    for (const path of ["/", "/nav.js", "/groceries", "/messages.json", "/messagesx", "/_next/static/a.js", "/favicon.ico"]) {
+    for (const path of ["/", "/nav.js", "/groceries", "/p/panel.json", "/p/panelx", "/_next/static/a.js", "/favicon.ico"]) {
       assert.ok(!matches(matcher, path), path);
     }
   });
 
   it("can leave the sign-in routes out", () => {
-    assert.deepEqual(authMatcher(["/messages"], { authRoutes: false }), ["/messages/:path*"]);
+    assert.deepEqual(authMatcher(["/p/panel"], { authRoutes: false }), ["/p/panel/:path*"]);
   });
 
   it("keeps a pattern the site wrote itself", () => {
     assert.deepEqual(authMatcher(["/admin/:id"], { authRoutes: false }), ["/admin/:id"]);
   });
 
-  it("refuses the root and a path without a slash", () => {
+  it("refuses the root and a path that does not start with a slash", () => {
     assert.throws(() => authMatcher(["/"]));
-    assert.throws(() => authMatcher(["messages"]));
+    assert.throws(() => authMatcher(["p/panel"]));
   });
 });
 
@@ -54,6 +54,6 @@ describe("isRefreshable", () => {
   });
 
   it("is true for pages and routes", () => {
-    for (const path of ["/", "/messages", "/messages/42", "/api/session", "/auth/callback"]) assert.equal(isRefreshable(path), true, path);
+    for (const path of ["/", "/p/panel", "/p/panel/42", "/api/session", "/auth/callback"]) assert.equal(isRefreshable(path), true, path);
   });
 });
