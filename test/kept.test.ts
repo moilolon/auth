@@ -351,6 +351,13 @@ describe("the session the visitor goes on with", () => {
       }
     });
 
+    it("is not waited for when the one read is sent whichever of them Supabase signed", async () => {
+      const [r1, r2, r3] = await copiesAt(3700, [[0, 3600], [600, 600], [1110, 600]]);
+      const answer: Answer = async (path) => (path === "token" ? void (await waiting(3000)) : undefined);
+      // The keys and the renewal take 3 s each, and there are 5 for both.
+      assert.equal((await visitWithLateKeys([...r1!.cookies, ofDomain(r3!)], [r1!, r2!, r3!], 3000, answer)).who, "a");
+    });
+
     // The one of the first person was given before and runs out after, so which one has a good token, and which one was
     // issued last, say another person as time goes by.
     for (const [what, ids] of Object.entries({

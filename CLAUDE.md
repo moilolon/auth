@@ -256,7 +256,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           that nobody can tell, goes by when it runs out, as before 0.2.3: what it says of when it was issued may be a lie,
           and it would go before the real one. The keys are waited for only when there are copies in doubt (`areInDoubt`):
           one that says to be the newer and does not run out last. With tokens of equal life, as Supabase gives them, there
-          are none.
+          are none. Nor are they waited for when the same one is sent whichever of them Supabase signed (`isReadSent`).
         - **Between copies of different sessions,** first the session with the copy that runs out last (`sorted`,
           `firstSigned`), and of that one the newest. Which copy needs a renewal does not count there, as that changes
           with the time of the visit: with sessions of two people the visitor would be one and then the other, with no

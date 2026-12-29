@@ -994,19 +994,22 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // A sign-out does not wait for the keys: it asks for the others too, so a forged one hides none.
     const known = upTo(signingOut ? PATIENCE : 1 / 2);
     const copies = both.filter(({ id }) => id && id === read?.id);
-    const signed = await signedOf(read ? [read, ...copies] : [], known);
-    const newer = copies.filter((one) => (signed.has(one) && signed.has(read!) ? newestFirst([one, read!]) : lastsLongest)(one, read!) < 0);
     // Those issued between the one read and another. Not one with the refresh token of either: Supabase gives the last one
     // again when the one before it comes back.
-    const between = (one: StoredSession) => newer.filter((its) => {
+    const between = (one: StoredSession, newer: StoredSession[]) => newer.filter((its) => {
       const issuedAt = issueOf([read!, its, one]);
       return ![read!, one].some(({ refreshToken }) => refreshToken === its.refreshToken) && issuedAt(its) > issuedAt(read!) && issuedAt(its) < issuedAt(one);
     });
     // But when the browser has one of those, which Supabase signed, the older one is two behind.
+    const isReadSent = (newer: StoredSession[]) => newer.every((one) => isSentAnyway(one) && between(one, newer).length === 0);
+    // Whichever of them Supabase signed: then nobody waits to know it.
+    const byIssue = (one: StoredSession) => newestFirst([one, read!])(one, read!);
+    if (isReadSent(copies.filter((one) => byIssue(one) < 0 || lastsLongest(one, read!) < 0))) return asRead;
+    const signed = await signedOf([read!, ...copies], known);
+    const newer = copies.filter((one) => (signed.has(one) && signed.has(read!) ? byIssue(one) : lastsLongest(one, read!)) < 0);
     const areSentAnyway = newer.every(isSentAnyway);
-    if (areSentAnyway && newer.every((one) => between(one).length === 0)) return asRead;
     const chosen = await firstSigned(newer, known, signingOut && !areSentAnyway);
-    const isNext = chosen && isSentAnyway(chosen) && !(await firstSigned(between(chosen), known));
+    const isNext = chosen && isSentAnyway(chosen) && !(await firstSigned(between(chosen, newer), known));
     if (isNext && (areSentAnyway || (await isSignedBy(read!.accessToken, known)))) return asRead;
     return chosen ? giving(chosen) : asRead;
   }
