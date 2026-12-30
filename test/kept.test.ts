@@ -662,6 +662,30 @@ describe("the session the visitor goes on with", () => {
       assert.deepEqual(value, { who: "a", sent: [refreshOf(r3!.cookies)] });
     });
 
+    // The one read is no copy left out: it is sent at once, as with 0.2.2, when all the newer ones may be next to it.
+    it("is not waited for when it is the one read, and is sent anyway, as its key is not published any more", async () => {
+      const [r1, r2] = await Promise.all([0, 510].map((at, n) => supabase.issue("a", "expired", { life: 600, ago: 3600 - at, gitHub: n === 1 })));
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const { value } = await timed(async () => {
+        await giveKeys({ jwk: keys[1] } as TestKey);
+        supabase.start([r1!, r2!], "families");
+        const sent: string[] = [];
+        // One it did not sign says to be issued after both: with it the one read is not sent before anybody looks for one in between.
+        const forged = forge(r2!, 1400 - 4200, { iat: Math.floor(Date.now() / 1000) - 4200 + 800 });
+        const { client } = clientWith([...(await keep(forged)), ...r2!.cookies, ofDomain(r1!)], {
+          domain: "",
+          fetch: async (input, init) => {
+            if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+            // The keys and the renewal take 3 s each, and there are 5 for both.
+            await waiting(3000);
+            return String(input).includes("jwks") ? json(200, { keys: [keys[1]] }) : supabase.fetch(input, init);
+          },
+        });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, sent };
+      });
+      assert.deepEqual(value, { who: "a", sent: [refreshOf(r1!.cookies)] });
+    });
+
     // As the project may have changed its key: the process has only the one of the sessions of GitHub.
     for (const [what, sends] of [["runs out last", 2], ["is the one read, and the other may be next to it", 0]] as const) {
       it(`is waited for, though the process has keys, when it names another that is published and ${what}`, async () => {
