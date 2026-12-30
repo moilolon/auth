@@ -24,6 +24,16 @@ const AUTH_URL = authUrlOf(SUPABASE_URL);
 // The tests go by the constant, so none of them would notice that it is another.
 it("Supabase has 5 seconds to answer", () => assert.equal(AUTH_TIMEOUT_MS, 5_000));
 
+// Half of a limit may leave the clock of `timed` between two milliseconds, and a timer set then is due at that half too.
+it("`timed` ends a timer that is set when its clock stands at half a millisecond", async () => {
+  const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+  const { took } = await timed(async () => {
+    await wait(12.5);
+    await wait(100);
+  });
+  assert.equal(took, 112.5);
+});
+
 // The number is that of the calls of `updateSession`: with a renewal it asks for the keys too.
 const cases: [string, number, number, (key: TestKey) => FakeSupabaseOptions][] = [
   ["the signing keys", 3600, 1, () => ({ jwks: hang })],

@@ -2,7 +2,7 @@
 // goes on with somebody else, nor with a session Supabase has ended. Each host may have a session cookie
 // of its own, from before the domain was set, which the others do not see.
 import assert from "node:assert/strict";
-import { describe, it, mock, type TestContext } from "node:test";
+import { afterEach, beforeEach, describe, it, mock, type TestContext } from "node:test";
 import { check, DOMAIN, inRoute, linesOf, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
 import { browserWith, DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, versions, visit as visitHost, withPassword } from "./sign-out-hosts-harness.ts";
 import { NextRequest } from "next/server.js";
@@ -127,6 +127,10 @@ type Jar = ReturnType<typeof browserJar>;
 type Browser = Pick<Jar, "header" | "receive">;
 describe("the id a host leaves of its own session, once somebody signs out and others sign in", () => {
   const OWN = `${COOKIE_NAME}-person`;
+  // `browser` moves the clock on, and so do most of these tests.
+  let start = 0;
+  beforeEach(() => void (start = Date.now()));
+  afterEach(() => mock.timers.setTime(start));
   const who = async (jar: ReturnType<typeof browserJar>, host: string) => {
     const answer = await visitHost(jar, host)();
     answer.receive();

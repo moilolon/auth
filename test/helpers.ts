@@ -138,7 +138,8 @@ export interface FakeSupabase {
 export const hang = () => new Promise<Response>(() => {});
 
 /**
- * Runs something with a clock of its own, and says how long it took by it. Time only goes on when nothing
+ * Runs something with a clock of its own, and says how long it took by it. It begins where the clock of the file
+ * stands and leaves it where the run ended. Time only goes on when nothing
  * is left to do but wait for it, so what a busy machine takes does not count. A signature is checked in
  * another thread, so the ones on their way are counted. Of several timers that end together, what each one
  * sets off is done before the next runs, as in Node.js: the first to be set is the first to run, or with
@@ -146,6 +147,8 @@ export const hang = () => new Promise<Response>(() => {});
  */
 export async function timed<T>(run: () => Promise<T>, isReversed = false): Promise<{ value: T; took: number }> {
   const isStill = start !== undefined;
+  // Where the clock of the file stands, which a test may have moved on: `start` gives the time of the machine back.
+  const now = Date.now();
   start?.();
   let checking = 0;
   const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
@@ -156,8 +159,11 @@ export async function timed<T>(run: () => Promise<T>, isReversed = false): Promi
       return own.apply(this, args).finally(() => void checking--);
     } as never);
   });
-  // `start` gave the time of the machine back, also inside `withClock`.
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + (isStill ? secondsAhead * 1000 : 0) });
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  // The clock the timers of the run go by. Not `Date.now()`, which `forgetKeys` holds at 0 for a moment: what the run
+  // before left may set a timer then. Nor `new Date()`, which has whole milliseconds only: half of the time left may
+  // leave the clock between two.
+  const clock = Date.now;
   mocks.push(mock.method(performance, "now", () => Date.now()) as never);
   // When each timer is due, to go straight to the next one.
   const due = new Map<unknown, number>();
@@ -166,7 +172,7 @@ export async function timed<T>(run: () => Promise<T>, isReversed = false): Promi
   const ending = new Map<unknown, () => void>();
   globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms = 0, ...args: unknown[]) => {
     const timer = set(() => (due.delete(timer), ending.set(timer, () => run(...args))), ms);
-    due.set(timer, Date.now() + ms);
+    due.set(timer, clock() + ms);
     return timer;
   }) as never;
   // Only its own: what a run before left waiting may still clear one of then, and Node.js would take another from
@@ -187,14 +193,15 @@ export async function timed<T>(run: () => Promise<T>, isReversed = false): Promi
       if (end) {
         ending.delete(timer);
         end();
-      } else if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - Date.now(), 0));
+      } else if (!isDone && due.size > 0) mock.timers.tick(Math.max(Math.min(...due.values()) - clock(), 0));
     }
     return { value: await running, took: Date.now() - began };
   } finally {
     Object.assign(globalThis, { setTimeout: set, clearTimeout: clear });
     for (const one of mocks) one.mock.restore();
+    const end = clock();
     mock.timers.reset();
-    if (isStill) stop();
+    if (isStill) stop(end);
   }
 }
 
@@ -227,8 +234,8 @@ function idle(): void {
 }
 // Lets the clocks go on again, while they stand still: `timed` has one of its own.
 let start: (() => void) | undefined;
-function stop(): void {
-  mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() + secondsAhead * 1000 });
+function stop(at = Date.now() + secondsAhead * 1000): void {
+  mock.timers.enable({ apis: ["Date", "setTimeout"], now: at });
   const now = mock.method(performance, "now", () => Date.now());
   start = () => {
     now.mock.restore();
