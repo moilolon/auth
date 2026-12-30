@@ -16,8 +16,8 @@ const SIGNED_IN = `${COOKIE_NAME}-signed-in`;
 type Client = ReturnType<typeof createRouteClient>;
 type Fetch = typeof globalThis.fetch;
 
-// The clock stands still between the tests, but `timed` goes by the one of the machine: a test that moves it on puts it
-// back, or a session that the next one makes with a token that ran out would still be good inside `timed`.
+// The clock stands still between the tests, and `timed` goes on from where it stands. A test that moves it on puts it back,
+// so that none begins hours ahead of the others.
 
 /** What each host shows, now and an hour later, each visit after the one before. */
 async function shown(jar: Jar): Promise<(string | undefined)[]> {
