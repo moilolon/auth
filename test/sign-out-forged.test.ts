@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { check, DOMAIN, linesOf, routes, signOut, supabase } from "./sign-out-harness.ts";
 import { keptCookiesOf, storedSessions, type Cookie } from "../src/stored-session.ts"; // After the harness, which loads what Next.js needs first.
-import { cookiesOf, forge, forgetKeys, giveKeys, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
+import { cookiesOf, forge, forgetKeys, giveKeys, json, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
 import { clientWith } from "./visit-harness.ts";
 
 const LONG = 3500; // More than one cookie holds.
@@ -62,6 +62,8 @@ describe("a sign-out from a session among many forged ones", () => {
 });
 
 const keep = (cookies: Cookie[]) => keptCookiesOf(storedSessions([cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+/** The signing keys of the project: the one most tokens are signed with, and the one of those as long as the ones of the sites. */
+const keysOf = async () => ((await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json()).keys as TestKey["jwk"][]).map((jwk) => ({ jwk }) as TestKey);
 
 describe("a sign-out from more than eight sessions, two of them with a forged copy", () => {
   it("asks for the ones Supabase signed first, so each has all the time however slow it is", async () => {
@@ -146,14 +148,15 @@ describe("a sign-out just after the project changes its signing key, in a proces
   });
 
   // The older copy waits for half the time, and then its refresh token ends the session before the newest one signs out.
+  // The answer to the older copy comes in time, or not.
+  const slow = [[2400, 200], [2600, 0]] as const;
   it("says that it did not end the other sessions of the person, when Supabase is too slow for it", async () => {
     const [first, between, newest] = await copies();
     const device = await supabase.issue("device", "live");
     const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies))];
-    // The answer to the older copy comes in time, or not.
-    for (const [ms, keysIn] of [[2400, 200], [2600, 0]] as const) for (const scope of ["local", "global"] as const) {
-      const { error, valid } = await signOutThen([first, between, newest, device], sent, { scope, ms, keysIn });
-      assert.deepEqual([Boolean(error), valid], [scope === "global", ["device"]], `${ms}, ${scope}`);
+    for (const [ms, keysIn] of slow) {
+      const { error, valid } = await signOutThen([first, between, newest, device], sent, { scope: "global", ms, keysIn });
+      assert.deepEqual([Boolean(error), valid], [true, ["device"]], `${ms}`);
     }
     // `signOut()` with nothing is the scope `global`.
     const bare = await signOutThen([first, between, newest, device], sent, { isBare: true, ms: 2600 });
@@ -162,6 +165,18 @@ describe("a sign-out just after the project changes its signing key, in a proces
     const theirs = await supabase.issue("b", "live", { user: "someone-else" });
     const both = await signOutThen([first, between, newest, device, theirs], [...sent, ...theirs.cookies], { ms: 2600 });
     assert.deepEqual([Boolean(both.error), both.valid], [true, ["device"]], "beside a session of somebody else");
+  });
+
+  // The session is over then, which is all the scope `local` asks for. Until 0.2.3 the older copy went first, and what
+  // Supabase said of its refresh token was returned as an error.
+  it("returns no error then with the scope local, as the session is over and the newest copy was asked for first", async () => {
+    const [first, between, newest] = await copies();
+    const device = await supabase.issue("device", "live");
+    const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies))];
+    for (const [ms, keysIn] of slow) {
+      const { error, valid } = await signOutThen([first, between, newest, device], sent, { scope: "local", ms, keysIn });
+      assert.deepEqual([Boolean(error), valid], [false, ["device"]], `${ms}`);
+    }
   });
 
   it("does not ask for them when they would change nothing", async () => {
@@ -183,9 +198,13 @@ describe("a sign-out just after the project changes its signing key, in a proces
     const unnamed = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "HS256", typ: "JWT" } });
     const sent = [...(await keep(first.cookies)), ...(await keep(unnamed))];
     assert.equal((await signOutThen([first, between, newest], sent)).asked, 0, "the copy that says to be the newest names no key");
+    // One that names a key that is here, and that Supabase did not sign: the keys have said so already.
+    const forged = forge(between, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
+    assert.equal((await signOutThen([first, between], [...(await keep(first.cookies)), ...(await keep(forged)), ...(await keep(between.cookies))])).asked, 0, "the copy that says to be the newest names a key that is here");
   });
 
-  it("ends the real copy, no later than the keys take, when another names a key that is not published", async () => {
+  // That one says to be the newest, so the keys are asked for: they come, say nothing of it, and nothing more is waited for.
+  it("waits for the keys, and no longer, to end the real copy when another names a key that is not published", async () => {
     const [first, , newest] = await copies();
     const forged = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
     const sent = [...(await keep(first.cookies)), ...(await keep(forged)), ...(await keep(newest.cookies))];
@@ -246,5 +265,89 @@ describe("a sign-out from eight sessions or fewer, one of them with a forged cop
     const mix = cookiesOf(newest.token, { refresh_token: refreshToken, expires_at: exp, user: { id: newest.user } });
     supabase.start([read, ...copies], "families");
     assert.deepEqual(await signOutSlowly([...mix, ...(await keep(newest.cookies)), ...read.cookies], 100), { error: null, valid: [], others: [] });
+  });
+});
+
+// With only the key before in the process, the copy it verifies went first until 0.2.3. When that one is the one before the
+// last, its refresh token gives the last one again and all ends well, whichever of the two is answered first.
+describe("a sign-out from two copies of a session beside a cookie of it that nobody can tell", () => {
+  // The cookie read says to be of the session and names a key nobody publishes, so nothing says that Supabase did not sign
+  // it: every real copy waits for it, and they are then asked for at the same moment. The copy before the last is signed
+  // with the key the process has, and the last one with the new one.
+  async function signOutFrom(scope: "local" | "global", hasNewKey: boolean, ms = 0) {
+    const [before, newest] = [await supabase.issue("a", "expired", { life: 600, ago: 700 }), await supabase.issue("a", "expired", { life: 600, ago: 60, gitHub: true })];
+    const device = await supabase.issue("device", "live");
+    const forged = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
+    const keys = await keysOf();
+    supabase.start([before, newest, device], "families");
+    const sent = [...(await keep(before.cookies)), ...(await keep(newest.cookies)), ...forged];
+    const { client } = clientWith(sent, { fetch: async (input, init) => {
+      if (ms && !String(input).endsWith("jwks.json")) await waiting(ms);
+      return supabase.fetch(input, init);
+    } });
+    const { value: { error } } = await timed(async () => {
+      await giveKeys(...(hasNewKey ? keys : keys.slice(0, 1)));
+      return client.auth.signOut({ scope });
+    });
+    return [error?.message ?? null, [...supabase.valid.keys()].toSorted()];
+  }
+  for (const ms of [0, 100]) it(`ends every session of the person as 0.2.3 did, when the process has the key before (calls of ${ms} ms)`, async () => {
+    assert.deepEqual(await signOutFrom("global", false, ms), [null, []], "global");
+    assert.deepEqual(await signOutFrom("local", false, ms), [null, ["device"]], "local");
+  });
+  // With both keys in the process the two copies go at the same moment, the newest first, as in 0.2.3, which then said nothing.
+  it("says that it did not end the other sessions of the person, when the process has both keys", async () => {
+    const [error, valid] = await signOutFrom("global", true, 100);
+    assert.ok(error !== null || (valid as string[]).length === 0, `no error, and still valid: ${valid}`);
+  });
+});
+
+describe("a sign-out just after the project changes its signing key, beside a copy of the session that Supabase did not sign", () => {
+  // The first copies are signed with the key the process has, and the last one with the new one.
+  async function copies() {
+    const made = [];
+    for (const [ago, gitHub] of [[1300, false], [700, false], [60, true]] as const) made.push(await supabase.issue("a", "expired", { life: 600, ago, gitHub }));
+    return made as [HeldSession, HeldSession, HeldSession];
+  }
+  /** With the key before in the process. Whatever is asked with `slow` has no answer in time, and each other call takes 2.7 s: they end a session only if they go at once. */
+  async function signOutSlowly(known: HeldSession[], sent: Cookie[], slow: Cookie[], published: "both" | "the new key") {
+    const keys = await keysOf();
+    supabase.start(known, "families");
+    const { accessToken, refreshToken } = storedSessions([slow], SUPABASE_URL)[0]!;
+    const { client } = clientWith(sent, { fetch: async (input, init) => {
+      if (String(input).endsWith("jwks.json")) return json(200, { keys: (published === "both" ? keys : keys.slice(1)).map(({ jwk }) => jwk) });
+      const bearer = new Headers(init?.headers).get("authorization") ?? "";
+      const refresh = String(input).includes("/token") ? JSON.parse(String(init?.body)).refresh_token as string : "";
+      await waiting(bearer === `Bearer ${accessToken}` || refresh === refreshToken ? 20_000 : 2700);
+      return supabase.fetch(input, init);
+    } });
+    await timed(async () => {
+      await giveKeys(keys[0]!);
+      return client.auth.signOut({ scope: "local" });
+    });
+    return [...supabase.valid.keys()].toSorted();
+  }
+  // The session cookie says to be of the session. Its token is that of a real copy with another expiry: it names the key
+  // of that one, which does not verify it. What says so may be the keys the process had or the ones that come.
+  async function signOutFrom(from: "the key before" | "the new key", published: "both" | "the new key") {
+    const [first, between, newest] = await copies();
+    const forged = forge(from === "the new key" ? newest : between, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
+    return signOutSlowly([first, between, newest], [...(await keep(between.cookies)), ...(await keep(newest.cookies)), ...forged], forged, published);
+  }
+  it("asks for the real copies at once when the keys the process had say so, and the ones that come say nothing", async () => {
+    assert.deepEqual(await signOutFrom("the key before", "the new key"), []);
+  });
+  it("asks for the real copies at once when only the keys that come say so", async () => {
+    assert.deepEqual(await signOutFrom("the new key", "both"), []);
+    assert.deepEqual(await signOutFrom("the new key", "the new key"), []);
+  });
+
+  // The keys that come no longer have the one before, and say nothing of the copy it verified. What the process knew of
+  // that copy holds, or the one nobody can tell, which came first, would go before it.
+  it("asks first for the copy the key before verified, when the keys that come do not have that key any more", async () => {
+    const [first, between] = await copies();
+    const forged = forge(between, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
+    const sent = [...(await keep(forged)), ...(await keep(between.cookies))];
+    assert.deepEqual(await signOutSlowly([first, between], sent, forged, "the new key"), []);
   });
 });
