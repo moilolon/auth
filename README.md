@@ -124,9 +124,10 @@ used), or somebody other than Supabase answered it. The cookies are removed all 
 error when Supabase says that a session was already over or that it does not know its token, as with a
 forged cookie, or when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
 `local`; with `global` that call has to have signed the person out of every device). It does not throw for what the cookies
-hold. When Supabase refuses the renewal a sign-out needs for something else than the session, also one that a page had
-already asked for, the sign-out asks once more, after the other sessions and copies it asks for and in the time that leaves
-(not with the scope `others`, nor while another sign-out of the same client is on its way).
+hold. When Supabase refuses, for something else than the session, the renewal of the session the client reads, also one
+that a page had already asked for, the sign-out asks once more, after the other sessions and copies it asks for and in the
+time that leaves (not with the scope `others`, nor while another sign-out of the same client is on its way). The renewal of
+any other session or copy is asked for once.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
 renewal of the token and the check of a token that cannot be verified with those keys). After that
