@@ -1018,7 +1018,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const isLeftOut = (one: StoredSession) => !canTell(one) &&
       (lasting.every(isSentAnyway) || lasting.slice(0, lasting.indexOf(one)).some((its) => signed.has(its)));
     const newer = copies.filter((one) => (signed.has(one) && signed.has(read!) ? byIssue(one) : lastsLongest(one, read!)) < 0 && !isLeftOut(one));
-    const areSentAnyway = newer.every(isSentAnyway);
+    // One left out still counts here: when it is not next to the one read, that one is not sent before its signature is looked at.
+    const areSentAnyway = [...newer, ...lasting.filter((one) => !canTell(one))].every(isSentAnyway);
     const chosen = await firstSigned(newer, known, signingOut && !areSentAnyway);
     const isNext = chosen && isSentAnyway(chosen) && !(await firstSigned(between(chosen, newer), known));
     if (isNext && areSentAnyway) return asRead;
