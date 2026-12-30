@@ -1,4 +1,4 @@
-# Labels a pull request by its branch and by the files it changes (.github/workflows/labeler.yml).
+# Labels a pull request by its branch and by the files it changes (the labeler workflow).
 # The first block is the same in every moilolon repo and comes from workbench's reference: change
 # it there, not here. The branch gives the type, as the Git conventions name branches
 # (<type>/<description>). Top-level entries of a label are AND-ed: alternatives go inside "any".
