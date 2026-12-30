@@ -357,6 +357,8 @@ export interface SessionOptions extends SessionSize {
   life?: number;
   /** How long ago an expired one ran out. */
   ago?: number;
+  /** What its tokens say in `iat`, when it is not when they were issued. With `undefined`, they have none. */
+  iat?: unknown;
   /** The size of the session once renewed. By default, the same. */
   after?: SessionSize;
   /** The claims in the order a `custom_access_token_hook` leaves them: by name. */
@@ -426,7 +428,7 @@ export async function sessionsAtSupabase() {
     refreshes.set(refresh_token, { id, user, options });
     // What matters of the order is that `session_id` comes after `exp`, and what may make a token
     // long (`user_metadata`), between the two or, with a hook, after them.
-    const claims = { sub: user, iat: exp - (options.life ?? 3600), exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
+    const claims = { sub: user, iat: "iat" in options ? options.iat : exp - (options.life ?? 3600), exp, jti: 100_000 + count, user_metadata: { text: id.repeat(size.pad ?? 0) }, session_id: id, is_anonymous: false };
     const long = gitHub ? ofGitHub(user, exp) : undefined;
     const access_token = await (long ? signToken(gitHubKey, { ...claims, ...long.claims }) : signToken(key, claims, key.kid, hook));
     issued.set(access_token, { id, user, exp, refresh: refresh_token });
@@ -541,12 +543,12 @@ export async function sessionsAtSupabase() {
 /**
  * The cookies of a session nobody issued, which says it is `session` and expires in `life` seconds:
  * the token is that one's with another `exp`, so its signature is wrong. `header` is what its header says
- * instead, as one with no key.
+ * instead, as one with no key, and `iat` when it says it was issued.
  */
-export function forge(session: HeldSession, life: number, { size = 0, n = 0, header: said }: { size?: number; n?: number; header?: object } = {}): { name: string; value: string }[] {
+export function forge(session: HeldSession, life: number, { size = 0, n = 0, header: said, iat }: { size?: number; n?: number; header?: object; iat?: number } = {}): { name: string; value: string }[] {
   const [header, payload = "", signature] = session.token.split(".");
   const exp = Math.floor(Date.now() / 1000) + life + n;
-  const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString()), exp };
+  const claims = { ...JSON.parse(Buffer.from(payload, "base64url").toString()), exp, ...(iat === undefined ? {} : { iat }) };
   const token = [said ? stringToBase64URL(JSON.stringify(said)) : header, stringToBase64URL(JSON.stringify(claims)), signature].join(".");
   return cookiesOf(token, { expires_at: exp, refresh_token: `forged${n}`, user: { id: session.user, text: "f".repeat(size) } });
 }

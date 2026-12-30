@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { check, DOMAIN, linesOf, routes, signOut, supabase } from "./sign-out-harness.ts";
-import { forge } from "./helpers.ts"; // After the harness, which loads what Next.js needs first.
+import { keptCookiesOf, storedSessions, type Cookie } from "../src/stored-session.ts"; // After the harness, which loads what Next.js needs first.
+import { cookiesOf, forge, forgetKeys, giveKeys, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
+import { clientWith } from "./visit-harness.ts";
 
 const LONG = 3500; // More than one cookie holds.
 const shapes = [["whole", 0], ["chunks", LONG]] as const;
@@ -57,4 +59,80 @@ describe("a sign-out from a session among many forged ones", () => {
       });
     });
   }
+});
+
+const keep = (cookies: Cookie[]) => keptCookiesOf(storedSessions([cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+
+describe("a sign-out from more than eight sessions, two of them with a forged copy", () => {
+  it("asks for the ones Supabase signed first, so each has all the time however slow it is", async () => {
+    const held = await Promise.all([..."abcdefgh"].map((id) => supabase.issue(id, "live")));
+    const [read, ...others] = held as [HeldSession, ...HeldSession[]];
+    // They say to be issued after the real ones, and to run out after them.
+    const iat = Math.floor(Date.now() / 1000) + 60;
+    const forged = others.slice(0, 2).map((one, n) => forge(one, 7200, { n, iat }));
+    const kept = (await Promise.all([...others.map(({ cookies }) => cookies), ...forged].map(keep))).flat();
+    supabase.start(held, "families");
+    const answer = async (path: string) => void (path.includes("jwks") || (await waiting(3000)));
+    const { client } = clientWith([...kept, ...read.cookies], { answer, fetch: supabase.fetch });
+    const { value: { error } } = await timed(async () => {
+      await forgetKeys();
+      return client.auth.signOut({ scope: "local" });
+    });
+    assert.deepEqual([[...supabase.valid.keys()], error], [[], null]);
+  });
+});
+
+describe("a sign-out from eight sessions or fewer, one of them with a forged copy", () => {
+  // With the keys in the process, and each call as long as said.
+  async function signOutSlowly(sent: Cookie[], ms: number) {
+    const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+    const asked: string[] = [];
+    const answer = async (path: string) => void (asked.push(path), await waiting(ms));
+    const { client } = clientWith(sent, { answer, fetch: supabase.fetch });
+    const { value: { error } } = await timed(async () => {
+      await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk })));
+      return client.auth.signOut({ scope: "local" });
+    });
+    return { error, valid: [...supabase.valid.keys()], others: asked.filter((path) => path !== "logout" && path !== "token") };
+  }
+
+  it("asks for the one Supabase signed first, by the keys the process has and with no call for them", async () => {
+    const [read, real] = [await supabase.issue("a", "live"), await supabase.issue("b", "live", { life: 3000 })];
+    const now = Math.floor(Date.now() / 1000);
+    // It says to be issued last and runs out first, or last.
+    for (const life of [1800, 7200]) {
+      const sent = [...(await keep(real.cookies)), ...(await keep(forge(real, life, { iat: now + 60 }))), ...read.cookies];
+      supabase.start([read, real], "families");
+      assert.deepEqual(await signOutSlowly(sent, 3000), { error: null, valid: [], others: [] });
+    }
+  });
+
+  it("asks for the one Supabase signed at once also when the forged one is the one read", async () => {
+    const real = await supabase.issue("a", "live");
+    for (const kept of [false, true]) {
+      supabase.start([real], "families");
+      const forged = forge(real, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
+      const { valid } = await signOutSlowly([...(kept ? await keep(real.cookies) : real.cookies), ...forged], 3000);
+      assert.deepEqual(valid, [], `kept: ${kept}`);
+    }
+  });
+
+  it("does not wait for one nobody can tell that says to be the newest, when the one read may be sent", async () => {
+    const [read, newer] = [await supabase.issue("a", "expired", { life: 600, ago: 600 }), await supabase.issue("a", "expired", { life: 600, ago: 90 })];
+    // It says to be issued after both, and it names no key.
+    const forged = forge(read, -1, { iat: Math.floor(Date.now() / 1000) - 640, header: { alg: "HS256", typ: "JWT" } });
+    supabase.start([read, newer], "families");
+    assert.deepEqual((await signOutSlowly([...forged, ...newer.cookies, ...read.cookies], 4000)).valid, []);
+  });
+
+  it("asks for the newest copy before a cookie with its access token and an older refresh token", async () => {
+    const read = await supabase.issue("a", "live");
+    const copies = [];
+    for (const ago of [9000, 6000, 3000]) copies.push(await supabase.issue("b", "expired", { ago }));
+    const [oldest, , newest] = copies as [HeldSession, HeldSession, HeldSession];
+    const { refreshToken, exp } = storedSessions([oldest.cookies], SUPABASE_URL)[0]!;
+    const mix = cookiesOf(newest.token, { refresh_token: refreshToken, expires_at: exp, user: { id: newest.user } });
+    supabase.start([read, ...copies], "families");
+    assert.deepEqual(await signOutSlowly([...mix, ...(await keep(newest.cookies)), ...read.cookies], 100), { error: null, valid: [], others: [] });
+  });
 });
