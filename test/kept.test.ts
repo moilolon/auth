@@ -560,6 +560,108 @@ describe("the session the visitor goes on with", () => {
       });
     }
 
+    // One that names another key and is not next to the one read is not waited for, but it counts: the one read is not
+    // sent then before anybody looks at its signature.
+    it("is not sent when it is two behind, though the keys do not say who signed the one in between", async () => {
+      // Each [when it was given, how long it lasts, whether the key that is published signed it].
+      const copies = [[0, 3600, false], [100, 3600, false], [200, 3600, true], [300, 600, true]] as const;
+      const [r1, r2, r3, r4] = await Promise.all(copies.map(([at, life, gitHub]) => supabase.issue("a", "expired", { life, ago: 4200 - at - life, gitHub })));
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const { value } = await timed(async () => {
+        await giveKeys({ jwk: keys[1] } as TestKey);
+        supabase.start([r1!, r2!, r3!, r4!], "families");
+        const sent: string[] = [];
+        const { client } = clientWith([...(await keep(r2!.cookies)), ...(await keep(r4!.cookies)), ...r3!.cookies, ...r1!.cookies], {
+          fetch: async (input, init) => {
+            if (String(input).includes("jwks")) return json(200, { keys: [keys[1]] });
+            if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+            return supabase.fetch(input, init);
+          },
+        });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, sent, isValid: supabase.valid.has("a") };
+      });
+      assert.deepEqual(value, { who: "a", sent: [refreshOf(r3!.cookies)], isValid: true });
+    });
+
+    // It is waited for as long as with 0.2.2, and no longer: until the keys come, or half the time limit.
+    it("is not sent when it is two behind, and the visit waits no longer than 0.2.2 to know who signed it", async () => {
+      const copies = [[0, 3600, false], [100, 3600, false], [200, 3600, true], [300, 600, true]] as const;
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      for (const [keysTake, takes] of [[1000, 1000], [AUTH_TIMEOUT_MS * 2, AUTH_TIMEOUT_MS / 2]] as const) {
+        const [r1, r2, r3, r4] = await Promise.all(copies.map(([at, life, gitHub]) => supabase.issue("a", "expired", { life, ago: 4200 - at - life, gitHub })));
+        const { value, took } = await timed(async () => {
+          await giveKeys({ jwk: keys[1] } as TestKey);
+          supabase.start([r1!, r2!, r3!, r4!], "families");
+          const sent: string[] = [];
+          const { client } = clientWith([...(await keep(r2!.cookies)), ...(await keep(r4!.cookies)), ...r3!.cookies, ...r1!.cookies], {
+            fetch: async (input, init) => {
+              if (String(input).includes("jwks")) return waiting(keysTake).then(() => json(200, { keys: [keys[1]] }));
+              if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+              return supabase.fetch(input, init);
+            },
+          });
+          return { who: (await client.auth.getClaims()).data?.claims.session_id, sent, isValid: supabase.valid.has("a") };
+        });
+        assert.deepEqual({ ...value, took }, { who: "a", sent: [refreshOf(r3!.cookies)], isValid: true, took: takes });
+      }
+    });
+
+    it("does not have a forged one sent, when it names another key and is not next to that one", async () => {
+      const real = await supabase.issue("a", "expired", { life: 600, ago: 4200 - 1110 });
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const seconds = Math.floor(Date.now() / 1000);
+      const read = forge(real, 600 - 4200, { iat: seconds - 4200 });
+      const other = forge(real, 1000 - 4200, { iat: seconds - 4200 + 900, n: 1, header: headers["a key that is not published"] });
+      const { value } = await timed(async () => {
+        await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk })));
+        supabase.start([real], "families");
+        const { client, paths } = clientWith([...(await keep(real.cookies)), ...(await keep(other)), ...read], { domain: "" });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, paths };
+      });
+      assert.deepEqual(value, { who: "a", paths: ["token"] });
+    });
+
+    it("is waited for, though the process has keys, when it names another that is published and runs out after all those they verify", async () => {
+      // Each [when it was given, how long it lasts]. The process has the key of the first three, and the one read is the first.
+      const copies = [[0, 3600], [100, 3600], [200, 600], [300, 3600], [400, 3600]] as const;
+      const given = await Promise.all(copies.map(([at, life], n) => supabase.issue("a", "expired", { life, ago: 4200 - at - life, gitHub: n < 3 })));
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const { value } = await timed(async () => {
+        await giveKeys({ jwk: keys[1] } as TestKey);
+        supabase.start(given, "families");
+        const sent: string[] = [];
+        const { client } = clientWith([...(await Promise.all(given.slice(1).map(({ cookies }) => keep(cookies)))).flat(), ...given[0]!.cookies], {
+          fetch: async (input, init) => {
+            if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+            if (String(input).includes("jwks")) await waiting(1000);
+            return supabase.fetch(input, init);
+          },
+        });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, sent };
+      });
+      assert.deepEqual(value, { who: "a", sent: [refreshOf(given[4]!.cookies)] });
+    });
+
+    it("is not sent when it is two behind, with no domain, and the process gets the keys in time", async () => {
+      const [r1, r2, r3] = await Promise.all([0, 300, 510].map((at) => supabase.issue("a", "expired", { life: 600, ago: 3600 - at })));
+      const { value } = await timed(async () => {
+        await forgetKeys();
+        supabase.start([r1!, r2!, r3!], "families");
+        const sent: string[] = [];
+        const { client } = clientWith([...(await keep(r2!.cookies)), ...r3!.cookies, ...r1!.cookies], {
+          domain: "",
+          fetch: async (input, init) => {
+            if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+            // Longer than a visit waits to know whether the one read is forged.
+            if (String(input).includes("jwks")) await waiting(1000);
+            return supabase.fetch(input, init);
+          },
+        });
+        return { who: (await client.auth.getClaims()).data?.claims.session_id, sent };
+      });
+      assert.deepEqual(value, { who: "a", sent: [refreshOf(r3!.cookies)] });
+    });
+
     // As the project may have changed its key: the process has only the one of the sessions of GitHub.
     for (const [what, sends] of [["runs out last", 2], ["is the one read, and the other may be next to it", 0]] as const) {
       it(`is waited for, though the process has keys, when it names another that is published and ${what}`, async () => {
