@@ -574,7 +574,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           one after: at the same time or, without `AUTH_COOKIE_DOMAIN`, also in a later visit, as the renewal of the first
           host does not reach it. Then Supabase ends the session. Until 0.2.2 both took the older one for the newest and sent
           it, and the session went on if none had been issued in between. With tokens of equal life it ended already. Nothing
-          in the cookies says whether one was issued in between, and when it was, sending the older one ends the session;
+          in the cookies says whether one was issued in between, and when it was, sending the older one ends the session.
+          It is so too when both hosts have the two copies and one reads a cookie of its own that Supabase did not sign: that
+          host still sends the one that runs out last;
         - a sign-out in one host does not see it. With the scope `global` its session ends if it is of a
           person who signed out; one of somebody else stays valid.
     - **Two copies of one session with another issued between them that lasted less than both, and that the browser does not
@@ -599,17 +601,19 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       half, that session stays valid, and the error says it. Asking for the keys before would close it, at one more call.
     - **A sign-out just after the project changes its signing key,** from eight sessions or fewer, in a process that has
       only the old ones (ten minutes at most): of two copies of one session the older one, which its keys verify, is asked
-      for before the newer one, which they do not. When the session cookie is not of that session, both need a renewal and
-      another was issued between the two, Supabase ends the session for the old refresh token and the sign-out returns an
-      error. With the scope `global` it ends no other session of that person then. Until 0.2.2 the one that runs out last
-      went first. Asking for the keys before would close it, at one more call.
+      for before the newer one, which they do not. When the session cookie is not of that session, or a copy Supabase did not
+      sign is asked for in its place, both need a renewal and another was issued between the two, Supabase ends the session
+      for the old refresh token and the sign-out returns an error. With the scope `global` it ends no other session of that
+      person then. Until 0.2.2 the one that runs out last went first. Asking for the keys before would close it, at one more
+      call.
     - **An older copy that runs out after a newer one, in its last 90 s,** or while the signing keys are late: the newer one
       is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
       request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
       close it.
     - **A copy that says to be the newer and runs out first, when the process has no signing keys:** the renewal waits for
       them, up to 2.5 s, before one of the two is sent. Until 0.2.2 it waited so only for one that ran out last, and 250 ms
-      for this one. When the renewal then takes longer than what is left of the 5 s, the visitor of an expired token is
+      for this one. It waits so too for one that says to be issued between the copy read and a newer one, also with tokens
+      of equal life. When the renewal then takes longer than what is left of the 5 s, the visitor of an expired token is
       unknown for that request, and `requireRole` sends them to the sign-in. The cookies stay, and the next request asks
       again. A cookie Supabase did not sign can cause it too, in the visits of that browser and no other. When Supabase
       takes that renewal and its answer comes too late, the browser keeps the copy before, and a later visit that sends an
