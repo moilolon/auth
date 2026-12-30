@@ -717,6 +717,31 @@ describe("the session the visitor goes on with", () => {
       assert.deepEqual([error, first, [...supabase.valid.keys()]], [null, refreshOf(r4!.cookies), []]);
     });
 
+    // The life of the tokens went from an hour to ten minutes and back, and the project changed its key at the end. The third and
+    // the fourth were renewed before their time, so by their times each of the last three may be next to the one read. The first
+    // runs out after the three that follow and is kept: with it the last one, which names the new key, is not left out. Nobody
+    // can say in time that Supabase signed that one, and it is not taken for the newest for that: the one read would look next to
+    // it, and be sent first, three behind.
+    it("does not have a sign-out of everywhere send first the one read, three behind, when the newest names another key and may be next to it", async () => {
+      const copies = [[0, 3600], [600, 600], [1110, 600], [1400, 600], [1500, 3600]] as const;
+      const [first, read, third, fourth, last] = await Promise.all(copies.map(([at, life], n) => supabase.issue("a", "expired", { life, ago: 5200 - at - life, gitHub: n === 4 })));
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const { value: { error, sent } } = await timed(async () => {
+        await giveKeys({ jwk: keys[0] } as TestKey);
+        supabase.start([first!, read!, third!, fourth!, last!, b], "families"); // The last one is of another device.
+        const sent: string[] = [];
+        const { client } = clientWith([...(await keep(first!.cookies)), ...last!.cookies, ...third!.cookies, ...fourth!.cookies, ...read!.cookies], {
+          fetch: async (input, init) => {
+            if (String(input).includes("/token")) sent.push(JSON.parse(String(init?.body)).refresh_token);
+            if (String(input).includes("jwks")) await waiting(1000);
+            return supabase.fetch(input, init);
+          },
+        });
+        return { error: (await client.auth.signOut()).error, sent };
+      });
+      assert.deepEqual([error, sent[0], [...supabase.valid.keys()]], [null, refreshOf(fourth!.cookies), []]);
+    });
+
     // The one read is no copy left out: it is sent at once, as with 0.2.2, when all the newer ones may be next to it.
     it("is not waited for when it is the one read, and is sent anyway, as its key is not published any more", async () => {
       const [r1, r2] = await Promise.all([0, 510].map((at, n) => supabase.issue("a", "expired", { life: 600, ago: 3600 - at, gitHub: n === 1 })));
@@ -903,6 +928,13 @@ describe("the session the visitor goes on with", () => {
     const copies = await Promise.all(Array.from({ length: MAX_OTHER_SESSIONS }, (_, i) => supabase.issue("b", "dead", { ago: 100 + i })));
     const { who, paths } = await visit([...copies, await supabase.issue("c", "expired", { ago: 5000 }), over]);
     assert.deepEqual([who, paths], ["c", ["token", "token", "token"]]);
+  });
+
+  // Eight others at most, as each one is a call: the ninth, the only one here that is good, is not got to.
+  it("asks about eight other sessions at most when the one read is over, and then is nobody", async () => {
+    const others = await Promise.all(Array.from({ length: MAX_OTHER_SESSIONS }, (_, i) => supabase.issue(`d${i}`, "dead", { ago: 100 + i })));
+    const { who, paths } = await visit([await supabase.issue("c", "expired", { ago: 5000 }), ...others, over]);
+    assert.deepEqual([who, paths], [undefined, Array.from({ length: 1 + MAX_OTHER_SESSIONS }, () => "token")]);
   });
 
   it("is none, and never one of somebody else or a forged one, when there is no other", async () => {
