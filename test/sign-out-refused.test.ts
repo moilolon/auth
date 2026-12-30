@@ -433,6 +433,55 @@ describe("two sign-outs at once of one client, from a browser that also has anot
     }
     assert.deepEqual(wrong, []);
   });
+
+  // The second one begins while the call of the first is on its way: what that call is answered is of the token it was
+  // asked with, and not of what the client has asked since, which the second one has just cleared.
+  it("return what Supabase answered, and no error of their own, when one begins while the call of the other is on its way", async () => {
+    for (const scope of ["local", "global"] as const) for (const after of [0, 50, 150]) {
+      const session = await supabase.issue("a", "live");
+      const keys = await keysOf();
+      supabase.start([session], "families");
+      const { client } = clientWith(session.cookies, { fetch: async (input, init) => {
+        await waiting(100);
+        return supabase.fetch(input, init);
+      } });
+      const { value: errors } = await timed(async () => {
+        await giveKeys(...keys);
+        const first = client.auth.signOut({ scope });
+        await waiting(after);
+        return Promise.all([first, client.auth.signOut({ scope })]);
+      });
+      assert.deepEqual([errors.map(({ error }) => error?.message ?? null), [...supabase.valid.keys()]], [[null, null], []], `${scope}, after ${after} ms`);
+    }
+  });
+
+  // A limit that stays (CLAUDE.md, *The limits that stay*): once the local one has ended the session Supabase takes no token
+  // of it, so nothing can end the other sessions of the person, and the answer the one of everywhere gets is the one of a
+  // session that is over, which is no error.
+  it("returns no error from the one of everywhere when the local one ended the session first, and the other device stays signed in", async () => {
+    for (const isRefused of [false, true]) for (const after of [100, 1000]) {
+      const copies = [await supabase.issue("a", "expired", { ago: 4000 }), await supabase.issue("a", "expired")];
+      const device = await supabase.issue("device", "live");
+      const keys = await keysOf();
+      supabase.start([...copies, device], "families");
+      const asked = new Set<string>();
+      // Supabase may refuse the first renewal of each refresh token, for no reason of the session.
+      const { client } = clientWith([...(await keep(copies[0]!.cookies)), ...copies[1]!.cookies], { fetch: async (input, init) => {
+        const refresh = String(input).includes("/token") ? JSON.parse(String(init?.body)).refresh_token as string : undefined;
+        await waiting(10);
+        if (!isRefused || !refresh || asked.has(refresh)) return supabase.fetch(input, init);
+        asked.add(refresh);
+        return json(500, { code: "unexpected_failure", message: "x" });
+      } });
+      const { value: errors } = await timed(async () => {
+        await giveKeys(...keys);
+        const local = client.auth.signOut({ scope: "local" });
+        await waiting(after);
+        return Promise.all([local, client.auth.signOut({ scope: "global" })]);
+      });
+      assert.deepEqual([errors.map(({ error }) => error?.message ?? null), [...supabase.valid.keys()].toSorted()], [[null, null], ["device"]], `refused: ${isRefused}, after ${after} ms`);
+    }
+  });
 });
 
 // With the scope `global`, an excuse that goes by the session being over would hide that the other sessions of the person
@@ -460,7 +509,7 @@ describe("a sign-out of everywhere from a copy two renewals behind whose token S
   }
   for (const short of [false, true]) it(`says that it did not end the other sessions of the person (the last copy kept ${short ? "short" : "whole"})`, async () => {
     const [isError, valid] = await signOutFrom("global", short);
-    assert.ok(isError || (valid as string[]).length === 0, `no error, and still valid: ${valid}`);
+    assert.deepEqual([isError, valid], [true, ["device"]], "global");
     assert.deepEqual((await signOutFrom("local", short))[1], ["device"], "local");
   });
 

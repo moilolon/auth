@@ -568,11 +568,11 @@ export function guardFetch(
     const ask = async (token?: string) => {
       const headers = new Headers(init?.headers);
       if (token) headers.set("authorization", `Bearer ${token}`);
-      state.asked = claimsOf(headers.get("authorization") ?? "");
+      const asked = (state.asked = claimsOf(headers.get("authorization") ?? ""));
       const to = new URL(url);
-      if (onlyOf !== undefined && state.asked.user !== onlyOf) to.searchParams.set("scope", "local");
+      if (onlyOf !== undefined && asked.user !== onlyOf) to.searchParams.set("scope", "local");
       const response = await fetchWithin(base, ms(), to.href, { ...init, headers });
-      await record(response, state.asked, to.searchParams.get("scope") === "global");
+      await record(response, asked, to.searchParams.get("scope") === "global");
       return response;
     };
     const response = await ask();

@@ -298,7 +298,7 @@ describe("a sign-out from two copies of a session beside a cookie of it that nob
   // With both keys in the process the two copies go at the same moment, the newest first, as in 0.2.3, which then said nothing.
   it("says that it did not end the other sessions of the person, when the process has both keys", async () => {
     const [error, valid] = await signOutFrom("global", true, 100);
-    assert.ok(error !== null || (valid as string[]).length === 0, `no error, and still valid: ${valid}`);
+    assert.deepEqual([error !== null, valid], [true, ["device"]]);
   });
 });
 
