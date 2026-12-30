@@ -1686,15 +1686,19 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const { asking: found, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
       const ms = () => timeoutMs - (performance.now() - start);
       // When somebody signs in with this client meanwhile, supabase-js signs that session out, and the one read
-      // has to be asked for apart. So it has when a renewal of it had failed: supabase-js no longer holds it, and asks
-      // for nothing and returns no error.
-      const isPassedOver = (error: unknown) => (state.signedIn ? state.asked?.id !== read?.id : !error && !state.asked && known.some(({ refreshToken }) => !state.over.has(refreshToken)));
+      // has to be asked for apart. So it has when a renewal of it failed for no reason of the session. Before this, and
+      // supabase-js no longer holds it, asks for nothing and returns no error; or while this waits for it, and then
+      // supabase-js returns that refusal and asks for nothing either. Nothing tells whose renewal that was, as all of
+      // one client share it, so one that only this wanted is asked for again as well. Once, in what is left of its time.
+      // Not when supabase-js fails for something else, nor when Supabase says that the refresh token was used.
+      const isOpen = ({ refreshToken }: StoredSession, error: unknown) => !state.over.has(refreshToken) && (!error || (state.transientFailure && state.spentToken !== refreshToken));
+      const isPassedOver = (error: unknown) => (state.signedIn ? state.asked?.id !== read?.id : !state.asked && known.some((one) => isOpen(one, error)));
       const ofRead = settled(signOut(...args)).then(async ({ error }) => [
         { session: read, error: read ? error : null, state },
         ...(read && isPassedOver(error) ? [await revoke(read, args, ms())] : []),
       ]);
       // Once that one is on its way: supabase-js would begin a renewal by itself while the signatures are looked at.
-      const asking = await signedFirst(found);
+      const asking = await signedFirst(found, start + timeoutMs * PATIENCE);
       // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
       // sign it out. So the older copies of a session wait for the first ones, but not for long: what a
       // cookie says to be may be a lie, and the session behind it has to be asked for too. None waits for the one read
@@ -1726,11 +1730,17 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const over = ({ id, user }: TokenClaims, session?: StoredSession) => results.some(({ state }) =>
         (id && id === state.ended?.id) ||
         (user && user === state.ended?.user && (!isOfPeople.has(state) || (session && good.includes(session)))));
+      // An old refresh token of a session that was good ends it, and nobody else: when that came before the newest copy
+      // was signed out with the scope `global`, that one is over and the other sessions of the person are not. The answer
+      // that would say so may not come in time either, so with that scope a call that failed is an error unless another
+      // one ended all those of the person.
+      const isGlobal = (args[0]?.scope ?? "global") === "global";
       const isEnded = async (session: StoredSession, code?: string) => {
         if (results.some(({ state: { ended, used } }) => ended && used.has(session.refreshToken))) return true;
         // A mix of chunks others explain is none of them: the one its refresh token is of is here too.
         const same = stored.filter((one) => !one.isMix && one.refreshToken === session.refreshToken && !isSame(one, session));
-        if ([session, ...same].every((one) => over(one, one === session ? one : good.find((other) => isSame(one, other))))) return true;
+        const isAlone = isGlobal && !results.some(({ state: { ended } }) => ended?.user && ended.user === session.user);
+        if (!isAlone && [session, ...same].every((one) => over(one, one === session ? one : good.find((other) => isSame(one, other))))) return true;
         // An old refresh token beside a token Supabase did not sign, as a planted chunk leaves it: the
         // browser had no such session, and the one the refresh token is of is in another cookie.
         return code === "refresh_token_already_used" && (await isSignedBy(session.accessToken, performance.now() + left())) === false;
@@ -1793,13 +1803,26 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
   // The order to ask for them in. The first copy of each session is asked for at once and the others wait for it, so the ones
   // Supabase signed go first, the newest before the rest, or a forged one would make the real one wait. The keys the process
-  // has say it, and no call is made for this: they are here when `bounded` asked for them. The others stay as they came, and
-  // so does what may be a mix of chunks, as it says nothing sure of its times. Nobody looks at a session with one copy, as
-  // nothing waits for it.
-  async function signedFirst(sessions: StoredSession[]): Promise<StoredSession[]> {
-    const hasCopies = ({ id }: StoredSession) => id !== undefined && sessions.filter((one) => one.id === id).length > 1;
-    const areSigned = await Promise.all(sessions.map(async (one) => hasCopies(one) && isAsGiven(one) && isSignedNow(one.accessToken)));
-    const signed = sessions.filter((_, i) => areSigned[i]);
+  // has say it: they are here when `bounded` asked for them. The others stay as they came, and so does what may be a mix of
+  // chunks, as it says nothing sure of its times. Nobody looks at a session with one copy, as nothing waits for it.
+  // The project may have changed its key since the process got them. So they are asked for again, and waited for until then,
+  // when a copy names another key and would go before all those they verify: an older one sent first would end the session,
+  // and with the scope `global` no other one of that person. With no keys at all no call is made for this.
+  async function signedFirst(sessions: StoredSession[], until: number): Promise<StoredSession[]> {
+    const copiesOf = ({ id }: StoredSession) => (id === undefined ? [] : sessions.filter((one) => one.id === id));
+    const signedIn = async (list: StoredSession[]) => {
+      const areSigned = await Promise.all(list.map(({ accessToken }) => isSignedNow(accessToken)));
+      return list.filter((_, i) => areSigned[i]);
+    };
+    const several = sessions.filter((one) => isAsGiven(one) && copiesOf(one).length > 1);
+    let signed = await signedIn(several);
+    const isInDoubt = (one: StoredSession) => namesKey(one.accessToken) && !hasKeyOf(url, one.accessToken) &&
+      copiesOf(one).every((other) => !signed.includes(other) || newestFirst([one, other])(one, other) < 0);
+    const inDoubt = hasKeys(url) ? several.filter(isInDoubt) : [];
+    if (inDoubt.length > 0) {
+      await Promise.all(inDoubt.map(({ accessToken }) => isSignedBy(accessToken, until)));
+      signed = await signedIn(several);
+    }
     return [...sorted(signed, new Set(signed)), ...sessions.filter((one) => !signed.includes(one))];
   }
   // Signs out of everywhere (`global`) the people with sessions beyond the ones a sign-out asks for, whatever

@@ -82,6 +82,90 @@ describe("a sign-out from more than eight sessions, two of them with a forged co
   });
 });
 
+describe("a sign-out just after the project changes its signing key, in a process that has the one before", () => {
+  // The first copies are signed with the key the process has, and the last one with the new one. Another was issued between.
+  async function copies() {
+    const made = [];
+    for (const [ago, gitHub] of [[1300, false], [700, false], [60, true]] as const) made.push(await supabase.issue("a", "expired", { life: 600, ago, gitHub }));
+    return made as [HeldSession, HeldSession, HeldSession];
+  }
+  interface Options { scope?: "local" | "global"; keysIn?: number; hasKeys?: boolean; ms?: number }
+  async function signOutThen(known: HeldSession[], sent: Cookie[], { scope = "global", keysIn = 0, hasKeys = true, ms = 0 }: Options = {}) {
+    const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+    supabase.start(known, "families");
+    let asked = 0;
+    const { client } = clientWith(sent, { fetch: async (input, init) => {
+      if (String(input).endsWith("jwks.json")) {
+        asked++;
+        await waiting(keysIn);
+      } else if (ms) await waiting(ms);
+      return supabase.fetch(input, init);
+    } });
+    const { value: { error }, took } = await timed(async () => {
+      await (hasKeys ? giveKeys({ jwk: keys[0] } as TestKey) : forgetKeys());
+      return client.auth.signOut({ scope });
+    });
+    return { error, valid: [...supabase.valid.keys()].toSorted(), asked, took };
+  }
+
+  it("asks for the newest copy first, and ends the other sessions of the person when it has to", async () => {
+    const [first, between, newest] = await copies();
+    const [device, theirs] = [await supabase.issue("device", "live"), await supabase.issue("b", "live", { user: "someone-else" })];
+    const forged = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
+    const lasts: [string, Cookie[]][] = [["no session cookie", []], ["one of somebody else", theirs.cookies], ["one of the session that Supabase did not sign", forged]];
+    for (const [what, last] of lasts) for (const scope of ["local", "global"] as const) {
+      const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies)), ...last];
+      const { error, valid } = await signOutThen([first, between, newest, device, theirs], sent, { scope });
+      const left = [...(last === theirs.cookies ? [] : ["b"]), ...(scope === "local" ? ["device"] : [])];
+      assert.deepEqual([error, valid], [null, left], `${what}, ${scope}`);
+    }
+  });
+
+  it("waits for the keys 250 ms at most, and with one call", async () => {
+    const [first, , newest] = await copies();
+    const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies))];
+    assert.deepEqual(await signOutThen([first, newest], sent, { keysIn: 200 }), { error: null, valid: [], asked: 1, took: 200 });
+    assert.deepEqual(await signOutThen([first, newest], sent, { keysIn: 9000 }), { error: null, valid: [], asked: 1, took: 250 });
+  });
+
+  // The older copy waits for half the time, and then its refresh token ends the session before the newest one signs out.
+  it("says that it did not end the other sessions of the person, when Supabase is too slow for it", async () => {
+    const [first, between, newest] = await copies();
+    const device = await supabase.issue("device", "live");
+    const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies))];
+    // The answer to the older copy comes in time, or not.
+    for (const [ms, keysIn] of [[2400, 200], [2600, 0]] as const) for (const scope of ["local", "global"] as const) {
+      const { error, valid } = await signOutThen([first, between, newest, device], sent, { scope, ms, keysIn });
+      assert.deepEqual([Boolean(error), valid], [scope === "global", ["device"]], `${ms}, ${scope}`);
+    }
+  });
+
+  it("does not ask for them when they would change nothing", async () => {
+    const [first, between, newest] = await copies();
+    const other = await supabase.issue("b", "live", { gitHub: true });
+    const live = await supabase.issue("c", "live");
+    const old = await supabase.issue("c", "expired", { ago: 4000, gitHub: true });
+    const states: [string, HeldSession[], Options?][] = [
+      ["one copy of each session", [newest, other]],
+      ["the keys here verify all the copies", [first, between]],
+      ["the copy that names another key is older", [old, live]],
+      ["there are no keys", [first, newest], { hasKeys: false }],
+    ];
+    for (const [what, held, options] of states) {
+      const sent = (await Promise.all(held.map(({ cookies }) => keep(cookies)))).flat();
+      assert.equal((await signOutThen(held, sent, options)).asked, 0, what);
+    }
+  });
+
+  it("still asks for the real copy at once when another names a key that is not published", async () => {
+    const [first, , newest] = await copies();
+    const forged = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
+    const sent = [...(await keep(first.cookies)), ...(await keep(forged)), ...(await keep(newest.cookies))];
+    const { error, valid, took } = await signOutThen([first, newest], sent, { scope: "local", keysIn: 100 });
+    assert.deepEqual([error, valid, took], [null, [], 100]);
+  });
+});
+
 describe("a sign-out from eight sessions or fewer, one of them with a forged copy", () => {
   // With the keys in the process, and each call as long as said.
   async function signOutSlowly(sent: Cookie[], ms: number) {

@@ -123,7 +123,9 @@ failed, Supabase refused one for something else (a hook, a ban, a gateway, a ref
 used), or somebody other than Supabase answered it. The cookies are removed all the same. There is no
 error when Supabase says that a session was already over or that it does not know its token, as with a
 forged cookie, or when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
-`local`). It does not throw for what the cookies hold.
+`local`; with `global` that call has to have signed the person out of every device). It does not throw for what the cookies
+hold. When Supabase refuses the renewal a sign-out needs for something else than the session, also one that a page had
+already asked for, the sign-out asks once more in the time it has left.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
 renewal of the token and the check of a token that cannot be verified with those keys). After that

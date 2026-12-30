@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { check, DOMAIN, everyPair, inRoute, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createClient, createRouteClient } from "../src/next.ts";
-import { afterTurns, bodyOf, browserJar, COOKIE_NAME, json, type HeldSession } from "./helpers.ts";
+import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, hang, json, timed, waiting, type HeldSession } from "./helpers.ts";
+import { clientWith } from "./visit-harness.ts";
 
 const refusals: Record<string, () => Response> = {
   "400 with no code": () => json(400, { message: "Bad Request" }),
@@ -124,14 +125,14 @@ describe("a sign-out in the client whose renewal has just failed", () => {
     beside?: HeldSession;
   }
   /** Signs out after `call`, whose renewal is refused, and says what Supabase was asked for and what is left. */
-  async function failing(session: HeldSession, refusal: () => Response, call: (client: Client) => Promise<unknown>, { scope = "local", isDown = false, isJar = false, beside }: Options = {}) {
+  async function failing(session: HeldSession, refusal: () => Response | undefined | Promise<Response | undefined>, call: (client: Client) => Promise<unknown>, { scope = "local", isDown = false, isJar = false, beside }: Options = {}) {
     const asked: string[] = [];
     let isRefusing = true;
     supabase.start([session, ...(beside ? [beside] : []), await supabase.issue("other", "live")]);
     globalThis.fetch = async (input, init) => {
       const path = new URL(String(input)).pathname.split("/").at(-1)!;
       if (path !== "jwks.json") asked.push(path);
-      return path === "token" && isRefusing ? refusal() : supabase.fetch(input, init);
+      return (path === "token" && isRefusing ? await refusal() : undefined) ?? supabase.fetch(input, init);
     };
     const jar = browserJar("moilolon.com");
     jar.receive([...linesOf(beside?.cookies ?? [], ""), ...linesOf(session.cookies, DOMAIN)]);
@@ -164,9 +165,57 @@ describe("a sign-out in the client whose renewal has just failed", () => {
     }
   });
 
-  it("asks once when what fails is the renewal of the sign-out itself", async () => {
-    const { error, asked } = await failing(await supabase.issue("a", "expired"), failures["a 500"]!, async () => {}, { isDown: true });
-    assert.deepEqual([Boolean(error), asked], [true, "token"]);
+  it("asks once more, and no more, when what fails is the renewal of the sign-out itself", async () => {
+    for (const isDown of [false, true]) {
+      let renewals = 0;
+      const refuse = () => (renewals++ === 0 || isDown ? failures["a 500"]!() : undefined);
+      const { error, asked, valid } = await failing(await supabase.issue("a", "expired"), refuse, async () => {}, { isDown: true });
+      assert.deepEqual([Boolean(error), asked, valid], isDown ? [true, "token,token", "a,other"] : [false, "token,token,logout", "other"]);
+    }
+  });
+
+  // All that asks for a renewal of one client shares it, so the sign-out gets that refusal and supabase-js asks for nothing.
+  it("ends the session when it is called while that renewal is on its way", async (t) => check(t, "states", async (add) => {
+    const session = await supabase.issue("a", "expired");
+    const before = { "at once": () => undefined, "a step later": () => afterSteps(1), "a turn later": () => afterTurns(1), "some turns later": () => afterTurns(8) };
+    for (const [what, refusal] of Object.entries(failures)) for (const [name, call] of Object.entries(calls)) for (const [when, wait] of Object.entries(before)) for (const scope of ["local", "global"] as const) for (const isDown of [false, true]) {
+      let renewals = 0;
+      const refuse = async () => {
+        const isFirst = renewals++ === 0;
+        await afterTurns(20);
+        return isFirst || isDown ? refusal() : undefined;
+      };
+      let visit: Promise<unknown> | undefined;
+      const start = async (client: Client) => {
+        visit = call(client);
+        await wait();
+      };
+      const { error, asked, valid, hasCookie } = await failing(session, refuse, start, { scope, isDown: true, isJar: scope === "global" });
+      await visit;
+      const isRight = !hasCookie && Boolean(error) === isDown && valid === (isDown ? "a,other" : scope === "global" ? "" : "other") && asked === (isDown ? "token,token" : "token,token,logout");
+      add(`${what}, ${name}, ${when}, ${scope}${isDown ? ", and again" : ""}`, { wrong: isRight ? "" : `${asked}; ${valid} valid, ${error}${hasCookie ? ", and the cookie stays" : ""}` });
+    }
+  }));
+
+  it("does not ask again when Supabase says that its refresh token was used, and says so", async () => {
+    const used = () => json(400, { code: "refresh_token_already_used", message: "x" });
+    const { error, asked } = await failing(await supabase.issue("a", "expired"), used, async () => {}, { isDown: true });
+    assert.deepEqual([(error as { code?: string } | null)?.code, asked], ["refresh_token_already_used", "token"]);
+  });
+
+  it("takes no longer than its two time limits, however late the refusal comes", async () => {
+    const session = await supabase.issue("a", "expired");
+    // When the first renewal is refused, how long the second one and the sign-out take, and what it comes to.
+    for (const [first, second, took, isEnded] of [[1000, 1000, 3000, true], [4000, 900, 5800, true], [2600, 2300, 7200, true], [2600, 2500, 5000, false], [4999, 10, 4999, false], [Infinity, 0, 5000, false]] as const) {
+      supabase.start([session], "families");
+      let renewals = 0;
+      const { client } = clientWith(session.cookies, { answer: async (path) => {
+        if (path === "token" && renewals++ === 0) return first === Infinity ? hang() : (await waiting(first), failures["a 500"]!());
+        await waiting(second);
+      }, fetch: supabase.fetch });
+      const run = await timed(() => client.auth.signOut({ scope: "local" }));
+      assert.deepEqual([run.took, !run.value.error, supabase.valid.size === 0], [took, isEnded, isEnded], `${first}, ${second}`);
+    }
   });
 
   // supabase-js goes by the expiry of the cookie, so that one is asked for apart in any case. Twice at once would send its
