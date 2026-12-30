@@ -23,6 +23,9 @@ type(scope): description
   `feature(settings): add the settings page`.
 - A body only when the why is not obvious: a blank line, then lines wrapped at 72.
 - No `Co-Authored-By` or other attribution.
+- Commits, including those made through the GitHub API, carry the account's primary address (the
+  one in `git config user.email`): with the noreply one, GitHub adds a `Co-authored-by` to the
+  squash.
 
 ## Pull requests
 
