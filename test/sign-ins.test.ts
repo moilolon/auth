@@ -7,7 +7,7 @@ import { DASHBOARD, HOME, signIn, signOutOf, signOutOfBoth, visit, withPassword 
 import { NextRequest } from "next/server.js";
 import { AUTH_TIMEOUT_MS } from "../src/client.ts";
 import { createClient, createRouteClient } from "../src/next.ts";
-import { ofDomain } from "./visit-harness.ts";
+import { clientWith, ofDomain } from "./visit-harness.ts";
 import { keptCookiesOf, keptSessions, storedSessions } from "../src/stored-session.ts";
 import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, forge, forgetKeys, hang, HOUR, json, SOMEONE, SUPABASE_URL, timed, waiting, withClock, type HeldSession, type SessionOptions } from "./helpers.ts";
 
@@ -1083,6 +1083,38 @@ describe("several things at once in one client", () => {
     globalThis.fetch = supabase.fetch;
     assert.equal(renewals, 1);
     assert.deepEqual([[...supabase.valid.keys()], jar.names()], [[], []]);
+    mock.timers.setTime(start);
+  });
+
+  // With more than eight other sessions the sign-out looks at their signatures first, and the sign-in is answered
+  // meanwhile. supabase-js then signs out the new session, so the one read is asked for apart: at once, as the others
+  // take all the time there is.
+  it("a sign-out ends the session read at once when a sign-in was answered meanwhile, also when the sign-out of the new one fails", async () => {
+    const start = Date.now();
+    const [read, others] = [await supabase.issue("a", "live"), await Promise.all([..."defghijkl"].map((id) => supabase.issue(id, "expired", { user: `user-of-${id}` })))];
+    const [session] = await issue(["c"]);
+    const kept = (await Promise.all(others.map(({ cookies }) => keptCookiesOf(storedSessions([cookies], SUPABASE_URL)[0]!, SUPABASE_URL)))).flat();
+    for (const scope of ["local", "global"] as const) {
+      supabase.start([read, ...others], "families");
+      const { client } = clientWith([...kept, ...read.cookies], { fetch: async (input, init) => {
+        const [url, id] = [String(input), supabase.sessionOf(init)];
+        if (url.includes("grant_type=password")) {
+          await waiting(6000);
+          supabase.add(session!);
+          return json(200, bodyOf(session!));
+        }
+        await waiting(url.includes("jwks") ? 2400 : id === "a" || id === "c" ? 10 : 2000);
+        return id === "c" ? json(500, { code: "unexpected_failure", message: "x" }) : supabase.fetch(input, init);
+      } });
+      const { value: { error } } = await timed(async () => {
+        await forgetKeys();
+        const signed = client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+        const out = await client.auth.signOut({ scope });
+        await signed;
+        return out;
+      });
+      assert.deepEqual([(error as { status?: number } | null)?.status, [...supabase.valid.keys()]], [500, ["c"]], scope);
+    }
     mock.timers.setTime(start);
   });
 
