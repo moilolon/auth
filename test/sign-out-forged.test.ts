@@ -89,12 +89,26 @@ describe("a sign-out just after the project changes its signing key, in a proces
     for (const [ago, gitHub] of [[1300, false], [700, false], [60, true]] as const) made.push(await supabase.issue("a", "expired", { life: 600, ago, gitHub }));
     return made as [HeldSession, HeldSession, HeldSession];
   }
-  interface Options { scope?: "local" | "global"; keysIn?: number; hasKeys?: boolean; ms?: number }
-  async function signOutThen(known: HeldSession[], sent: Cookie[], { scope = "global", keysIn = 0, hasKeys = true, ms = 0 }: Options = {}) {
+  interface Options {
+    scope?: "local" | "global";
+    /** Whether `signOut()` is called with nothing, which is the scope `global`. */
+    isBare?: boolean;
+    keysIn?: number;
+    hasKeys?: boolean;
+    ms?: number;
+    /** How long the request takes to give its cookies, the first time the sign-out asks for them. */
+    cookiesIn?: number;
+  }
+  async function signOutThen(known: HeldSession[], sent: Cookie[], { scope = "global", isBare = false, keysIn = 0, hasKeys = true, ms = 0, cookiesIn = 0 }: Options = {}) {
     const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
     supabase.start(known, "families");
     let asked = 0;
-    const { client } = clientWith(sent, { fetch: async (input, init) => {
+    let isSigningOut = false;
+    const seen = async () => {
+      if (isSigningOut && cookiesIn) await waiting(((isSigningOut = false), cookiesIn));
+      return [sent];
+    };
+    const { client } = clientWith(sent, { store: { seen }, fetch: async (input, init) => {
       if (String(input).endsWith("jwks.json")) {
         asked++;
         await waiting(keysIn);
@@ -103,7 +117,8 @@ describe("a sign-out just after the project changes its signing key, in a proces
     } });
     const { value: { error }, took } = await timed(async () => {
       await (hasKeys ? giveKeys({ jwk: keys[0] } as TestKey) : forgetKeys());
-      return client.auth.signOut({ scope });
+      isSigningOut = true;
+      return isBare ? client.auth.signOut() : client.auth.signOut({ scope });
     });
     return { error, valid: [...supabase.valid.keys()].toSorted(), asked, took };
   }
@@ -126,6 +141,8 @@ describe("a sign-out just after the project changes its signing key, in a proces
     const sent = [...(await keep(first.cookies)), ...(await keep(newest.cookies))];
     assert.deepEqual(await signOutThen([first, newest], sent, { keysIn: 200 }), { error: null, valid: [], asked: 1, took: 200 });
     assert.deepEqual(await signOutThen([first, newest], sent, { keysIn: 9000 }), { error: null, valid: [], asked: 1, took: 250 });
+    // The 250 ms count from the start of the sign-out, and not from when it looks at the order.
+    assert.deepEqual(await signOutThen([first, newest], sent, { keysIn: 9000, cookiesIn: 100 }), { error: null, valid: [], asked: 1, took: 250 });
   });
 
   // The older copy waits for half the time, and then its refresh token ends the session before the newest one signs out.
@@ -138,6 +155,13 @@ describe("a sign-out just after the project changes its signing key, in a proces
       const { error, valid } = await signOutThen([first, between, newest, device], sent, { scope, ms, keysIn });
       assert.deepEqual([Boolean(error), valid], [scope === "global", ["device"]], `${ms}, ${scope}`);
     }
+    // `signOut()` with nothing is the scope `global`.
+    const bare = await signOutThen([first, between, newest, device], sent, { isBare: true, ms: 2600 });
+    assert.deepEqual([Boolean(bare.error), bare.valid], [true, ["device"]], "no scope");
+    // Somebody else signed out of everywhere, by the session cookie, says nothing of the other sessions of this person.
+    const theirs = await supabase.issue("b", "live", { user: "someone-else" });
+    const both = await signOutThen([first, between, newest, device, theirs], [...sent, ...theirs.cookies], { ms: 2600 });
+    assert.deepEqual([Boolean(both.error), both.valid], [true, ["device"]], "beside a session of somebody else");
   });
 
   it("does not ask for them when they would change nothing", async () => {
@@ -155,9 +179,13 @@ describe("a sign-out just after the project changes its signing key, in a proces
       const sent = (await Promise.all(held.map(({ cookies }) => keep(cookies)))).flat();
       assert.equal((await signOutThen(held, sent, options)).asked, 0, what);
     }
+    // A token that names no key, as of a project that signs with a secret: no key that comes would verify it.
+    const unnamed = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "HS256", typ: "JWT" } });
+    const sent = [...(await keep(first.cookies)), ...(await keep(unnamed))];
+    assert.equal((await signOutThen([first, between, newest], sent)).asked, 0, "the copy that says to be the newest names no key");
   });
 
-  it("still asks for the real copy at once when another names a key that is not published", async () => {
+  it("ends the real copy, no later than the keys take, when another names a key that is not published", async () => {
     const [first, , newest] = await copies();
     const forged = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
     const sent = [...(await keep(first.cookies)), ...(await keep(forged)), ...(await keep(newest.cookies))];

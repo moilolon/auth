@@ -6,7 +6,8 @@ import { describe, it } from "node:test";
 import { check, DOMAIN, everyPair, inRoute, linesOf, routes, signOut, signOuts, supabase, visits, whileRefusing, type Jar } from "./sign-out-harness.ts";
 import { NextRequest } from "next/server.js";
 import { createClient, createRouteClient } from "../src/next.ts";
-import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, hang, json, timed, waiting, type HeldSession } from "./helpers.ts";
+import { keptCookiesOf, storedSessions } from "../src/stored-session.ts";
+import { afterSteps, afterTurns, bodyOf, browserJar, COOKIE_NAME, giveKeys, hang, json, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
 import { clientWith } from "./visit-harness.ts";
 
 const refusals: Record<string, () => Response> = {
@@ -203,7 +204,23 @@ describe("a sign-out in the client whose renewal has just failed", () => {
     assert.deepEqual([(error as { code?: string } | null)?.code, asked], ["refresh_token_already_used", "token"]);
   });
 
-  it("takes no longer than its two time limits, however late the refusal comes", async () => {
+  // supabase-js keeps a session whose token is still good when its renewal fails, and renews it again once it has run out.
+  it("does not ask a third time when a renewal failed for something else and Supabase then says that the refresh token was used", async () => {
+    const session = await supabase.issue("a", "live", { life: 80 });
+    supabase.start([session], "families");
+    let renewals = 0;
+    const { client, paths } = clientWith(session.cookies, { answer: async (path) => {
+      if (path.startsWith("token")) return renewals++ === 0 ? failures["a 500"]!() : json(400, { code: "refresh_token_already_used", message: "x" });
+    }, fetch: supabase.fetch });
+    const { value: { error } } = await timed(async () => {
+      await client.auth.getUser();
+      await waiting(81_000);
+      return client.auth.signOut({ scope: "local" });
+    });
+    assert.deepEqual([(error as { code?: string } | null)?.code, paths.filter((path) => path.startsWith("token")).length], ["refresh_token_already_used", 2]);
+  });
+
+  it("takes no longer than its two time limits, however late the refusal comes, and ends the session when the second try has the time", async () => {
     const session = await supabase.issue("a", "expired");
     // When the first renewal is refused, how long the second one and the sign-out take, and what it comes to.
     for (const [first, second, took, isEnded] of [[1000, 1000, 3000, true], [4000, 900, 5800, true], [2600, 2300, 7200, true], [2600, 2500, 5000, false], [4999, 10, 4999, false], [Infinity, 0, 5000, false]] as const) {
@@ -214,7 +231,7 @@ describe("a sign-out in the client whose renewal has just failed", () => {
         await waiting(second);
       }, fetch: supabase.fetch });
       const run = await timed(() => client.auth.signOut({ scope: "local" }));
-      assert.deepEqual([run.took, !run.value.error, supabase.valid.size === 0], [took, isEnded, isEnded], `${first}, ${second}`);
+      assert.deepEqual([run.took, !run.value.error, supabase.valid.size === 0], [took, isEnded, isEnded], `refused at ${first}, a second try of ${second} for each call: how long it takes, and whether it ends the session`);
     }
   });
 
@@ -234,5 +251,76 @@ describe("a sign-out in the client whose renewal has just failed", () => {
     let renewals = 0;
     const { asked, hasCookie } = await failing(session, () => (renewals++ === 0 ? over() : failures["a 500"]!()), calls.getUser!, { beside: next });
     assert.deepEqual([asked, hasCookie], ["token,token,token,logout", false]);
+  });
+});
+
+// What a sign-out does with an older copy of the session it reads, when the renewal of that one is refused.
+describe("a sign-out from a browser that also has an older copy of the session", () => {
+  const refreshOf = (session: HeldSession) => storedSessions([session.cookies], SUPABASE_URL)[0]!.refreshToken;
+  interface Times {
+    /** Which copy the kept cookie has: the one before the last (1), whose refresh token still gives the last, or the one before that (0). */
+    kept?: 0 | 1;
+    /** When Supabase refuses the first renewal of the last copy, if it does. */
+    refusedAt?: number;
+    /** Whether it refuses the first renewal of the kept copy too. */
+    isOlderRefused?: boolean;
+    older?: number;
+    second?: number;
+    logout?: number;
+  }
+  // The session cookie has the last copy, and a kept cookie an older one, whole or short: what a browser has from the first
+  // renewal after a sign-in to the second. Another device has a session of the same person.
+  async function signOutWith(short: boolean, scope: "local" | "global", { kept = 1, refusedAt, isOlderRefused = false, older = 10, second = 10, logout = 10 }: Times) {
+    const copies = [await supabase.issue("a", "expired", { ago: 8000 }), await supabase.issue("a", "expired", { ago: 4000 }), await supabase.issue("a", "expired")];
+    const device = await supabase.issue("device", "live");
+    const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+    supabase.start([...copies, device], "families");
+    const [old, session] = [copies[kept]!, copies[2]!];
+    const sent = [...(await keptCookiesOf(storedSessions([old.cookies], SUPABASE_URL)[0]!, SUPABASE_URL, short)), ...session.cookies];
+    const asked = new Map<string, number>();
+    const refused = () => json(500, { code: "unexpected_failure", message: "x" });
+    const { client } = clientWith(sent, { fetch: async (input, init) => {
+      const refresh = String(input).includes("/token") ? JSON.parse(String(init?.body)).refresh_token as string : undefined;
+      const nth = refresh ? asked.set(refresh, (asked.get(refresh) ?? 0) + 1).get(refresh)! : 0;
+      if (refresh === refreshOf(session) && nth === 1 && refusedAt !== undefined) {
+        await waiting(refusedAt);
+        return refused();
+      }
+      await waiting(refresh === refreshOf(old) ? older : refresh ? second : logout);
+      return refresh === refreshOf(old) && nth === 1 && isOlderRefused ? refused() : supabase.fetch(input, init);
+    } });
+    const { value: { error } } = await timed(async () => {
+      await giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk }) as TestKey));
+      return client.auth.signOut({ scope });
+    });
+    return [Boolean(error), [...supabase.valid.keys()].toSorted()];
+  }
+
+  // Once a second try has renewed, the refresh token of the copy before is two behind: sent then, it ends the session
+  // before that try signs out, and with `global` no other one of the person. So the copy before goes first, as it did.
+  it("ends every session of the person from the copy before, whenever the refusal comes", async () => {
+    const all: Times[] = [{ refusedAt: 100 }, { refusedAt: 2300, older: 100, second: 100, logout: 100 }, { refusedAt: 2450, older: 100, second: 100, logout: 100 },
+      { refusedAt: 2600, older: 300, second: 10, logout: 300 }, { refusedAt: 1000, older: 10, second: 1500, logout: 1500 }];
+    for (const short of [true, false]) for (const times of all) {
+      const name = `${short ? "short" : "whole"}, ${JSON.stringify(times)}`;
+      assert.deepEqual(await signOutWith(short, "global", times), [false, []], `${name}, global`);
+      assert.deepEqual(await signOutWith(short, "local", times), [false, ["device"]], `${name}, local`);
+    }
+  });
+
+  it("tries the last copy again after the copy before, when that one did not end the session", async () => {
+    for (const short of [true, false]) for (const refusedAt of [100, 1000, 2600]) {
+      const times = { refusedAt, isOlderRefused: true, older: 100, second: 100, logout: 100 };
+      assert.deepEqual(await signOutWith(short, "global", times), [false, []], `${short ? "short" : "whole"}, ${refusedAt}, global`);
+      assert.deepEqual(await signOutWith(short, "local", times), [false, ["device"]], `${short ? "short" : "whole"}, ${refusedAt}, local`);
+    }
+  });
+
+  // No renewal is refused here. The sign-out of the last copy takes more than half the time, and the copy from two renewals
+  // before is sent meanwhile: its refresh token ends the session, and the sign-out then ends no other one of the person.
+  it("says that it did not end the other sessions of the person, also when the copy that ended this one has no access token", async () => {
+    for (const short of [true, false]) {
+      assert.deepEqual(await signOutWith(short, "global", { kept: 0, logout: 2600 }), [true, ["device"]], short ? "short" : "whole");
+    }
   });
 });

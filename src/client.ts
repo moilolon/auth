@@ -1689,21 +1689,32 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // has to be asked for apart. So it has when a renewal of it failed for no reason of the session. Before this, and
       // supabase-js no longer holds it, asks for nothing and returns no error; or while this waits for it, and then
       // supabase-js returns that refusal and asks for nothing either. Nothing tells whose renewal that was, as all of
-      // one client share it, so one that only this wanted is asked for again as well. Once, in what is left of its time.
+      // one client share it, so one that only this wanted is asked for again as well. Once, in what is left of its time, after
+      // the other copies of its session (`isRefused`).
       // Not when supabase-js fails for something else, nor when Supabase says that the refresh token was used.
       const isOpen = ({ refreshToken }: StoredSession, error: unknown) => !state.over.has(refreshToken) && (!error || (state.transientFailure && state.spentToken !== refreshToken));
       const isPassedOver = (error: unknown) => (state.signedIn ? state.asked?.id !== read?.id : !state.asked && known.some((one) => isOpen(one, error)));
-      const ofRead = settled(signOut(...args)).then(async ({ error }) => [
-        { session: read, error: read ? error : null, state },
-        ...(read && isPassedOver(error) ? [await revoke(read, args, ms())] : []),
-      ]);
+      // Whether the one read is to be asked for once more, when its renewal was refused while this waited for it: after
+      // the other copies of its session, as their refresh token may still give the last one, and would be two behind
+      // once this has renewed. And only when none of them ended it.
+      let isRefused = false;
+      const ofRead = settled(signOut(...args)).then(async ({ error }) => {
+        const result = { session: read, error: read ? error : null, state };
+        if (!read || !isPassedOver(error)) return [result];
+        if (!error) return [result, await revoke(read, args, ms())];
+        isRefused = true;
+        return [result];
+      });
       // Once that one is on its way: supabase-js would begin a renewal by itself while the signatures are looked at.
+      // What the keys the process has say of the one read, before they are asked for again: the new ones may not have
+      // the key it names any more, and then they say nothing of it.
+      const isReadForged = read !== undefined && (await isSignedNow(read.accessToken)) === false;
       const asking = await signedFirst(found, start + timeoutMs * PATIENCE);
       // Supabase ends a session when an old refresh token comes back, and then the newest one cannot
       // sign it out. So the older copies of a session wait for the first ones, but not for long: what a
       // cookie says to be may be a lie, and the session behind it has to be asked for too. None waits for the one read
       // when the keys here say that Supabase did not sign it.
-      const before = read && (await isSignedNow(read.accessToken)) === false ? [] : known;
+      const before = read && (isReadForged || (await isSignedNow(read.accessToken)) === false) ? [] : known;
       const isOlder = (one: StoredSession, i: number) => one.id !== undefined && [...before, ...asking.slice(0, i)].some(({ id }) => id === one.id);
       const [first, older] = [asking.filter((one, i) => !isOlder(one, i)), asking.filter(isOlder)];
       const firstDone = Promise.all([ofRead, ...first.map(async (session) => [await revoke(session, args, ms())])]).then((all) => all.flat());
@@ -1717,7 +1728,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         return Promise.all(older.map((session) => revoke(session, args, ms())));
       });
       const ofPeople = await everywhere;
-      const results = [...(await firstDone), ...(await olderDone), ...ofPeople];
+      const asked = [...(await firstDone), ...(await olderDone)];
+      const isOver = asked.some(({ state: { ended } }) => ended && ((ended.id && ended.id === read?.id) || (ended.user && ended.user === read?.user)));
+      const again = read && isRefused && !isOver && ms() > 0 ? [await revoke(read, args, ms())] : [];
+      const results = [...asked, ...again, ...ofPeople];
       endedIds = results.map(({ state: { ended, asked } }) => ended?.id ?? (ended && asked?.id));
       // A call that failed matters while its session may be valid: not when Supabase says it is
       // over, nor when another call ended it, as with what a renewed session was before. A token
@@ -1743,7 +1757,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         if (!isAlone && [session, ...same].every((one) => over(one, one === session ? one : good.find((other) => isSame(one, other))))) return true;
         // An old refresh token beside a token Supabase did not sign, as a planted chunk leaves it: the
         // browser had no such session, and the one the refresh token is of is in another cookie.
-        return code === "refresh_token_already_used" && (await isSignedBy(session.accessToken, performance.now() + left())) === false;
+        return !isAlone && code === "refresh_token_already_used" && (await isSignedBy(session.accessToken, performance.now() + left())) === false;
       };
       let failed: AuthError | undefined;
       for (const { session, error, state: { asked } } of results) {

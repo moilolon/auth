@@ -507,9 +507,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       asked for, and the error says that the others were not signed out.
     - **So it is when the renewal is refused while the sign-out waits for it** (`isPassedOver`): all that a client does shares
       one renewal, so the sign-out gets the refusal of the one a visit had begun, and supabase-js then asks for nothing.
-      Nothing says whose renewal it was, so one that only the sign-out wanted is asked for again too. Once, in what is left of
-      its time: one more call when Supabase refuses, and a sign-out that would have failed at once takes as long as the second
-      try. Not when the time ran out, as none is left, nor when Supabase says that the refresh token was used.
+      Nothing says whose renewal it was, so one that only the sign-out wanted is asked for again too. Once, when the other
+      copies of that session have been asked for and none of them ended it: once it has renewed, their refresh token is two
+      behind, and sent then it ends the session before the second try signs out. In what is left of its time: one more call
+      when Supabase refuses, and a sign-out that would have failed at once takes as long as the second try. Not when the time
+      ran out, as none is left, nor when Supabase says that the refresh token was used, nor with the scope `others`.
     - **With the scope `global`** a call that failed is excused only when another one signed that person out of everywhere, and
       not when the session is just over: an older copy may have ended it before the newest one signed out, and then the other
       sessions of the person go on.
@@ -537,9 +539,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       give a session of somebody else (a planted refresh token): then the call goes out as `local`
       (`onlyOf`). Only a 204 is done, and what it did counts only for the sessions Supabase signed; a call
       that fails, has no answer or no time is an error.
-    - **The calls,** then: 41 sign-outs at most (the one read, 32 and eight), and one more for each session that
-      somebody signs in with in the same client meanwhile. Each is one call, two
-      with an expired token, and two more after a `bad_jwt`; and one for the keys. The time is that of any
+    - **The calls,** then: 41 sign-outs at most (the one read, 32 and eight), one more for the one read when its
+      renewal is refused, and one more for each session that somebody signs in with in the same client meanwhile. Each
+      is one call, two with an expired token, and two more after a `bad_jwt`; and one for the keys. The time is that of any
       sign-out.
     - **What planting cookies can cause with it:** only in a browser that ends up with more than 32
       sessions Supabase signed besides the one read, so with real tokens of real accounts. Whose account
@@ -616,15 +618,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the two, Supabase ends the session for the old refresh token and the sign-out returns an error. With the scope `global`
       it ends no other session of that person then. Waiting longer would close it, and leave less time for what ends the
       sessions. What it costs when they come: one more call, and up to 250 ms, also for the other sessions. A cookie Supabase
-      did not sign that names another key can cause that too, in the sign-outs of that browser.
+      did not sign that names another key can cause that too, in the sign-outs of that browser. With calls of some 2.4 s or
+      more those 250 ms may be what the sign-out of a session lacked: it stays valid, and the error says it.
     - **A sign-out from two copies of one session when each call takes some 2.4 s or more:** the older one waits for half the
       time and is then sent, and when another was issued between the two its refresh token ends the session before the newest
       one has signed out. With the scope `global` the other sessions of that person then stay valid, and the error says it
-      (until 0.2.3 it might not). Waiting for longer would close it, and leave the older one with no time when the newest is not good.
+      (until 0.2.3 it might not), but when the client that sent the older copy, or a visit of the same one, was then told that
+      the session is over. Waiting for longer would close it, and leave the older one with no time when the newest is not good.
     - **A sign-out whose renewal Supabase refuses twice,** or for the first time when no time is left, leaves the session valid,
-      and the error says it. Only a token Supabase takes ends a session. And an older copy waits for the second try, up to half
-      the time: when that one fails and the calls of the older one take more than the 2.5 s left, it is not ended either, where
-      it might have been until 0.2.3. The error says it.
+      and the error says it. Only a token Supabase takes ends a session. The second try comes after the other copies of
+      the session, with the time they leave: when they take it all it is not made, as until 0.2.3.
     - **An older copy that runs out after a newer one, in its last 90 s,** or while the signing keys are late: the newer one
       is renewed, and when Supabase does not answer, or refuses for no reason of the session, the visitor is unknown for that
       request, though the older token still served. The cookies stay. Reading the older one then, without writing it, would
