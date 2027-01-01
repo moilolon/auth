@@ -1056,14 +1056,28 @@ describe("the cookie that keeps a session", () => {
     assert.deepEqual([who, idsOf(kept), kept[0]?.options.maxAge], [undefined, ["a"], 3600]);
   });
 
-  // It may still be a session at Supabase, which a sign-out has to ask for; a visit asks for it no more.
-  it("lasts as long as an access token when Supabase will never take its refresh token, and the next visit asks nothing", async () => {
+  // It may still be a session at Supabase, which a sign-out has to ask for; a visit asks for it no more when no cookie names it.
+  it("lasts as long as an access token when Supabase will never take its refresh token, and the next visit asks nothing when no cookie names it", async () => {
     const answer: Answer = (path) => (path === "token" ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : undefined);
     const { kept, who, writes, paths } = await visit([a], { answer });
     assert.deepEqual([who, paths, idsOf(kept), kept[0]?.options.maxAge], [undefined, ["token"], ["a"], 3600]);
     assert.deepEqual([...new Set(writes.filter(({ name }) => name.trim() === COOKIE_NAME).map(({ value }) => value))], [""]);
     const next = await visit(kept, { known: [a], answer });
     assert.deepEqual([next.who, next.paths, next.writes], [undefined, [], []]);
+  });
+
+  // The session of the last sign-in is read wherever it is, a kept cookie too: each client asks for it once more, for the
+  // hour that cookie lasts, and does not write it again.
+  it("is asked for again by the next visit while the last sign-in is the one Supabase will never take the refresh token of", async () => {
+    const answer: Answer = (path) => (path === "token" ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : undefined);
+    const signedIn = { name: `${COOKIE_NAME}-signed-in`, value: "a" };
+    const { kept } = await visit([a, signedIn], { answer });
+    assert.deepEqual([idsOf(kept), kept[0]?.options.maxAge], [["a"], 3600]);
+    const next = await visit([signedIn, ...kept], { known: [a], answer });
+    assert.deepEqual([next.who, next.paths, next.kept], [undefined, ["token"], []]);
+    // Once that cookie has run out the browser does not have the session, and nothing is asked.
+    const later = await visit([signedIn], { known: [a], answer });
+    assert.deepEqual([later.who, later.paths, later.writes], [undefined, [], []]);
   });
 
   it("is in chunks when it is long", async () => {

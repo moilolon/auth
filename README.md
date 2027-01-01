@@ -102,8 +102,8 @@ somebody else. The page leaves the browser with that one session. Another of the
 nobody could use any more, is revoked when its token is still good; the ones it cannot revoke go to
 cookies of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's), and so
 does a copy of the one it goes on with, for its next two renewals. Only a sign-out revokes what those
-cookies hold; a page removes one only when Supabase has said that its session is over, and the copy at
-its second renewal.
+cookies hold; a page removes one when Supabase has said that its session is over, the copy at its second
+renewal, and the ones that no longer fit in the header, and then the next sign-out returns an error.
 
 With `AUTH_COOKIE_DOMAIN`, a sign-in leaves the id of its session, and no token, in a cookie of the domain,
 `sb-<ref>-auth-token-signed-in`. Every site shows the session of the last sign-in while the browser has it,
@@ -125,13 +125,14 @@ before it believes it.
 `signOut()` returns an error unless Supabase confirms, for every session the browser sent with that request (a
 site is not sent the cookies of another site's own host), that it ended it or has no such session: a call
 failed, Supabase refused one for something else (a hook, a ban, a gateway, a refresh token that had been
-used), or somebody other than Supabase answered it. The cookies are removed all the same. There is no
+used, or one it will never take), or somebody other than Supabase answered it. The cookies are removed all the same. There is no
 error when Supabase says that a session was already over or that it does not know its token, as with a
 forged cookie, or when another of the calls ended it (one is enough for all the sessions of a person, unless the scope is
 `local`; with `global` that call has to have signed the person out of every device). Two things it cannot tell: with
 `global`, a sign-out from a session that was already over ends no other session of that person and returns no error; and
 where the project deletes a refresh token a day after it was used, Supabase answers for one it has deleted as for a session
-that is over, though that session may go on in another browser. It does not throw for what the cookies
+that is over, though that session may still be valid: another site of the domain may hold it renewed in a cookie of its
+own, or its last renewal may never have reached the browser. It does not throw for what the cookies
 hold. When Supabase refuses, for something else than the session, the renewal of the session the client reads, also one
 that a page had already asked for, the sign-out asks once more, after the other sessions and copies it asks for and in the
 time that leaves (not with the scope `others`, nor while another sign-out of the same client is on its way). The renewal of

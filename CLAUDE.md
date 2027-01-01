@@ -50,7 +50,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   never take that refresh token (`validation_failed`, `isNever` in `askToRenew`: one Supabase did not give, or
   one from after its database was put back). That one goes the way `refresh_token_already_used` goes
   (`RefreshState.spentToken`): the visit removes the session cookie, goes on with another session of the same
-  person if there is one, and keeps this one for an hour in a kept cookie, so the next visit asks nothing; a
+  person if there is one, and keeps this one for an hour in a kept cookie. The next visit asks nothing, unless the browser still names that
+  session as the one to read (`…-signed-in`, which a sign-in leaves, or `…-person`): then each client reads it from the
+  kept cookie, asks once more and gets the same answer, for that hour; a
   sign-out still returns the error, as that session may be there at Supabase. The code is not in `OVER`
   itself, which is the only list of those answers: other endpoints use it for a bad request. A 401, a 404, a 408, a 422 `hook_timeout`, the
   403 of a hook or a ban, or a 200 with no session, keep the cookie as a 429 does: the visitor is
@@ -463,9 +465,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `..<session_id>.<sub>.<refresh token>`; the `<id>` is a hash of the `session_id` and the refresh
   token, so whoever keeps the same one writes the same cookie. The attributes are those of the session
   cookie, and so is the lifetime, 400 days: a refresh token has no expiry, so with a shorter one a
-  session could be valid and nothing find it. Only one whose refresh token Supabase refused as used, or as
-  one it will never take (`validation_failed`),
-  lasts what the longest access token of the session cookies does, an hour at least (`lifeOf`). A sign-out revokes
+  session could be valid and nothing find it. Only the one read, when Supabase refused its refresh token as used or
+  as one it will never take (`validation_failed`),
+  lasts what the longest access token of the session cookies does, an hour at least (`lifeOf`); another one refused so
+  in the same visit is kept as any other. A sign-out revokes
   them after the current ones and removes them.
   All of them take `MAX_KEPT_LENGTH` (4,000 characters of the header, names included) at most, whatever
   the visits: some twenty-five sessions, of which the first have their access token too (two of the ones of the sites,
@@ -507,8 +510,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       same time limit; only a refresh token Supabase does not know makes it no error.
     - **`refresh_token_already_used`** is an error, unless another call ended that session or the token
       beside it is none of Supabase's: its last access token may still be good.
-    - **`validation_failed`** to the renewal (a refresh token Supabase will never take) is an error too, whatever the
-      scope, and the renewal is asked for once: no second try is made with a token that cannot be taken.
+    - **`validation_failed`** to the renewal (a refresh token Supabase will never take) is an error too, unless another
+      call ended that session or, with the scope `global`, signed its person out of everywhere; and the renewal is asked
+      for once: no second try is made with a token that cannot be taken.
     - **When a renewal of the same client has just failed** (in `getUser()`, or one supabase-js began by itself), for no
       reason of the session, supabase-js no longer holds it: its sign-out asks for nothing and returns no error. So that
       session is asked for apart, by a client of its own, which renews it again: it is ended, or the error says that it
@@ -577,7 +581,11 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       shortens it.
     - **A session whose refresh token Supabase will never take** (`validation_failed` to its renewal) is dropped by a
       visit, since 0.2.5, as one whose refresh token was used: until 0.2.4 the visitor was unknown in every visit, for
-      as long as the browser had the cookie. The session may still be there at Supabase, as after its database is put
+      as long as the browser had the cookie. While the kept cookie lasts (an hour) and the browser names that session as
+      the last sign-in (`…-signed-in`) or as the one of the host (`…-person`), each client of each request asks for it
+      once more and gets the same answer: `proxy.ts` and then the page, as `REFUSED_HEADER` is not written for it, where
+      0.2.4 made one call a request. So it is with a refresh token that was used. Not reading a kept session whose
+      refresh token was refused so would close it. The session may still be there at Supabase, as after its database is put
       back, and nothing the browser has can end it: `signOut` returns the error, while the kept cookie lasts (an hour),
       and after that nothing names it. Something other than Supabase Auth that answered a renewal with that code for a
       fault of a moment would make the visitor nobody in that browser, until they sign in; none is known. Ending it
