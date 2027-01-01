@@ -234,8 +234,9 @@ async function unreachable(t: TestContext) {
   })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
   // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
-  // and the keys in the one with `proxy.ts`: once, also to know which one to read.
-  assert.equal(asked.length, 12 + 7, asked.join(" "));
+  // and the keys in the one with `proxy.ts`: once, also to know which one to read. Each route also asks for the keys
+  // beside its sign-out, as one copy of a session waits for another that may be forged.
+  assert.equal(asked.length, 12 + 9, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");

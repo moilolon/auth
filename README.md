@@ -95,10 +95,9 @@ and one renewed earlier in the same route (`getSession`, `requireRole`, `createC
 them at the same time, inside the time limit below; only an older copy of a session waits for its
 newest one, half that time at most. What a cookie says of itself is never a reason
 to leave a session out: a forged one cannot pass for the renewal of the real one and keep it alive. A
-sign-out ends the sessions one by one: the one the client reads and 32 more at most, eight of which
-may be ones whose token it cannot tell that Supabase signed. When those Supabase signed are more than
-32, it signs the people the rest belong to out of every device, whatever the scope, eight people at
-most. What is still left out stays valid, and `signOut()` returns an error.
+sign-out ends the sessions one by one: the one the client reads and 32 more at most. When those Supabase signed are more
+than 32, it signs the people the rest belong to out of every device, whatever the scope. What is still left out stays
+valid, and `signOut()` returns an error.
 
 When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. If
 Supabase says that session is over, it goes on with another one of the same person, never with one of
@@ -144,7 +143,8 @@ scope `others`, nor while another sign-out of the same client is on its way). Of
 so, it asks again for the one it asked for first; of the session the client reads, for a newer copy the browser has
 (or any other, when the one read is forged) before the one read, when Supabase signed that copy, or when the process has no signing keys to tell. So a sign-out that
 would have failed at once may take some seconds more, inside the same time limit, and makes up to two more calls for
-each session or copy it asks for again, and one for the signing keys.
+each session or copy it asks for again, and one for the signing keys. A call that fails after the renewal it needed, or
+one that signs a person out of every device, is also made once more, with what that renewal gave.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
 renewal of the token and the check of a token that cannot be verified with those keys). After that

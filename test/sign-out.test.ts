@@ -71,7 +71,9 @@ async function signOut(t: TestContext, before: number, after: number, scope: "gl
   const response = NextResponse.json(null);
   const request = new NextRequest("https://moilolon.com/logout", { headers: { cookie } });
   assert.ok((await createRouteClient(request, response).auth.signOut({ scope })).error);
-  assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token", "/auth/v1/logout"]);
+  // A sign-out that fails after its renewal is asked for once more. Not with `others`, whose tokens the cookie keeps.
+  const again = scope === "others" ? [] : ["/auth/v1/logout"];
+  assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), ["/auth/v1/token", "/auth/v1/logout", ...again]);
   return { lines: response.headers.getSetCookie(), brought: brought.map(nameOf) };
 }
 
@@ -201,7 +203,7 @@ describe("two clients on one response", () => {
         // The second client goes on with the renewed session. What it was before is asked for too:
         // that it is the same one is only what its token says.
         const [renewal, end] = ["/auth/v1/token", "/auth/v1/logout"];
-        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), [renewal, end, renewal, end]);
+        assert.deepEqual(supabase.calls.map(({ url }) => new URL(url).pathname), [renewal, end, renewal, end, ...(status === 500 ? [end] : [])]);
       });
     }
   }

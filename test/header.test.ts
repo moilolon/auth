@@ -178,8 +178,8 @@ describe("sessions as long as the ones of a sign-in with GitHub", () => {
     assert.deepEqual(lengths, [1272, 3901, 5329, 4132, 3997]);
   });
 
-  // The ones kept short are eight at most without looking whose they are.
-  it("are all ended by a sign-out up to ten, and from eleven on it says that some may stay", async () => {
+  // Also the ones kept short, which nobody can tell whose they are.
+  it("are all ended by a sign-out, also the ones kept short", async () => {
     for (const isOne of [true, false]) for (const hours of [0, 1]) {
       const jar = browser([]);
       const start = Date.now();
@@ -192,7 +192,7 @@ describe("sessions as long as the ones of a sign-in with GitHub", () => {
         supabase.valid.clear();
         mock.timers.setTime(start);
       }
-      assert.deepEqual(seen, ["1: 0", "9: 0", "10: 0", "11: 1, told", "12: 2, told", "13: 3, told"], `${isOne ? "one person" : "each of one"}, ${hours} hours later`);
+      assert.deepEqual(seen, ["1: 0", "9: 0", "10: 0", "11: 0", "12: 0", "13: 0"], `${isOne ? "one person" : "each of one"}, ${hours} hours later`);
     }
   });
 });
