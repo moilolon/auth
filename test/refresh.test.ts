@@ -64,6 +64,7 @@ describe("a refresh that fails but does not say that the session is over leaves 
   // What `error.code` does not call the end of the session may be of a gateway or of a hook.
   const refusals: [string, number, Record<string, unknown>][] = [
     ["a 400 with no code", 400, { error: "invalid_grant", error_description: "Invalid Refresh Token" }],
+    ["a 400 with a code that says nothing of the session", 400, { code: "bad_json", message: "Could not parse request body as JSON" }],
     ["a 401", 401, { message: "Invalid API key" }],
     ["the 403 of a hook", 403, { code: "unknown", message: "This account may not sign in" }],
     ["a 404", 404, { message: "no Route matched with those values" }],
@@ -121,6 +122,8 @@ describe("a token that Supabase declares invalid closes the session", () => {
     ["refresh_token_not_found", 400, { code: "refresh_token_not_found", message: "Invalid Refresh Token: Refresh Token Not Found" }],
     ["refresh_token_already_used", 400, { code: "refresh_token_already_used", message: "Invalid Refresh Token: Already Used" }],
     ["user_not_found", 403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }],
+    // A refresh token that is none of Supabase's, or from after its database was put back: it will never be taken.
+    ["validation_failed", 400, { code: "validation_failed", message: "Refresh token is not valid" }],
   ];
   for (const [name, status, body] of invalid) {
     it(`${name}: the cookie is cleared`, async () => {

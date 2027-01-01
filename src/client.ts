@@ -544,7 +544,9 @@ export function guardFetch(
       return Response.json(given);
     }
     const { code } = await errorOf(response);
-    if (response.status === 429 || !OVER.includes(code ?? "")) return failing(response, asked);
+    // A refresh token that is none of Supabase's, or from after its database was put back: it will never be taken.
+    const isNever = code === "validation_failed";
+    if (response.status === 429 || !(OVER.includes(code ?? "") || isNever)) return failing(response, asked);
     if (GONE.includes(code ?? "")) state.over.add(refreshToken);
     else state.spentToken = refreshToken;
     const other = await instead?.(refreshToken, until);
