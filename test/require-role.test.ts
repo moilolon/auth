@@ -485,13 +485,12 @@ describe("sessionOf, for a proxy.ts after updateSession", () => {
   });
 
   // `updateSession` tells it of a session whose token says which one it is, as those of Supabase do.
-  // But for one of a token that has run out: Supabase may take it a moment later.
-  it("asks for no renewal that Supabase refused to updateSession, while the token serves", async () => {
+  it("asks for no renewal that Supabase refused to updateSession", async () => {
     for (const [left, role] of [[-60, undefined], [60, "owner"]] as const) {
       const exp = Math.floor(Date.now() / 1000) + left;
       const { session, calls, response } = await proxy((key) => ({ keys: [key], token: () => json(429, { code: "over_request_rate_limit", message: "no" }) }), { user_role: "owner", exp, session_id: "11111111-2222-4333-8444-555555555555" });
       assert.equal(session?.role, role);
-      assert.equal(tokenCalls(calls), left < 0 ? 2 : 1);
+      assert.equal(tokenCalls(calls), 1);
       assert.deepEqual(response.headers.getSetCookie(), []);
     }
   });

@@ -1004,8 +1004,7 @@ describe("a visit while the renewals hang, in a process that got the keys for an
     }]];
     const { rest, keys } = await visitsAfter(visits, () => (isOver ? (how.startsWith("revoked") ? json(200, { keys: [other.jwk] }) : hang()) : undefined));
     assert.deepEqual(rest.map(({ who }) => who), ["a", undefined]);
-    // With a renewal that hung, the keys are asked for once more, with a time of their own.
-    assert.equal(keys, how.startsWith("revoked") ? 2 : 3);
+    assert.equal(keys, 2);
   });
 
   // A client that lives for long gets one answer about them after another, and never gives an old one as if it were new.
@@ -1176,14 +1175,10 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
       assert.deepEqual(await visitWith(make, visits["proxy.ts and its page"]!), { who: "a", took: AUTH_TIMEOUT_MS, users: 2 });
     });
 
-    // Each time it is asked again: after the renewal hung, with a time of its own.
-    it("it is nobody when Supabase refuses it twice or never says", async () => {
-      assert.deepEqual(await visitWith(make, visit, { says: [403] }), { who: undefined, took: AUTH_TIMEOUT_MS, users: 2 });
-      assert.deepEqual(await visitWith(make, visit, { user: HANGS }), { who: undefined, took: 2 * AUTH_TIMEOUT_MS, users: 2 });
-    });
-
-    it("it is known by a second question when the first one was not answered in time", async () => {
-      assert.deepEqual(await visitWith(make, visit, { user: 2600 }), { who: "a", took: AUTH_TIMEOUT_MS + 2600, users: 2 });
+    it("it is nobody when Supabase refuses it or does not say in time", async () => {
+      for (const its of [{ says: [403] }, { user: 2600 }, { user: HANGS }]) {
+        assert.deepEqual(await visitWith(make, visit, its), { who: undefined, took: AUTH_TIMEOUT_MS, users: 1 }, JSON.stringify(its));
+      }
     });
 
     // supabase-js asks whose it is then, and gets the answer that is here. One that is on its way may never come, so it asks
@@ -1311,7 +1306,7 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
   it("one that names a key is asked about once the keys come without it, and not before", async () => {
     const make = tokens["of a key that is no longer published"]!;
     assert.deepEqual(await visitWith(make, visit, { jwks: 3000 }), { who: "a", took: AUTH_TIMEOUT_MS, users: 1 });
-    assert.deepEqual(await visitWith(make, visit, { jwks: HANGS }), { who: undefined, took: 2 * AUTH_TIMEOUT_MS, users: 0 });
+    assert.deepEqual(await visitWith(make, visit, { jwks: HANGS }), { who: undefined, took: AUTH_TIMEOUT_MS, users: 0 });
   });
 });
 

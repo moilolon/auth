@@ -197,11 +197,10 @@ async function unreachable(t: TestContext) {
   // At once, so the calls counted are those of the two.
   const signOut = `/api/session?next=${encodeURIComponent(`http://localhost:${port}/`)}`;
   const visits: [string, number, typeof both, string?][] = [
-    // With a token still good, what verifies it has a time of its own once the renewal has hung.
-    ["/api/who", 2, both],
+    ["/api/who", 1, both],
     ["/api/who", 1, expired],
-    ["/api/direct", 2, both],
-    [signOut, 3, both, "POST"],
+    ["/api/direct", 1, both],
+    [signOut, 2, both, "POST"],
     [signOut, 2, expired, "POST"],
   ];
   // A sign-out from three sessions, one of them forged as the renewal of another: every call waits
@@ -235,9 +234,8 @@ async function unreachable(t: TestContext) {
   })]);
   // Five renewals and five times the keys, one sign-out, and the renewal the sign-out with an
   // expired token tries again. Of the three sessions, two sign-outs and a renewal in each route,
-  // and the keys in the one with `proxy.ts`: once, also to know which one to read. And the keys once more for each of the
-  // three with a token still good, with their own time.
-  assert.equal(asked.length, 12 + 7 + 3, asked.join(" "));
+  // and the keys in the one with `proxy.ts`: once, also to know which one to read.
+  assert.equal(asked.length, 12 + 7, asked.join(" "));
   assert.equal(asked.filter((url) => url.includes("/logout")).length, 1 + 4);
   // Without `proxy.ts` the page asks for itself, as before.
   const direct = await get("/api/direct");
@@ -392,10 +390,9 @@ async function renewalHangs(t: TestContext) {
   assert.ok(again.cookies.some((line) => line.startsWith("sb-127-auth-token=base64-")));
   assert.equal((await (await visitor(3600, await makeKey())).get("/api/who", forged)).body, null);
 
-  // Refused, not hung: with `proxy.ts` and a token still good it is asked for once, whatever the page creates; without it,
-  // once per client. With a token that has run out the page asks again.
+  // Refused, not hung: with `proxy.ts` it is asked for once, whatever the page creates; without it, once per client.
   isRefused = true;
-  const refusals: [string, number, number][] = [["/api/who", 60, 1], ["/api/data", 60, 1], ["/api/direct-data", 60, 2], ["/api/who", -60, 2], ["/api/direct", -60, 1]];
+  const refusals: [string, number, number][] = [["/api/who", 60, 1], ["/api/data", 60, 1], ["/api/direct-data", 60, 2], ["/api/who", -60, 1], ["/api/direct", -60, 1]];
   await Promise.all(refusals.map(async ([path, lifetime, times]) => {
     const result = await (await visitor(lifetime)).get(path);
     t.diagnostic(`renewal refused after 1 s, ${path}, ${lifetime} s left: ${result.ms} ms, ${result.renewals} renewal(s)`);

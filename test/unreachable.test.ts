@@ -56,17 +56,16 @@ const renewed = (fresh: string) => () =>
   });
 
 describe("updateSession tells the page that Supabase did not answer in time", () => {
-  // With a token that has not run out, the keys are asked for again once the refresh has hung, with a time of their own.
-  const told: [string, number, number, number, Options][] = [
-    ["the keys hang", 3600, 1, 1, () => ({ jwks: hang })],
-    ["the refresh of an expired token hangs", -60, 2, 1, (key) => ({ keys: [key], token: hang })],
-    ["the refresh and the keys both hang", 60, 3, 2, () => ({ jwks: hang, token: hang })],
+  const told: [string, number, number, Options][] = [
+    ["the keys hang", 3600, 1, () => ({ jwks: hang })],
+    ["the refresh of an expired token hangs", -60, 2, (key) => ({ keys: [key], token: hang })],
+    ["the refresh and the keys both hang", 60, 2, () => ({ jwks: hang, token: hang })],
   ];
-  for (const [name, lifetime, calls, limits, options] of told) {
+  for (const [name, lifetime, calls, options] of told) {
     it(`when ${name}: the header, after ${calls} call(s), and no cookie`, async () => {
       const result = await proxy(lifetime, options);
       assert.equal(result.told, "1");
-      assert.equal(result.took, limits * AUTH_TIMEOUT_MS);
+      assert.equal(result.took, AUTH_TIMEOUT_MS);
       assert.equal(result.skip, null);
       assert.equal(result.calls, calls);
       assert.deepEqual(result.response.headers.getSetCookie(), []);
