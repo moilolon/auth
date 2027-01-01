@@ -135,11 +135,12 @@ that is over, though that session may still be valid: another site of the domain
 own, or its last renewal may never have reached the browser. It does not throw for what the cookies
 hold. When Supabase refuses, for something else than the session, the renewal a sign-out needs to end one of those
 sessions (the one the client reads, also when a page had already asked for it, or any other one the browser sent), the
-sign-out asks for that session once more, after everything else it asks for and in the time that leaves (not with the scope
-`others`, nor while another sign-out of the same client is on its way). Of several copies of one session it asks again for
-the first one it asked for; of the session the client reads, for a newer copy the browser has before the one read, when
-Supabase signed that copy. So a sign-out that would have failed at once may take some seconds more, inside the same time
-limit, and makes up to two more calls for each session it asks for again.
+sign-out asks for that session once more, after everything else it asks for and in the time that leaves (not with the
+scope `others`, nor while another sign-out of the same client is on its way). Of several copies of one session refused
+so, it asks again for the one it asked for first; of the session the client reads, for a newer copy the browser has
+before the one read, when Supabase signed that copy, or when the process has no signing keys to tell. So a sign-out that
+would have failed at once may take some seconds more, inside the same time limit, and makes up to two more calls for
+each session or copy it asks for again, and one for the signing keys.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
 renewal of the token and the check of a token that cannot be verified with those keys). After that
