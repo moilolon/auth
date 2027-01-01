@@ -769,9 +769,9 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
     }
   });
 
-  // The second one begins while the second try of the first is on its way (the seed 174005138 of the simulator). Until
-  // 0.2.4 that try sent the refresh token read, two behind, and so did the second sign-out: the session ended for it,
-  // and the other device of the person stayed signed in.
+  // The second one begins a second later, while the second try of the first is on its way (the seed 174005138 of the
+  // simulator). Until 0.2.4 that try sent the refresh token read, two behind, and so did the second sign-out: the session
+  // ended for it, and the other device of the person stayed signed in.
   it("ends every session of the person when another sign-out of the same client begins during the second try", async () => {
     const { copies, device } = await family();
     const [session, newer] = [copies[0]!, copies[2]!];
@@ -781,7 +781,7 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
     };
     const { valid, renewals } = await counting([...newer.cookies, ofDomain(session)], [...copies, device], renewal, async (client) => {
       const first = client.auth.signOut({ scope: "global" });
-      await afterTurns(8);
+      await waiting(1000);
       return Promise.all([first, client.auth.signOut({ scope: "global" })]);
     }, false);
     assert.deepEqual([valid, renewals(session.cookies)], [[], [2]]);
