@@ -1,16 +1,17 @@
 // Runs a family of the simulator (`sign-outs.ts`) with the same seeds on two trees of the package and prints the rows
 // that differ, by kind. It ends with 0 when none does, with 1 when some do and with 2 when it could not run.
-//   node test/sim/compare.ts <family> <first seed> <how many> <tree> <other tree> [--batch=500] [--show=2]
+//   node test/sim/compare.ts <family> <first seed> <how many> <tree> <other tree> [--batch=500] [--show=2] [--turns=1]
 // A tree is a checkout with its `src/`, its `test/helpers.ts` and its dependencies: `.` for this one.
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { FAMILIES, familyOf, type Row } from "./sign-outs.ts";
 
-const USAGE = `usage: node test/sim/compare.ts <family> <first seed> <how many> <tree> <other tree> [--batch=500] [--show=2]
+const USAGE = `usage: node test/sim/compare.ts <family> <first seed> <how many> <tree> <other tree> [--batch=500] [--show=2] [--turns=1]
   family   ${FAMILIES.join(" ")}
   tree     a checkout of the package (its src/, its test/helpers.ts and its node_modules); the first is the one the other is compared with
   --batch  how many seeds a process runs (500)
-  --show   how many rows of each kind are printed whole (2)`;
+  --show   how many rows of each kind are printed whole (2)
+  --turns  how many turns of the event loop a signature or a hash takes (1), on both trees`;
 
 /** The most a sign-out may take, in milliseconds: two time limits. */
 const LIMIT_MS = 10_000;
@@ -20,8 +21,10 @@ const SAME_MS = 2;
 const args = process.argv.slice(2);
 const option = (name: string) => args.find((arg) => arg.startsWith(`--${name}`))?.split("=")[1];
 const [family, from, count, first, second] = args.filter((arg) => !arg.startsWith("--")) as [string, ...string[]];
-const [batch, show] = [Number(option("batch") ?? 500), Number(option("show") ?? 2)];
-if (!second || !Number.isInteger(Number(from)) || !(Number(count) > 0) || !(batch > 0) || !(show >= 0)) fail(USAGE);
+const [batch, show, turns] = [Number(option("batch") ?? 500), Number(option("show") ?? 2), Number(option("turns") ?? 1)];
+const unknown = args.find((arg) => arg.startsWith("--") && !/^--(batch|show|turns)=\d+$/.test(arg));
+if (unknown) fail(`${unknown} is no option of this script\n${USAGE}`);
+if (!second || !Number.isInteger(Number(from)) || !(Number(count) > 0) || !(batch > 0) || !(show >= 0) || !(turns > 0)) fail(USAGE);
 try {
   familyOf(family);
 } catch (thrown) {
@@ -36,7 +39,7 @@ function fail(said: string): never {
 
 /** The rows of so many seeds on a tree, by seed, from a process of its own. */
 function rowsOn(tree: string, from: number, count: number): Map<number, Row> {
-  const run = spawnSync(process.execPath, [path.join(import.meta.dirname, "rows.ts"), tree, family, String(from), String(count)], {
+  const run = spawnSync(process.execPath, [path.join(import.meta.dirname, "rows.ts"), tree, family, String(from), String(count), `--turns=${turns}`], {
     encoding: "utf8",
     maxBuffer: 1 << 30,
     stdio: ["ignore", "pipe", "inherit"],
@@ -53,7 +56,7 @@ const leftBy = ({ error, valid, reused, calls, log, visit, callsBefore, signOutM
 function kindsOf(a: Row, b: Row): string[] {
   const kinds: string[] = [];
   const add = (is: boolean, kind: string) => void (is && kinds.push(kind));
-  if (a.failure || b.failure) return ["DID NOT END on one of the two"];
+  if (a.failure || b.failure) return [a.failure && b.failure ? "DID NOT END on either tree" : "DID NOT END on one of the two"];
   if (!isOfVisits) {
     // What the sign-out had to end: the sessions with a copy of Supabase's in the browser and, with `global`, every
     // one of their people. With `others` it has to end none of the browser.
@@ -85,12 +88,14 @@ function kindsOf(a: Row, b: Row): string[] {
 }
 
 const whole = (row: Row) =>
-  `valid ${row.valid || "-"} | error ${row.error} | ${row.signOutMs} ms | visit ${row.visit || "-"} | left ${row.left} | reused ${row.reused || "-"}${row.failure ? ` | ${row.failure}` : ""}\n      ${row.log}`;
+  `valid ${row.valid || "-"} | error ${row.error} | ${Math.round(row.signOutMs)} ms | visit ${row.visit || "-"} | left ${row.left} | reused ${row.reused || "-"}${row.failure ? ` | ${row.failure}` : ""}\n      ${row.log}`;
 
 function print(a: Row, b: Row): void {
   console.log(
     `\n  ${a.seed}: ${a.scope}, tokens of ${a.life} s, keys ${a.keys}${a.onlyNew ? " (only the new one published)" : ""}, the process has ${a.process}, ${a.domain ? "with" : "no"} domain` +
       `\n    refusal ${a.refusal} ${a.schedule} after ${a.refusalMs} ms | token ${a.tokenMs} ms, logout ${a.logoutMs} ms, keys ${a.keysMs === "hang" ? "hang" : `${a.keysMs} ms`} | visit ${a.visitOf}, then ${a.offset}` +
+      (a.never === undefined ? "" : `\n    never taken: ${a.never || "-"}`) +
+      (a.logoutRefusal === undefined ? "" : `\n    sign-out refused: ${a.logoutRefusal}`) +
       `\n    browser ${a.browser} (${a.cookies}) | other devices ${a.devices || "-"}\n    first:  ${whole(a)}\n    second: ${whole(b)}`,
   );
 }
@@ -106,7 +111,8 @@ for (let at = start; at < start + total; at += batch) {
   console.error(`${family}: ${at + many - start} of ${total} seeds, ${Math.round((Date.now() - began) / 1000)} s`);
 }
 
-const differing = rows.filter(([a, b]) => leftBy(a) !== leftBy(b));
+// A run that did not end is never the same as another: two trees that both fail say nothing of each other.
+const differing = rows.filter(([a, b]) => a.failure || b.failure || leftBy(a) !== leftBy(b));
 console.log(`${family}, seeds ${start} to ${start + total - 1}: ${rows.length} rows, ${differing.length} differ${differing.length ? "" : ": the two trees do the same"}`);
 
 const byKind = new Map<string, [Row, Row][]>();
@@ -118,8 +124,8 @@ for (const [kind, pairs] of kinds) {
 }
 const slower = (byKind.get("slower") ?? []).map(([a, b]) => b.signOutMs - a.signOutMs).sort((a, b) => a - b);
 if (slower.length) {
-  const at = (part: number) => slower[Math.min(slower.length - 1, Math.floor(part * slower.length))];
-  console.log(`         slower by: median ${at(0.5)} ms, nine in ten under ${at(0.9)} ms, at most ${slower.at(-1)} ms`);
+  const at = (part: number) => Math.round(slower[Math.min(slower.length - 1, Math.floor(part * slower.length))]!);
+  console.log(`         slower by: median ${at(0.5)} ms, nine in ten under ${at(0.9)} ms, at most ${at(1)} ms`);
 }
 if (show) for (const [kind, pairs] of kinds) {
   console.log(`\n${kind}`);

@@ -47,21 +47,20 @@ export async function makeKeys({ h }: Tree): Promise<Keys> {
 
 /** The time of every sign-out, in seconds: each one begins at `START`, so a seed gives the same tokens on every run. */
 export const START = 1_800_000_000;
-export const clock = { seconds: START };
 
-/** Puts the clock of the process on the one of the simulator. `timed`, of the tree, goes on from there. */
+/** Puts the clock of the process at `START`. `timed`, of the tree, goes on from there, and leaves it there again. */
 export function holdClock(): void {
-  Date.now = () => Math.round(clock.seconds * 1000);
+  Date.now = () => START * 1000;
 }
 
 /**
- * Has the signatures and the hashes made in the thread of the run, each answered one turn of the event loop later, and
- * not in the pool of Node.js: from there each comes back a turn sooner or later as the machine is busy, and calls that
+ * Has the signatures and the hashes made in the thread of the run, each answered `turns` turns of the event loop
+ * later (one unless said), and not in the pool of Node.js: from there each comes back a turn sooner or later as the machine is busy, and calls that
  * go at once then go in another order on each run (some 1 row in 100 differed between two runs of one tree). So a
  * seed gives the same row every time. Of what the package and supabase-js ask of `crypto.subtle` it knows the ES256 of
  * the tokens and the SHA hashes, and fails on anything else, so that nothing goes back to the pool unseen.
  */
-export function holdCrypto(): void {
+export function holdCrypto(turns = 1): void {
   const subtle = Object.getPrototypeOf(crypto.subtle) as SubtleCrypto;
   const bytes = (data: BufferSource) => (ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data));
   const buffer = (data: Buffer) => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
@@ -74,13 +73,16 @@ export function holdCrypto(): void {
   };
   const now = <T>(run: () => T): Promise<T> =>
     new Promise((resolve, reject) => {
-      setImmediate(() => {
-        try {
-          resolve(run());
-        } catch (thrown) {
-          reject(thrown);
-        }
-      });
+      const turn = (left: number): void =>
+        void setImmediate(() => {
+          if (left > 1) return turn(left - 1);
+          try {
+            resolve(run());
+          } catch (thrown) {
+            reject(thrown);
+          }
+        });
+      turn(turns);
     });
   Object.assign(subtle, {
     digest: (algorithm: AlgorithmIdentifier, data: BufferSource) => now(() => buffer(createHash(nameOf(algorithm).replace("-", "").toLowerCase()).update(bytes(data)).digest())),

@@ -9,7 +9,7 @@
 // The draws of a seed are made in the order of this file, so a change to it changes what every seed is: the seeds of
 // an old report then name other sign-outs.
 import type { Cookie } from "../../src/stored-session.ts";
-import { clientOf, clock, drawsOf, idOf, keptCookies, later, sessionCookies, START, Supabase, unsignedCopy, type Copy, type KeyName, type Keys, type Tree } from "./supabase.ts";
+import { clientOf, drawsOf, idOf, keptCookies, later, sessionCookies, START, Supabase, unsignedCopy, type Copy, type KeyName, type Keys, type Tree } from "./supabase.ts";
 
 /**
  * What the client does:
@@ -25,13 +25,16 @@ export type Act = (typeof ACTS)[number];
 /**
  * What the browser and Supabase are like:
  *
- * - `any`: everything below, with no weight on any of it.
+ * - `any`: what `refused`, `turned` and `kept` have, with no weight on any of it.
  * - `refused`: renewals that Supabase refuses, with the signing key seldom changed.
  * - `turned`: the project has changed its signing key, or no longer publishes the one of the older copies.
  * - `kept`: the session read has run out, or is about to, and its copy before is in a kept cookie; a renewal is
- *   always refused, and no call is slow.
+ *   there is always a refusal, of the renewals the schedule says, and the calls that are answered are not slow.
+ * - `never`: Supabase will never take some of the refresh tokens of the browser (`validation_failed`), as one it did not
+ *   give, or from after its database was put back.
+ * - `logout`: some calls to sign out are refused, for no reason of the session.
  */
-export const WORLDS = ["any", "refused", "turned", "kept"] as const;
+export const WORLDS = ["any", "refused", "turned", "kept", "never", "logout"] as const;
 export type World = (typeof WORLDS)[number];
 
 export const FAMILIES = ACTS.flatMap((act) => WORLDS.map((world) => `${act}-${world}`));
@@ -42,7 +45,7 @@ export function familyOf(name: string): { act: Act; world: World } {
   return { act, world };
 }
 
-/** What a renewal gets when Supabase, or what is before it, refuses it for no reason of the session. */
+/** What a renewal, or a sign-out, gets when Supabase, or what is before it, refuses it for no reason of the session. */
 const REFUSALS = {
   "429": (tree: Tree) => tree.h.json(429, { code: "over_request_rate_limit", message: "x" }),
   "500": (tree: Tree) => tree.h.json(500, {}),
@@ -73,6 +76,10 @@ export interface Row {
   /** Whether the site has `AUTH_COOKIE_DOMAIN`. */
   domain: boolean;
   refusal: Refusal;
+  /** The refresh tokens Supabase never takes, only in the world `never`. */
+  never?: string;
+  /** What the refused calls to sign out get and which they are, only in the world `logout`. */
+  logoutRefusal?: string;
   /** Which renewals are refused: the first ones, the first of each refresh token, those before a time, or all. */
   schedule: string;
   /** How long each answer takes, in milliseconds; the keys may `hang`. */
@@ -114,7 +121,7 @@ export interface Row {
 /** The rows of `count` seeds of a family from `from`, on the tree and its keys. A seed with no cookie at all has no row. */
 export async function* rowsOf(tree: Tree, keys: Keys, family: string, from: number, count: number): AsyncGenerator<Row> {
   for (let seed = from; seed < from + count; seed++) {
-    const row = await signOut(tree, keys, family, seed);
+    const row = await rowOf(tree, keys, family, seed);
     if (row) yield row;
     await settle(tree);
   }
@@ -132,11 +139,11 @@ async function settle({ h }: Tree): Promise<void> {
   Object.assign(globalThis, { setTimeout: set, clearTimeout: clear });
 }
 
-async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Promise<Row | undefined> {
+/** The row of a seed: what it makes, what the client does with it and what that left. */
+async function rowOf(tree: Tree, keys: Keys, family: string, seed: number): Promise<Row | undefined> {
   const { h } = tree;
   const { act, world } = familyOf(family);
   const draw = drawsOf(seed);
-  clock.seconds = START;
   const life = draw.pick([600, 3600]);
   const isKept = world === "kept";
 
@@ -245,7 +252,8 @@ async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Pr
 
   // What Supabase does with the calls. A schedule says which renewals it refuses.
   const refusal: Refusal =
-    world === "turned" ? draw.pick(["none", "none", "none", "none", "429", "500"] as const)
+    world === "never" ? "none"
+    : world === "turned" ? draw.pick(["none", "none", "none", "none", "429", "500"] as const)
     : isKept ? draw.pick(["429", "500", "hook", "ban", "net", "empty", "gateway"] as const)
     : draw.pick(["none", "429", "500", "hook", "ban", "net", "empty", "gateway", "429", "500"] as const);
   const schedule = draw.pick(["first1", "first1", "first2", "always", "each1", "each1", "until", "until"] as const);
@@ -255,6 +263,8 @@ async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Pr
   const logoutMs = isKept ? draw.pick([10, 50, 100, 300, 600]) : draw.pick([0, 10, 10, 10, 1200, 2400, 2600]);
   const keysMs = draw.pick([0, 10, 10, 200, 260, 1000, "hang"] as const);
   let renewals = 0;
+  let signOuts = 0;
+  const signOutsOf = new Set<string>();
   const renewalsOf = new Map<string | undefined, number>();
   supabase.fault = async (asked, body) => {
     if (asked.includes("jwks")) {
@@ -262,10 +272,28 @@ async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Pr
       if (keysMs) await later(keysMs);
       return;
     }
+    if (asked === "logout" && refusedSignOut) {
+      const nth = signOuts++;
+      // Of one access token, by the name of its refresh token, as the calls have it.
+      const of = supabase.calls.at(-1)!;
+      const isFirstOfIt = !signOutsOf.has(of);
+      signOutsOf.add(of);
+      const { kind, which } = refusedSignOut;
+      if (which === "always" || (which === "first1" && nth < 1) || (which === "first2" && nth < 2) || (which === "each1" && isFirstOfIt)) {
+        if (logoutMs) await later(logoutMs);
+        supabase.faulted(kind);
+        return REFUSALS[kind](tree);
+      }
+    }
     if (asked !== "token") {
       const ms = asked === "logout" ? logoutMs : 10;
       if (ms) await later(ms);
       return;
+    }
+    if (never?.has(body.refresh_token!)) {
+      if (tokenMs) await later(tokenMs);
+      supabase.faulted("validation_failed");
+      return h.json(400, { code: "validation_failed", message: "Refresh token is not valid" });
     }
     const nth = renewals++;
     const own = renewalsOf.get(body.refresh_token) ?? 0;
@@ -285,6 +313,12 @@ async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Pr
   const scope = isKept ? draw.pick(["local", "global", "global"] as const) : draw.pick(["local", "local", "global", "global", "others"] as const);
   const visitOf = draw.pick(isKept ? (["none", "none", "none", "none", "getClaims", "getUser"] as const) : (["none", "none", "none", "getClaims", "getUser", "getSession"] as const));
   const offset = draw.pick(["same", "step", "turn", "turns", "ms", "done"] as const);
+  // The draws of these two worlds come after all the others, and only in them: they change no seed of the rest.
+  const never = world === "never" ? new Set(copies.filter((copy) => draw.is(copy.isLast ? 0.6 : 0.4)).map((copy) => copy.refresh)) : undefined;
+  const refusedSignOut =
+    world === "logout"
+      ? { kind: draw.pick(["429", "500", "hook", "ban", "net", "empty", "gateway"] as const), which: draw.pick(["first1", "first1", "first2", "always", "each1", "each1"] as const) }
+      : undefined;
   if (!sent.length) return undefined;
 
   const made = {
@@ -293,6 +327,8 @@ async function signOut(tree: Tree, keys: Keys, family: string, seed: number): Pr
     browser: [...new Set([...given].map((copy) => copy.id[0]))].join(""),
     users: Object.fromEntries(Object.entries(users).map(([letter, user]) => [letter, user[0]!])),
     devices: devices.join(""),
+    ...(never && { never: [...never].join() }),
+    ...(refusedSignOut && { logoutRefusal: `${refusedSignOut.kind} ${refusedSignOut.which}` }),
   };
   const nothing = { error: null, valid: "", reused: "", calls: "", log: "", visit: "", callsBefore: 0, signOutMs: 0, left: 0 };
   try {
