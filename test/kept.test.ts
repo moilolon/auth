@@ -326,11 +326,12 @@ describe("the session the visitor goes on with", () => {
     });
 
     // The older one was sent, as every host may have it, and the newer has less than 90 s left: it needs a renewal too.
-    it("is not, when the renewal of an older one is refused for no reason of the session, one that needs another", async () => {
+    // It is not written, and its token still serves.
+    it("serves, when the renewal of an older one that ran out is refused, though it is about to need another", async () => {
       const [older, newer] = await copiesAt(7000, [[0, 3600], [3460, 3600]]);
       const answer: Answer = (path) => (path === "token" ? json(429, { code: "over_request_rate_limit" }) : undefined);
       const { who, paths, writes } = await visit([...newer!.cookies, ...older!.cookies], { known: [older!, newer!], answer });
-      assert.deepEqual([who, paths, writes], [undefined, ["token"], []]);
+      assert.deepEqual([who, paths, writes], ["a", ["token"], []]);
     });
 
     // That takes time, and a sign-out that came meanwhile would get the refusal, with the session still valid.

@@ -175,7 +175,7 @@ describe("sessions as long as the ones of a sign-in with GitHub", () => {
       lengths.push(jar.header().length);
     }
     mock.timers.setTime(start);
-    assert.deepEqual(lengths, [1272, 3901, 5329, 4132, 3997]);
+    assert.deepEqual(lengths, [1272, 3901, 5329, 4160, 4025]);
   });
 
   // Also the ones kept short, which nobody can tell whose they are.

@@ -61,6 +61,12 @@ export const signedInCookieName = (supabaseUrl: string): string => `${sessionCoo
  */
 export const personCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-person`;
 
+/**
+ * The marks (`tagOf`) of the refresh tokens Supabase said it will never take, and no token. A visit does not ask it for
+ * one of them again. It lasts as long as the cookie that keeps such a session; a sign-out removes it, and asks.
+ */
+export const neverCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-never`;
+
 /** Whether it is one `keptCookieName` gives, or one of its chunks. */
 export function isKeptCookie(name: string, supabaseUrl: string): boolean {
   const start = keptCookieName("", supabaseUrl);

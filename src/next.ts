@@ -254,7 +254,8 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   let verified = false;
   try {
     const { data, error } = await client.auth.getClaims();
-    verified = !error && !!data;
+    // By an older copy, the session read has run out: a sign-out of the page has to renew it, as for one not verified.
+    verified = !error && !!data && !state.isByOlder;
   } catch {
     // no session
   }

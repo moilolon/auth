@@ -11,7 +11,8 @@ import { SUPABASE_URL } from "./helpers.ts";
 const shapes = { whole: {}, "two chunks": { size: 1800 }, "three chunks": { size: 4000 }, "long token": { size: 400, pad: 1500 } };
 
 // What `"of_domain":true,` takes in a session cookie, in base64.
-const OF_DOMAIN = 24;
+// And `follows`, the mark of the refresh token a renewal was asked with.
+const OF_DOMAIN = 24 + 28;
 const pairs = await everyPair(["live", "expired"], shapes);
 for (const [w, how] of Object.keys(visits).entries()) {
   describe(`${RENEWALS} renewals, one an hour: ${how}`, () => {

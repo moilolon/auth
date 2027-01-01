@@ -1185,7 +1185,10 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
     // as well, and gets the first of the two.
     it("it is asked about once when the renewal fails after half of the time, whatever Supabase says, and twice while that is on its way", async () => {
       for (const [says, who] of [[200, "a"], [403, undefined]] as const) for (const [user, users] of [[0, 1], [2400, 2]] as const) {
-        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [says] }), { who, took: Math.max(3000, 2500 + user), users }, `${says}, ${user}`);
+        // A refusal is asked about again, once the renewal has failed, in what is left of the time. The one on its way when
+        // that refusal comes is that second question, and it is waited for until the time is over.
+        const again = says === 200 ? { took: Math.max(3000, 2500 + user), users } : { took: user ? AUTH_TIMEOUT_MS : 3000, users: 2 };
+        assert.deepEqual(await visitWith(make, visit, { token: 3000, fails: true, user, says: [says] }), { who, ...again }, `${says}, ${user}`);
       }
     });
 
@@ -1229,9 +1232,9 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
     };
 
     // The question is asked at 2,500 ms, so at 2,700 its answer is here, or on its way until 3,500.
-    it("two calls at once get the same answer, and one more after a refusal asks again", async () => {
-      for (const [user, users] of [[0, 2], [1000, 4]] as const) {
-        const its = { token: 2600, user, says: [403, 200] };
+    it("two calls at once get the refusal, each asks once more, and so does one made later", async () => {
+      for (const [user, users] of [[0, 4], [1000, 4]] as const) {
+        const its = { token: 2600, user, says: [403, 500, 500, 200] };
         assert.deepEqual(await visitWith(make, askingAfter([2700, 2], [3600, 1]), its), { who: ["bad_jwt", "bad_jwt", SOMEONE], took: 3600 + user, users }, `${user}`);
       }
     });
@@ -1250,8 +1253,9 @@ describe("a visit while the renewal is slow, with a token that no key of the pro
 
     // The renewal has given another token, so supabase-js does not ask.
     it("the answer is handed on until the time of its question runs out, and not later", async () => {
-      for (const [ms, who, users] of [[AUTH_TIMEOUT_MS - 100, "bad_jwt", 1], [AUTH_TIMEOUT_MS + 100, SOMEONE, 2], [30 * 60_000, SOMEONE, 2]] as const) {
-        assert.deepEqual(await visitWith(make, askingAfter([ms, 1]), { token: 3000, says: [403, 200] }), { who: [who], took: ms, users }, `${ms}`);
+      // Handed on, it is asked about once more, and a second answer that says nothing of the token leaves the refusal.
+      for (const [ms, who] of [[AUTH_TIMEOUT_MS - 100, "bad_jwt"], [AUTH_TIMEOUT_MS + 100, "undefined"], [30 * 60_000, "undefined"]] as const) {
+        assert.deepEqual(await visitWith(make, askingAfter([ms, 1]), { token: 3000, says: [403, 500, 200] }), { who: [who], took: ms, users: 2 }, `${ms}`);
       }
     });
 

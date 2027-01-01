@@ -99,14 +99,22 @@ sign-out ends the sessions one by one: the one the client reads and 32 more at m
 than 32, it signs the people the rest belong to out of every device, whatever the scope. What is still left out stays
 valid, and `signOut()` returns an error.
 
-When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. If
+When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. When that
+copy has run out and its renewal fails for no reason of the session, an older copy with a token still good, signed by
+Supabase, says who is visiting to `getSession`, `requireRole`, `getVisitor` and `client.auth.getClaims()` (a data
+query of that request has no session), and is neither written nor renewed. If
 Supabase says that session is over, it goes on with another one of the same person, never with one of
 somebody else. The page leaves the browser with that one session. Another of the same person, which
 nobody could use any more, is revoked when its token is still good; the ones it cannot revoke go to
 cookies of their own (`sb-<ref>-auth-token-kept-<id>`, with the same options as the session's), and so
 does a copy of the one it goes on with, for its next two renewals. Only a sign-out revokes what those
 cookies hold; a page removes one when Supabase has said that its session is over, the copy at its second
-renewal, and the ones that no longer fit in the header, and then the next sign-out returns an error.
+renewal, and the ones that no longer fit in the header, and then the next sign-out returns an error. A page that
+renews the session, or finds it over, also asks about the ones kept with a token still good, eight at most, and removes
+those that are over.
+
+A refresh token that Supabase says it will never take is not asked about again for an hour at least: its mark,
+and no token, goes to the cookie `sb-<ref>-auth-token-never`. A sign-out asks again and removes it.
 
 With `AUTH_COOKIE_DOMAIN`, a sign-in leaves the id of its session, and no token, in a cookie of the domain,
 `sb-<ref>-auth-token-signed-in`. Every site shows the session of the last sign-in while the browser has it,
