@@ -632,6 +632,29 @@ describe("the session the visitor goes on with", () => {
       assert.deepEqual([(await client.auth.getSession()).data.session?.access_token, paths], [r1.token, []]);
     });
 
+    // Not in a sign-out called while one is on its way: it goes with the token still good, and waits for no renewal. The copy
+    // that has it is a kept one: of the last cookie a sign-out goes with its token in any case.
+    for (const call of Object.keys(given) as Given[]) for (const scope of ["local", "global"] as const) it(`a sign-out (${scope}) beside ${call} goes at once with the copy whose token is still good`, async () => {
+      const { r1, newest, known } = await behind["two renewals"]();
+      const older = await keep(r1.cookies);
+      const { value } = await timed(async () => {
+        supabase.start(known, "families");
+        const began = Date.now();
+        const sentAt: number[] = [];
+        const answer: Answer = async (path) => {
+          if (path === "logout") sentAt.push(Date.now() - began);
+          return path === "token" ? waiting(3000).then(() => json(429, { code: "over_request_rate_limit" })) : undefined;
+        };
+        const { client } = clientWith([...older, ofDomain(newest)], { answer });
+        const beside = given[call](client);
+        await waiting(100);
+        const { error } = await client.auth.signOut({ scope });
+        await beside;
+        return [error, sentAt[0]];
+      });
+      assert.deepEqual([...value, supabase.valid.has("a")], [null, 100, false]);
+    });
+
     // With the refresh token of the copy read, as the site has it from `getSession()`: the one before the last, which
     // Supabase gives the last one for. Renewing the newest first would leave it two behind.
     it("refreshSession with a refresh token the site gives sends that one, whatever is read", async () => {

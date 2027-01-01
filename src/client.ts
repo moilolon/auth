@@ -803,7 +803,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // again, whatever its token: `refreshSession()` and `updateUser()`.
   let givingBack = 0;
   // Then the one read is the last copy issued, as when all need a renewal (`choose`): an older one with a token still
-  // good would go back to Supabase two renewals behind, or over the newest. Not in a sign-out, which asks for all of them.
+  // good would go back to Supabase two renewals behind, or over the newest. Not in a sign-out, which asks for all of them
+  // (but with the scope `others`, which reads one).
   const readsLast = () => givingBack > 0 && !signingOut;
   function readingLast<T>(call: () => Promise<T>): Promise<T> {
     givingBack += 1;
