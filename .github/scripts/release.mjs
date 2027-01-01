@@ -5,7 +5,8 @@
 //   bump     writes that bump on the branch of the pull request, as the release app
 //   plan     on a push to main: the tag the merged pull request releases, if any
 //   publish  creates that tag and its release, thanks whoever else wrote its commits, and brings
-//            the open pull requests up to date
+//            the open pull requests up to date. Run again after a failure halfway, it does only
+//            what is left
 //
 // The version lives in package.json, and in its mirrors where they exist. A pull request whose
 // title asks for a release carries the next version in its own branch, so the squash commit
@@ -121,14 +122,16 @@ export function squashTitle(message) {
 
 // What a push to main releases: nothing (with the reason), or a tag for a pull request. A
 // releasing merge whose version is already tagged is an error: its branch never got the bump.
-export function releasePlan(message, version, tags) {
+// Unless the tag is on this commit (`tagged` is `sha`): an earlier run of it put it there, and
+// the plan is the same again so that publish finishes what is left.
+export function releasePlan(message, version, tags, sha, tagged) {
   const squash = squashTitle(message);
   if (!squash) return { skip: 'not the squash of a pull request' };
   const level = levelOf(squash.title);
   if (!level) return { skip: `"${squash.title}" releases nothing` };
   if (!parseVersion(version)) throw new Error(`${VERSION_FILE} has no valid version (${version})`);
   if (version === UNRELEASED) throw new Error(`#${squash.pr} asks for a ${level} release, but ${VERSION_FILE} is still at ${UNRELEASED}: its branch did not get the bump`);
-  if (tags.includes(`v${version}`)) throw new Error(`#${squash.pr} asks for a ${level} release, but v${version} is already tagged: its branch did not get the bump`);
+  if (tags.includes(`v${version}`) && !(tagged && tagged === sha)) throw new Error(`#${squash.pr} asks for a ${level} release, but v${version} is already tagged: its branch did not get the bump`);
   return { tag: `v${version}`, pr: squash.pr, level };
 }
 
@@ -145,6 +148,20 @@ export function thanks(logins) {
   const names = logins.map((login) => `@${login}`);
   if (names.length < 2) return names.length ? `Thanks to ${names[0]} for their work in this release.` : '';
   return `Thanks to ${names.slice(0, -1).join(', ')} and ${names.at(-1)} for their work in this release.`;
+}
+
+// The line goes at the end of the notes once: null when they already carry it.
+export function withThanks(body, line) {
+  const notes = body ?? '';
+  return !line || notes.includes(line) ? null : `${notes}\n\n${line}\n`;
+}
+
+// What is left to publish, from what a run that failed halfway may have left: the commit the tag
+// is on (null when there is no tag) and whether its release is out. A tag on another commit is
+// an error, before anything is written: a tag is never moved.
+export function publishPlan(tag, sha, tagged, released) {
+  if (tagged && tagged !== sha) throw new Error(`${tag} is already on ${tagged}, not on ${sha}: a tag is never moved`);
+  return { tag: !tagged, release: !released };
 }
 
 // --- GitHub ---------------------------------------------------------------------------------
@@ -181,6 +198,15 @@ async function readFile(path, ref) {
 }
 
 const tagNames = async () => (await listAll('/tags')).map((t) => t.name);
+
+// The commit a tag is on, through its tag object when it is annotated; null when there is none.
+async function tagCommit(tag) {
+  const ref = await api('GET', `/git/ref/tags/${encodeURIComponent(tag)}`, { missing: true });
+  if (!ref) return null;
+  let { object } = ref;
+  while (object.type === 'tag') ({ object } = await api('GET', `/git/tags/${object.sha}`));
+  return object.sha;
+}
 
 function output(values) {
   for (const [key, value] of Object.entries(values)) {
@@ -269,26 +295,39 @@ async function commandBump() {
 }
 
 async function commandPlan() {
-  const text = await readFile(VERSION_FILE, process.env.GITHUB_SHA);
-  const plan = releasePlan(process.env.MESSAGE, text === null ? null : versionOf(VERSION_FILE, text), await tagNames());
+  const sha = process.env.GITHUB_SHA;
+  const text = await readFile(VERSION_FILE, sha);
+  const version = text === null ? null : versionOf(VERSION_FILE, text);
+  const tags = await tagNames();
+  const tagged = tags.includes(`v${version}`) ? await tagCommit(`v${version}`) : null;
+  const plan = releasePlan(process.env.MESSAGE, version, tags, sha, tagged);
   if (plan.skip) console.log(`No release: ${plan.skip}.`);
   output({ tag: plan.tag ?? '', pr: plan.pr ?? '', level: plan.level ?? '' });
 }
 
 async function commandPublish() {
   const { TAG: tag, PR: pr, LEVEL: level, GITHUB_SHA: sha } = process.env;
+  // What an earlier run of this job left, read before anything is written. GitHub does not give
+  // drafts by their tag, so a draft made by hand for it is not seen and a release goes beside it.
+  const existing = await api('GET', `/releases/tags/${encodeURIComponent(tag)}`, { missing: true });
+  const left = publishPlan(tag, sha, await tagCommit(tag), existing !== null);
   // The labels first: the release notes are grouped by them.
   await api('POST', `/issues/${pr}/labels`, { body: { labels: level === 'major' ? [RELEASED, BREAKING] : [RELEASED] } });
-  const object = await api('POST', '/git/tags', { token: APP_TOKEN, body: { tag, message: tag, object: sha, type: 'commit' } });
-  await api('POST', '/git/refs', { token: APP_TOKEN, body: { ref: `refs/tags/${tag}`, sha: object.sha } });
-  const release = await api('POST', '/releases', { token: APP_TOKEN, body: { tag_name: tag, name: tag, generate_release_notes: true } });
-  console.log(`Released ${tag}: ${release.html_url}`);
+  if (left.tag) {
+    const object = await api('POST', '/git/tags', { token: APP_TOKEN, body: { tag, message: tag, object: sha, type: 'commit' } });
+    await api('POST', '/git/refs', { token: APP_TOKEN, body: { ref: `refs/tags/${tag}`, sha: object.sha } });
+  } else {
+    console.log(`${tag} is already on this commit: not created again.`);
+  }
+  const release = left.release ? await api('POST', '/releases', { token: APP_TOKEN, body: { tag_name: tag, name: tag, generate_release_notes: true, make_latest: 'legacy' } }) : existing;
+  console.log(`${left.release ? 'Released' : 'Already released'} ${tag}: ${release.html_url}`);
   // The thanks come after: the release is out even if they fail.
   try {
     const merged = await api('GET', `/pulls/${pr}`);
     const line = thanks(contributors(await listAll(`/pulls/${pr}/commits`), merged.user.login));
-    if (line) {
-      await api('PATCH', `/releases/${release.id}`, { token: APP_TOKEN, body: { body: `${release.body}\n\n${line}\n` } });
+    const body = withThanks(release.body, line);
+    if (body !== null) {
+      await api('PATCH', `/releases/${release.id}`, { token: APP_TOKEN, body: { body } });
       console.log(line);
     }
   } catch (error) {

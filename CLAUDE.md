@@ -268,6 +268,31 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           there are copies in doubt (`areInDoubt`): one that says to be the newer and does not run out last. With tokens of
           equal life, as Supabase gives them, there are none. Nor are they waited for when the same one is sent whichever of
           them Supabase signed (`isReadSent`).
+        - **`refreshSession()` and `updateUser()` read the last one issued** (`readingLast`), also when an older copy has a
+          token still good: the first sends the refresh token of the session read and the second writes that session again,
+          whatever its token, and a copy two renewals behind ended the session so, at once or at its next renewal. While
+          either is on its way every copy counts as one that needs a renewal (`needs` in `choose`), and the rest is as in a
+          visit where all do: only copies Supabase signed are compared by when they were issued, and the older one is
+          still the one read where that visit sends it (*The limits that stay*). A visit of the same client reads that
+          copy too meanwhile. Not with a refresh token the site gives (`refreshSession({ refresh_token })`), which is the
+          one sent whatever is read; nor in a sign-out with the scope `local` or `global`
+          (`signingOut`), which asks for every copy. One with `others` called meanwhile reads that copy too, and returns
+          the error when its renewal is refused.
+            - **What it costs,** only when an older copy has a token still good and the newest has run out: the newest is
+              renewed first, which is one more call (`refreshSession()` then makes two renewals, as from any token that has
+              run out; `updateUser()` one, where it made none). And when Supabase refuses that renewal for no reason of the
+              session, or does not answer in 5 s, both return the error and the cookies stay: until 0.2.5 `updateUser()`
+              changed the user then with the older token, and wrote that copy.
+              After that refusal the same client knows nobody, as supabase-js drops a session that has run out and was
+              not renewed, and its `signOut({ scope: "others" })` returns an error and signs nobody out: until 0.2.5
+              the older token still served there. Another client reads the older copy as always, and a sign-out with
+              the other scopes ends the session all the same.
+            - **Where nothing can be written,** as in a server component, those two renewals of `refreshSession()` leave
+              the browser with a copy two behind, and its next renewal ends the session. So it was already from any
+              token that has run out; since 0.2.6 also when an older copy, the one before the last, has a good token.
+              Call it only where the cookies can be written.
+            - **No `await` was added for it.** What says that the call has ended hangs beside its answer (`answer.then`), so
+              the site gets it in the turn it did, and a visit and a sign-out take the turns they took.
         - **A copy whose token names a key the process does not have** is waited for only where it was before 0.2.3, as the
           project may have changed its key: when it runs out after all those its keys verify (`isLeftOut`), and the older
           one is not sent anyway. The one read is, when the one that runs out last may be next to it. A copy left out counts
@@ -733,10 +758,25 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       again. A cookie Supabase did not sign can cause it too, in the visits of that browser and no other. When Supabase
       takes that renewal and its answer comes too late, the browser keeps the copy before, and a later visit that sends an
       older one ends the session. Not waiting would close it, and the older one would be sent, which may end the session.
-    - **`refreshSession()` and `updateUser()` while a copy two or more renewals behind is read,** with a good token, and the
-      newest has run out: the first sends its refresh token and the second writes it over the newest, and Supabase ends
-      the session, then or at the next renewal. When the copy read is the one before the last nothing is lost: Supabase
-      gives the last one again. Sending the refresh token of the last one issued would close it.
+    - **`refreshSession()` and `updateUser()` while a copy two or more renewals behind has a good token,** and the newest
+      has run out. Since 0.2.6 they read the last one issued (*Which session is read*). The older one is still read in
+      these, and then the first sends its refresh token and the second writes it over the newest, and Supabase ends the
+      session, at once or at the next renewal:
+        - the newest has no mark nor, with `AUTH_COOKIE_DOMAIN`, a copy kept with its access token, and the browser has no
+          copy Supabase signed that was issued between the two. By their times the newest always may be next to the older
+          one there (`isNextOf`), as it has run out first, so the older one is sent as in a visit where both need a
+          renewal. So it is in a site without `AUTH_COOKIE_DOMAIN`, and in a host that goes on with a cookie of its own
+          (`isApart`). It closes with the mark;
+        - nothing says that Supabase signed both: the project signs with a secret (HS256), the process has only the
+          signing keys from before a change, for ten minutes at most, or the key that signed one of them is not published
+          any more. Or the process has no keys and they do not come in the 5 s: `updateUser()` then writes the copy read;
+          `refreshSession()` sends nothing and returns the error. So it was until 0.2.5 too, but for a newest that is only in
+          a kept cookie: nobody waited for the keys then, and the older one was used at once;
+        - the site gives the refresh token of the older copy (`refreshSession({ refresh_token })`): that one is sent;
+        - a renewal hung in `proxy.ts` (`skipRenewal`): the last cookie is read as it came, whichever copy it is, and
+          `updateUser()` may write it; `refreshSession()` sends nothing then.
+
+      When the copy read is the one before the last nothing is lost in any of them: Supabase gives the last one again.
     - **Sessions of two people in one browser** are never ended by a visit, and a host that reads its own
       cookie never changes person but for a sign-in. One that reads the cookie of the domain shows whoever
       wrote it last, as in 0.1.7, or the last one to sign in while the browser has that session. That one
@@ -866,25 +906,97 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `Cookie` header, and `-kept` the same when the visits have to keep the other session. `sign-out-hosts` visits two
   hosts in turns, each with cookies of its own, and `-race` both at the same time, from every placement of two sessions
   and their older copies. `kept` has which session a visit reads, which it ends, asks about or keeps, its
-  calls, and what happens when they fail. `accounts` has who the visitor is with sessions of two people,
-  over ten visits, or that are over. `refused-renewal` runs each request twice, with what `proxy.ts` tells of a renewal
-  refused and without it, and compares them; it says for how long that serves and of which session, and sends that header
-  as a visitor would. `visit-time` makes each endpoint slow or hang, by a clock of the test, and says how long it takes
-  and who is known, also while the same client has other calls on their way. That clock (`timed`) goes on only when all is
-  waiting, can end either of two timers that are due at once first, and fails when nothing is left to wait for. In the
-  rest the clocks stand still (`standStill`: `Date`, the timers and `performance.now`, which the limit goes by) but for
-  the ticks of a test, so a stall of the machine is no time over; a call that waited would never end, and the test fails
-  for that. The fake signs in another thread, so no count of turns says that it has: a test that needs one answer after
-  another holds it (`gate` in `sign-ins`). Only two go by the time of the machine: `next-build`, as its server is another
-  process, and `timeout`, for the one of a real socket (its others are on `timed`). A test that depends on the signing
-  keys says at its start which ones the process has (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving
-  the clock on and back leaves those of an earlier test fresh. `withClock` puts one host ahead of Supabase or behind it.
-  They share `visit-harness.ts`. They share `sign-out-harness.ts`, which runs the route with Next.js's own `cookies()`,
-  and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims and
-  codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each answer,
-  `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a real Next.js sends, and how long
-  it takes with Supabase hung or refusing. `auth-calls` has which calls are of Supabase Auth, with files of Storage at
-  paths like theirs.
+  calls, and what happens when they fail, and which copy `refreshSession()` and `updateUser()` send or write. `accounts`
+  has who the visitor is with sessions of two people, over ten visits, or that are over. `refused-renewal` runs each
+  request twice, with what `proxy.ts` tells of a renewal refused and without it, and compares them; it says for how long
+  that serves and of which session, and sends that header as a visitor would. `visit-time` makes each endpoint slow or
+  hang, by a clock of the test, and says how long it takes and who is known, also while the same client has other calls
+  on their way. That clock (`timed`) goes on only when all is waiting, can end either of two timers that are due at once
+  first, and fails when nothing is left to wait for. In the rest the clocks stand still (`standStill`: `Date`, the
+  timers and `performance.now`, which the limit goes by) but for the ticks of a test, so a stall of the machine is no
+  time over; a call that waited would never end, and the test fails for that. The fake signs in another thread, so no
+  count of turns says that it has: a test that needs one answer after another holds it (`gate` in `sign-ins`). Only two
+  go by the time of the machine: `next-build`, as its server is another process, and `timeout`, for the one of a real
+  socket (its others are on `timed`). A test that depends on the signing keys says at its start which ones the process
+  has (`forgetKeys`, `giveKeys`; inside `timed`, where there is one): moving the clock on and back leaves those of an
+  earlier test fresh. `withClock` puts one host ahead of Supabase or behind it. They share `visit-harness.ts`. They
+  share `sign-out-harness.ts`, which runs the route with Next.js's own `cookies()`, and the fake of `helpers.ts`
+  (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims and codes of the real one, in its
+  order. `sign-out-errors` has what `signOut()` returns for each answer, `sign-out-every-session` and `sign-out` the
+  cases with a name, and `next-build` what a real Next.js sends, and how long it takes with Supabase hung or refusing.
+  `auth-calls` has which calls are of Supabase Auth, with files of Storage at paths like theirs.
+- **The simulator** (`test/sim/`). It makes random sign-outs and visits of one client from seeds, runs each on two trees
+  of the package and prints the rows that differ. It runs thousands of orders of copies, refusals and times that no
+  suite names, so a change to `src/client.ts` that is to change nothing is checked with it against `main`. It is no
+  test: its files are not `*.test.ts`, so neither `npm test` nor the GitHub checks run it, as it takes minutes; `npm
+  test` only checks its types.
+    - **To compare two trees:** `npm run sim -- <family> <first seed> <how many> <tree> <other tree>` (`compare.ts`), as
+      `npm run sim -- two-any 1 3000 ../main .`. The first tree is the one the other is compared with. It ends with 0
+      when no row differs, with 1 when some do and with 2 when it could not run. It prints how many rows differ in each
+      kind, the worse in capitals (a run that did not end, on one tree or on both, which always counts as a row that
+      differs; a session left valid that the first ended, with an error and with none; no error with a session valid;
+      `local` ending another device; `others` leaving other sessions; over the 10 s; a visit that differs) and then the
+      rest (slower, faster, an error more or less, other calls), with some rows of each whole (`--show`). It writes no
+      file. Each tree runs in a process of its own (`rows.ts`, which by hand gives the rows of one tree), `--batch`
+      seeds at a time and one process after another.
+    - **A tree** is a checkout with its `src/`, its `test/helpers.ts` and its dependencies, and not a `dist/`: the
+      helpers hold the signing keys of the process in the modules of their own tree. `.` is this one; a worktree of
+      another branch serves, and for a tag, `git archive v0.2.3 | tar -x -C <folder>` in a folder beside a
+      `node_modules` (a link to this one, when the dependencies are the same).
+    - **A family** (`sign-outs.ts`) is what the client does in a kind of world, as `one-refused`. What it does: `one`
+      sign-out, with a visit before it or on its way in half of them (a third in `kept`); `two` sign-outs, at once or
+      the second a little later; a visit `beside` a sign-out that is on its way; `visits` alone. The world: `refused`
+      (renewals that Supabase refuses), `turned` (a change of the signing key), `kept` (the session read has run out, or
+      is about to, and its copy before is in a kept cookie; there is always a refusal, and the calls that are answered
+      are not slow), `never` (Supabase will never take some of the refresh tokens of the browser: `validation_failed`),
+      `logout` (some calls to sign out are refused) and `any` (what `refused`, `turned` and `kept` have, with no weight
+      on any of it). `never` and `logout` draw what is theirs after everything else, so that they change no seed of the
+      other sixteen families. `visits-logout` has no sign-out to refuse. Every one has copies of the sessions of one or
+      two people in session cookies and kept ones, copies Supabase did not sign, other devices, a process with the
+      signing keys or without them, renewals that are slow or refused on a schedule, calls to sign out that are slow,
+      and signing keys that are slow or hang. The draws of a seed are made in the order of that file: a change to it
+      changes what every seed is.
+    - **What it models of Supabase** (`supabase.ts`), which is not the fake of `helpers.ts`: the family of refresh
+      tokens of a session. The last one gives the next; the one before gives the last again, with a new access token; an
+      older one ends the session (`refresh_token_already_used`), and one of a session that is over, or that it never
+      gave, gets `refresh_token_not_found`. An access token is taken while it has not run out, its key is published and
+      its session is valid (`bad_jwt`, `session_not_found`). A sign-out honours its scope and answers 204. The refusals
+      are a 429, a 500, a 422 `hook_timeout`, a 403 `user_banned`, an error of the network, a 200 with no session and
+      the page of a gateway; in `logout` a call to sign out gets one of them too, and in `never` a renewal gets a 400
+      `validation_failed`. It is the simulator's own because each tree brings its own helpers, and both have to be given
+      the same Supabase: what changes in how `sessionsAtSupabase` answers (the families of refresh tokens, the codes) is
+      changed here too.
+    - **What it does not:** nothing of it has run against a real Supabase. What a call does is done at once when it is
+      answered, with no deleted refresh tokens and no second factor. Only a renewal and, in `logout`, a call to sign out
+      are refused, and only the signing keys hang: a question about a token (`GET /auth/v1/user`) is always answered,
+      and quickly, and so is a call to sign out in the other worlds, in up to 2.6 s, so there they fail only when the
+      time of the client runs out. A refused sign-out is never a `bad_jwt`, and only `never` answers
+      `validation_failed`: #24, which changes what is done with it, changed none of 3,986 rows of the worlds there were
+      before. It has one client in a route that writes: no `proxy.ts`, no server component, no two requests at once, no
+      sign-in. The time is the clock of `timed`, which goes on only when all is waiting, so nothing is as slow as a busy
+      machine makes it. A signature comes back one turn after it is asked for, or as many as `--turns=<n>` says, and
+      always in the order asked. In a real process, and in the suites, it may take longer, and not the same each time:
+      with two turns 24 of 4,978 rows of one tree are other rows, 3 of them in the error or in what a visit was
+      answered, and in the pool of Node.js 58, 16 of them so. So a change that is to change nothing is compared with
+      `--turns=2` too; what shows only in the orders of the pool is still not seen.
+    - **What it cannot be the check of:** a refused or failed `GET /auth/v1/user`, a deleted refresh token, `proxy.ts`
+      and its three headers, a sign-in beside a sign-out, a server component, and any order that no number of turns
+      gives; a refused call to sign out only in `logout`, and `validation_failed` only in `never`. For those the suites
+      are the check (most of *The error of a sign-out*).
+    - **A seed gives the same row on every run,** in a batch and by itself: 15,940 rows of seven families run twice on
+      one tree had none that differed, and 160 seeds run by themselves gave the rows of their batch. That is so because
+      the signatures are made in the thread of the run, each answered one turn later (`holdCrypto`). In the pool of
+      Node.js, as in the suites and in the reviews that ran it before it was kept here, each comes back a turn sooner or
+      later as the machine is busy: 6 of 598 rows then differed between two runs of one tree, in the order of calls that
+      go at once and, in 2 of them, in what a visit was answered. So the seeds of those reviews make the same sign-outs
+      here, and some 1 row in 100 is not the one they report: of 9,969 rows of ten families of the review of #22, 84
+      differ, 70 in the order of their calls alone and 14 in the error, in what a visit was answered or in how long the
+      sign-out took.
+    - **How long:** some 12 to 23 s for 1,000 seeds on one tree, on a busy machine, so twice that to compare two.
+    - **Against 0.2.3** (`v0.2.3` first, `main` at #22, `c28ed78`, second), 13,946 sign-outs of six families: 3,372
+      differ. 18 leave valid a session that 0.2.3 ended, all with an error; none has no error with a session valid, ends
+      another device with `local` or goes over the 10 s. 2,075 are slower (250 ms in the middle, 6.6 s at most) and 717
+      end a session 0.2.3 left valid. Of 1,994 rows of `visits-any`, none differs.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
   whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and
