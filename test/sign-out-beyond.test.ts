@@ -64,10 +64,10 @@ describe("a sign-out from more sessions than it ends one by one", () => {
     }
   });
 
-  it("ends everywhere eight people at most, and says that there were more", async () => {
+  it("ends everywhere every person with sessions beyond, however many they are", async () => {
     const many = (await Promise.all(Array.from({ length: 45 }, (_, i) => issue(1, `person ${i}`, () => "live")))).flat();
     const { wrong, valid, everywhere } = await signOut(many, [], plain, { header: header(many) });
-    assert.deepEqual([valid.length, everywhere.length, signOuts(), wrong.endsWith(`error ${TOO_MANY}`)], [4, 8, 41, true]);
+    assert.deepEqual([valid.length, everywhere.length, signOuts(), wrong.endsWith(`error ${TOO_MANY}`)], [0, 12, 45, false]);
   });
 
   it("asks with another session of the person when the first one was over", async () => {
@@ -176,7 +176,8 @@ describe("a sign-out of everywhere of the ones beyond", () => {
     it(`returns the error when it gets ${what}, having ended the others one by one`, async () => {
       const { wrong, valid, failed } = await failing(answer, own.slice(0, 40));
       assert.match(wrong, /error (?!null)/);
-      assert.deepEqual([valid.length, failed], [7, 1]);
+      // The one that fails is asked for once more.
+      assert.deepEqual([valid.length, failed], [7, 2]);
     });
   }
 

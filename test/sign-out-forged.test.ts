@@ -48,10 +48,8 @@ describe("a sign-out from a session among many forged ones", () => {
             for (const n of [2, 5, 8, 9, 12]) {
               for (const at of new Set([0, n >> 1, n - 1, n])) {
                 const cookies = [...planted.slice(0, at), session.cookies, ...planted.slice(at, n)];
-                const { wrong, valid } = await signOut([session], [], route, { header: header(cookies) });
-                // Of more than eight nobody signed it asks for eight, and says that there were more.
-                const isTold = n > 8 && wrong === "error The browser holds more sessions than one sign-out revokes: some may still be valid";
-                add(`${what} after ${at} of ${n} forged ${shape}`, { wrong: isTold && valid.length === 0 ? "" : wrong });
+                const { wrong } = await signOut([session], [], route, { header: header(cookies) });
+                add(`${what} after ${at} of ${n} forged ${shape}`, { wrong });
               }
             }
           }
@@ -188,12 +186,14 @@ describe("a sign-out just after the project changes its signing key, in a proces
       ["one copy of each session", [newest, other]],
       ["the keys here verify all the copies", [first, between]],
       ["the copy that names another key is older", [old, live]],
-      ["there are no keys", [first, newest], { hasKeys: false }],
     ];
     for (const [what, held, options] of states) {
       const sent = (await Promise.all(held.map(({ cookies }) => keep(cookies)))).flat();
       assert.equal((await signOutThen(held, sent, options)).asked, 0, what);
     }
+    // With no keys at all nothing waits for them, and they are asked for once, beside the sign-out.
+    const none = (await Promise.all([first, newest].map(({ cookies }) => keep(cookies)))).flat();
+    assert.equal((await signOutThen([first, newest], none, { hasKeys: false })).asked, 1, "there are no keys");
     // A token that names no key, as of a project that signs with a secret: no key that comes would verify it.
     const unnamed = forge(newest, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "HS256", typ: "JWT" } });
     const sent = [...(await keep(first.cookies)), ...(await keep(unnamed))];

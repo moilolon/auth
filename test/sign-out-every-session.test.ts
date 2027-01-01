@@ -398,7 +398,7 @@ describe("a sign-out", () => {
     const cookie = Array.from({ length: 200 }, (_, i) => `${COOKIE_NAME}=${value(i)}`).join("; ");
     t.mock.method(globalThis, "fetch", async () => (supabase.calls.push({ method: "POST", url: "" }), json(403, {})));
     await createRouteClient(visit(cookie), NextResponse.json(null)).auth.signOut();
-    assert.equal(supabase.calls.length, 9);
+    assert.equal(supabase.calls.length, 33);
   });
 });
 
