@@ -53,18 +53,29 @@ export function authUrlOf(supabaseUrl: string): string {
   return origin + pathname;
 }
 
+/**
+ * What the cookies go by, which needs nothing of Supabase: `AUTH_COOKIE_DOMAIN`, and whether this is `next dev` on
+ * the site's own host.
+ */
+export function readCookieConfig(env: Env = process.env): Pick<AuthConfig, "cookieDomain" | "secureCookies"> {
+  const cookieDomain = env.AUTH_COOKIE_DOMAIN?.trim() || undefined;
+  return { cookieDomain, secureCookies: !(env.NODE_ENV === "development" && !cookieDomain) };
+}
+
+/** Where the sign-in is and who it may send back, which needs nothing of Supabase either. */
+export function readAddresses(env: Env = process.env): Pick<AuthConfig, "loginUrl" | "allowedHosts"> {
+  return {
+    loginUrl: env.AUTH_LOGIN_URL?.trim() || DEFAULT_LOGIN_URL,
+    allowedHosts: parseAllowedHosts(env.AUTH_ALLOWED_HOSTS),
+  };
+}
+
 export function readConfig(env: Env = process.env): AuthConfig {
   const supabaseUrl = env.SUPABASE_URL?.trim();
   const publishableKey = env.SUPABASE_PUBLISHABLE_KEY?.trim();
   if (!supabaseUrl) throw new Error("SUPABASE_URL is not set");
   if (!publishableKey) throw new Error("SUPABASE_PUBLISHABLE_KEY is not set");
-  const cookieDomain = env.AUTH_COOKIE_DOMAIN?.trim() || undefined;
-  return {
-    supabaseUrl,
-    publishableKey,
-    cookieDomain,
-    loginUrl: env.AUTH_LOGIN_URL?.trim() || DEFAULT_LOGIN_URL,
-    allowedHosts: parseAllowedHosts(env.AUTH_ALLOWED_HOSTS),
-    secureCookies: !(env.NODE_ENV === "development" && !cookieDomain),
-  };
+  const { cookieDomain, secureCookies } = readCookieConfig(env);
+  const { loginUrl, allowedHosts } = readAddresses(env);
+  return { supabaseUrl, publishableKey, cookieDomain, loginUrl, allowedHosts, secureCookies };
 }

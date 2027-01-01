@@ -60,3 +60,14 @@ export function safeNext(url: string | null | undefined, options: SafeNextOption
   if (!hosts.includes(parsed.host)) return null;
   return parsed.href;
 }
+
+/**
+ * The origin, if it is exactly that of a host on the list (`https://host`, or `http://localhost:port` when listed);
+ * `null` otherwise, also for `"null"`, which a page with no referrer sends. For a site to say who may read an answer
+ * asked for with credentials, or whether a form was posted from one of the sites.
+ */
+export function allowedOrigin(origin: string | null | undefined, options: SafeNextOptions = {}): string | null {
+  if (!origin) return null;
+  const url = safeNext(origin, options);
+  return url && URL.canParse(url) && new URL(url).origin === origin ? origin : null;
+}
