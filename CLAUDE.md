@@ -445,7 +445,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       one read is over, and their access token is still good and the keys the process has say that Supabase signed it (no
       call is made nor waited for to tell): one it says is over leaves its
       cookie. With no renewal nothing is asked, and no refresh token is sent about them. With nothing else to ask, that call
-      adds its time to the visit.
+      adds its time to the visit: 2 s when it takes 2 s, and 5 s when it hangs. The worst visit asks `GET /auth/v1/user` 16
+      times after a renewal, and 24 when the one read is over (8 and 16 without the kept ones).
   A sign-in ends nothing: it keeps the session it writes over. What the same client was doing with that
   one gives way to it: supabase-js may begin a renewal by itself when the client is made, and its answer
   came after the sign-in and wrote the old session over the new one (`RefreshState.signedIn`,
