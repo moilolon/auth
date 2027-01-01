@@ -601,14 +601,15 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       before it signs out, and then with `global` the other sessions of the person stay valid, and the error says it. Asked
       for once, as until 0.3.0: the people signed out of everywhere beyond the 32 (`endAll`), a
       session somebody signed in with meanwhile, and the one read when it was asked for apart (see above).
-    - **Of the session read, a newer copy goes in its place:** one issued after it, by what their tokens say, whose renewal
+    - **Of the session read, a newer copy goes in its place:** one issued after it, by what their tokens say, or any copy of it when
+      the keys the process has say that Supabase did not sign the one read, whose renewal
       was refused so too. The refresh token read may be two behind it by then, and sent again it ends the session before
       the newer copy signs out. Only a copy Supabase signed, by the keys the process has: one nobody signed may say to be
       the newer, and would take the try of the real one. When the process has no keys, the first such copy is taken at its
       word, and when it goes in the place of the one read the keys are asked for, which is one more call: if they come and
       say that Supabase did not sign it, the one read is asked for then, beside it. And the one read is asked for after
       that try in any case, in the time left, when it did not end the session and no other sign-out of the client is on its
-      way. No older copy of the session read is asked for again, nor one kept with no room for its access token, which
+      way. But for that, no older copy of the session read is asked for again, nor one kept with no room for its access token, which
       does not say when it was issued.
     - **When somebody signs in with the same client meanwhile,** supabase-js signs out the new session, and the one read
       is asked for apart: at once, whatever comes of the sign-out of the new one, as the rest may take all the time.
@@ -774,9 +775,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
         - **The one read is still the one asked for again,** though the browser has a newer copy of its session, as until
           0.3.0: when that copy is kept with no room for its access token; when the process has signing keys and not the one
           that signed it, for ten minutes after the project changes its key, or for as long as the browser has that copy
-          when its key is not published any more; and when the renewal of that copy was not refused for no reason of the
+          when its key is not published any more; when the project signs with a secret and the process has asked for its
+          keys, which are then an empty list; and when the renewal of that copy was not refused for no reason of the
           session. If the one read is two behind by then, its refresh token ends the session, and with the scope `global`
-          no other one of the person, and the error says it. Going by what a copy says would close the first two, and a
+          no other one of the person, and the error says it. Going by what a copy says would close the first three, and a
           forged one would take the try of the real one.
         - **In a process with no signing keys, a copy nobody signed that says to be the newer** has the second try before
           the one read. When nothing says that it is forged (the keys do not come, their call fails, the project signs with a
@@ -835,10 +837,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       than Supabase Auth, about a session that was over already or that nobody had (a forged one); with the scope `global`,
       when a call about a copy fails and the session was over already by the time the others were answered; with the scope
       `global`, when two sign-outs of one client run at once and a renewal is refused: the one that did not sign the person
-      out returns that refusal; when
+      out returns that refusal; with the scope `local`, when a second sign-out of one client begins during the second try
+      of the first and sends a copy before the one that try renewed (since 0.3.1); when
       more than eight that nobody can tell (short kept or forged ones) are of sessions that were over, as
       the rest are not asked for; and when somebody planted a `…-kept-more`. It never hides one that is
-      valid. Only an answer of Supabase to that call closes it.
+      valid, but for the next limit. Only an answer of Supabase to that call closes it.
+    - **A cookie whose token names one session and whose refresh token is of another real one that no other cookie has,** as
+      somebody who has that refresh token may plant: when its renewal is refused and another call ends the session it names, it
+      is taken for done, and the other session stays valid with no error. Since 0.3.1 also when it is the second try of a copy
+      that ends the one it names. Asking once more for the one read whenever Supabase did not sign it would close most of it, at
+      one more call.
     - **More than eight sessions nobody can tell** (kept with no room for the access token, or all of them
       when the signing keys do not come): the rest stay valid, and the error says it. A browser gets there
       with eleven sessions like the ones of the sites, as two fit whole in the kept cookies, or with twelve short ones.

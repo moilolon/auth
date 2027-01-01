@@ -1806,8 +1806,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const apart = !canAsk ? [] : asked.filter(({ session, error, state: its }) =>
         session && session !== read && error && !its.asked && its.transientFailure && !endedIn(asked, session)).map(({ session }) => session!);
       const others = apart.filter(({ id }) => id === undefined || id !== read?.id).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
-      // Of the session read, only a copy issued after the one read, and that one goes in its place: the refresh token
-      // read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase
+      // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that
+      // one, as it may say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase
       // signed, by the keys the process has, as one that nobody signed may say to be the newer. With no keys the first
       // one is taken at its word and they are asked for: if they come and say that Supabase did not sign it, the one
       // read is asked for then, beside it. And in any case after it, when that try did not end the session either.

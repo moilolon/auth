@@ -142,7 +142,7 @@ sessions (the one the client reads, also when a page had already asked for it, o
 sign-out asks for that session once more, after everything else it asks for and in the time that leaves (not with the
 scope `others`, nor while another sign-out of the same client is on its way). Of several copies of one session refused
 so, it asks again for the one it asked for first; of the session the client reads, for a newer copy the browser has
-before the one read, when Supabase signed that copy, or when the process has no signing keys to tell. So a sign-out that
+(or any other, when the one read is forged) before the one read, when Supabase signed that copy, or when the process has no signing keys to tell. So a sign-out that
 would have failed at once may take some seconds more, inside the same time limit, and makes up to two more calls for
 each session or copy it asks for again, and one for the signing keys.
 

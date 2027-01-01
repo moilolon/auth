@@ -763,9 +763,9 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
   });
 
   // The process has no signing keys, so the copy that says to be newer is taken at its word, and nobody signed it. Its second
-  // try takes four seconds, and each call of the one read one. When the keys come they do not say that Supabase signed that
+  // try takes four seconds, and each call of the one read one. When the keys come they say that Supabase did not sign that
   // copy, and the one read is asked for then; when they do not come, after that try, with the second it has left.
-  it("asks with the one read as soon as the keys do not say that Supabase signed the newer copy, and if they do not come after its try", async () => {
+  it("asks with the one read as soon as the keys say that Supabase did not sign the newer copy, and if they do not come after its try", async () => {
     const [session, device] = [await supabase.issue("a", "expired"), await supabase.issue("device", "live")];
     const forged = forge(session, -30, { iat: Math.floor(Date.now() / 1000) - 3630 });
     const renewal: Renewal = async (id, nth) => {
