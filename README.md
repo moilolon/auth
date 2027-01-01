@@ -144,7 +144,8 @@ so, it asks again for the one it asked for first; of the session the client read
 (or any other, when the one read is forged) before the one read, when Supabase signed that copy, or when the process has no signing keys to tell. So a sign-out that
 would have failed at once may take some seconds more, inside the same time limit, and makes up to two more calls for
 each session or copy it asks for again, and one for the signing keys. A call that fails after the renewal it needed, or
-one that signs a person out of every device, is also made once more, with what that renewal gave.
+one that signs a person out of every device, is also made once more, with what that renewal gave. When the browser holds more than eight others, neither is done for
+the ones whose token it cannot tell that Supabase signed, but for the first eight of them.
 
 Supabase has 5 seconds to answer all that a page asks to know who is visiting (the signing keys, the
 renewal of the token and the check of a token that cannot be verified with those keys). After that

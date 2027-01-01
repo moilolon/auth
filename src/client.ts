@@ -1820,7 +1820,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // renewed, the refresh token of another would be two behind.
       const apart = !canAsk ? [] : asked.filter(({ session, error, state: its }) =>
         session && session !== read && error && !its.asked && its.transientFailure && !endedIn(asked, session)).map(({ session }) => session!);
-      // Of those Supabase did not sign, only the first `MAX_OTHER_SESSIONS` asked for have a second try, of either kind.
+      // Of those Supabase did not sign, only the first `MAX_OTHER_SESSIONS` asked for have a second try, of either kind (but for the newer copy of the one read, below).
       const others = apart.filter((one) => (one.id === undefined || one.id !== read?.id) && !oneTry.has(one)).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
       // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that
       // one, as it may say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase

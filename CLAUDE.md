@@ -632,7 +632,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   most of those that nothing can tell were asked for.
     - **Of a session with several copies** (`signedFirst`), the ones Supabase signed go before the others, and of them the
       newest first, or the real one would wait for a forged one. With eight sessions or fewer that is known only when the
-      process has keys: with none nothing waits for them: when a whole copy waits for another one, they are asked for beside
+      process has keys: with none nothing waits for them, and when a whole copy waits for another one, they are asked for beside
       the sign-out (`release`). When it has some, and a copy names another key and would go before
       all those they verify, the project may have changed its key: they are asked for again, and waited for 250 ms from the
       start of the sign-out at most (`PATIENCE`). What the keys it had said of a copy holds when the ones that come do not
@@ -655,10 +655,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **The calls,** then: the one read, 32 sessions and one for each person beyond them, which only the header bounds (some
       25 signed tokens fit in the 16 KB of Node.js), one more for each of those that fails or whose renewal is refused, and
       one more for each session that somebody signs in with in the same client meanwhile, or two. Each is one call, two
-      with an expired token, and two more after a `bad_jwt`; and one for the keys. A made-up header can cause it. From one, 32 short sessions whose refresh tokens nobody gave take
-      32 calls in all (8 until 0.3.1), and 40 when Supabase refuses each renewal once (16); 32 forged ones 34 (11) and 42
-      (19); beside good refresh tokens 51 when each renewal is refused once (28), and 67 when it also refuses the token it
-      then gave (44). The 32, the header and the second tries of eight (below) bound them. The time is that of any sign-out: a
+      with an expired token, and two more after a `bad_jwt`; and one for the keys. A made-up header can
+      cause it. One with a session cookie and 32 kept ones takes, without the call for the keys: short ones whose refresh
+      tokens nobody gave, 33 calls (9 until 0.3.1), and 41 when Supabase refuses each renewal once (17); short ones with
+      good refresh tokens, 49 when each renewal is refused once (25), and 73 when each sign-out is (17); forged ones that
+      say they have not run out, 65 (17), and 97 beside good refresh tokens (25), as each is refused its sign-out, renewed
+      and signed out, all in one try. The 32, the header and the second tries of eight (below) bound them. The time is that of any sign-out: a
       second try begins inside the first limit and is a sign-out with what is left of it for each of its two, so 10 s in
       all at most.
     - **What planting cookies can cause with it:** only in a browser that ends up with more than 32
@@ -767,19 +769,21 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **A sign-out from two copies of one session when the older one is sent before the newest has signed out:** when each
       call takes some 2.4 s or more (1.2 s after a `bad_jwt`, as the newest then signs out twice), when a visit of the same
       client sent the older one before, or when two sign-outs of one client run at once. With slow calls the older one waits
-      for half the time and is then sent. When another was issued between the two, its refresh token ends the session before
+      for half the time and is then sent. When another was issued between the two, or the other sign-out or visit has renewed the newest by then, its refresh token ends the session before
       the newest one has signed out. With the scope `global` the other sessions of that person then stay valid, and the error
       says it (until 0.2.3 it might not), but when the client that sent the older copy, or a visit of the same one, was then
       told that the session is over. Waiting for longer would close it, and leave the older one with no time when the newest
-      is not good.
+      is not good. Since 0.3.2 so it is too with more than eight sessions nobody can tell, when the older copy is beyond the first
+      eight, which until 0.3.1 was not asked for; and also when Supabase refuses the renewal or the sign-out of the newest,
+      as the older one goes once the newest has been answered.
     - **A sign-out whose renewal Supabase refuses twice,** or for the first time when no time is left or while another
-      sign-out of the same client is on its way, leaves the session valid, and the error says it. Only a token Supabase takes
+      sign-out of the same client is on its way, leaves the session valid, and the error says it. Two sign-outs of one client that end at the same moment make no second try, neither of them. Only a token Supabase takes
       ends a session. That is so of every session the sign-out asks for one by one, the one the client reads and the others,
       which until 0.3.0 were asked for once. The second tries come after everything else the sign-out asks for, with the time
       that leaves: when a slow session takes it all, also one of somebody else, none is made, as until 0.2.3.
         - **What still has one try:** a copy of a session that is not the first one refused so, so the real one when the
           process has no signing keys and a copy nobody signed is asked for before it. One refusal leaves it valid, with the
-          error. A second try for each of them would close that, at one more call. So have one try: a call
+          error. A second try for it would close that, at one more call. One try too have a call
           to sign out that fails with a token that was still good, or after the renewal that follows a `bad_jwt`; and, of
           the sessions whose token Supabase did not sign or nothing can tell, those beyond the first `MAX_OTHER_SESSIONS`
           (eight) asked for, when there are more than eight sessions, so that a made-up header does not double its calls. Of another session, the copy asked for again may be two behind a

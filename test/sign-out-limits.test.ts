@@ -196,9 +196,7 @@ describe("a sign-out with a call that fails once after its renewal", () => {
   });
 });
 
-const headerOf = (cookies: Cookie[]) => cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
-
-describe("a sign-out from a made-up header of 32 forged sessions", () => {
+describe("a sign-out from more sessions than get a second try", () => {
   it("asks again for no more than eight of them when every renewal is refused once", async () => {
     const held = await Promise.all(Array.from({ length: 32 }, (_, i) => supabase.issue(`made up ${i}`, "expired")));
     const sent = held.flatMap((session, n) => forge(session, -30, { n }));
@@ -217,7 +215,23 @@ describe("a sign-out from a made-up header of 32 forged sessions", () => {
       await giveKeys(...all);
       return client().auth.signOut({ scope: "local" });
     });
-    // The one read, the 32 others, and a second try for it and for eight of them.
+    // The 31 others, a second try for eight of them, and three calls for the one read.
     assert.equal(calls, 42);
+  });
+
+  // The bound is for the ones nobody can tell: each of these has its second try, however many they are.
+  it("asks again for every one Supabase signed", async () => {
+    const held = await Promise.all([..."abcdefghijklm"].map((id) => supabase.issue(id, "expired")));
+    const [read, ...others] = held as [HeldSession, ...HeldSession[]];
+    const kept = (await Promise.all(others.map(({ cookies }) => keep(cookies)))).flat();
+    const seen = new Set<string>();
+    const answer = (url: string, init?: RequestInit) => {
+      const refresh = refreshIn(url, init);
+      if (refresh === undefined || seen.has(refresh)) return undefined;
+      seen.add(refresh);
+      return refused();
+    };
+    const { error, valid } = await signOutFrom(held, [...kept, ...read.cookies], { answer });
+    assert.deepEqual([error, valid], [null, []]);
   });
 });
