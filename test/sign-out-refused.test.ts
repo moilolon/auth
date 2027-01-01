@@ -579,7 +579,7 @@ async function counting<T>(sent: Cookie[], known: HeldSession[], renewal: Renewa
 }
 
 // The session read is good. A kept cookie has another one, whose token has run out: the sign-out renews it to end it, and
-// Supabase refuses that renewal for no reason of the session. Until 0.2.6 it was asked for once, and stayed valid.
+// Supabase refuses that renewal for no reason of the session. Until 0.3.0 it was asked for once, and stayed valid.
 describe("a sign-out from a browser that also has another session whose renewal Supabase refuses", () => {
   const ELSE = { user: "someone-else" };
 
@@ -812,7 +812,7 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
   });
 
   // The second one begins a second later, while the second try of the first is on its way (the seed 174005138 of the
-  // simulator). Until 0.2.6 that try sent the refresh token read, two behind, and so did the second sign-out: the session
+  // simulator). Until 0.3.0 that try sent the refresh token read, two behind, and so did the second sign-out: the session
   // ended for it, and the other device of the person stayed signed in.
   it("ends every session of the person when another sign-out of the same client begins during the second try", async () => {
     const { copies, device } = await family();
@@ -851,7 +851,7 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
   // A limit (the seed 1050015 of the simulator, `two-any`): the one read is the copy just before the newer one. The second
   // sign-out sends its refresh token after the second try of the first one has renewed the newer copy, and before that
   // one has signed out: it is two behind then, and the session ends for it. The other device stays signed in, and each
-  // sign-out returns an error. Until 0.2.6 both sent the refresh token read, and everything ended.
+  // sign-out returns an error. Until 0.3.0 both sent the refresh token read, and everything ended.
   it("leaves the other device of the person signed in, with an error, when another sign-out begins during the second try and the one read is the one before (a limit)", async () => {
     const { copies, device } = await family();
     const [session, newer] = [copies[1]!, copies[2]!];
