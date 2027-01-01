@@ -48,18 +48,19 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   Every one reads the environment by itself, and the ones that do not ask who is visiting need nothing of Supabase set:
     - **Nobody or unknown** (`readVisitor`, `getVisitor`, `UNKNOWN`, `saysNobody`). `readSession` and `readVisitor` are
       one reading (`read` in `session.ts`), which differ only in what they answer when Supabase did not say: `null` and
-      `UNKNOWN` (the text `"unknown"`). Nobody (`null`) is: no session
-      (but not in a client whose renewal has failed with nobody saying that the session is over, `hasLostSession`:
-      supabase-js then answers as if there were none); claims with no `sub`; an error `saysNobody` knows,
-      by its code (`NOBODY_CODES` in `client.ts`: the ones of `OVER`, `validation_failed` and `bad_jwt`) or by the name
-      supabase-js gives it (`AuthInvalidJwtError`; `AuthSessionMissingError`, which is how `session_not_found` comes, with
-      no code), never by its status; and what `getClaims` throws for a token whose `alg` is not the one of its key
-      (`isWrongAlg`, by the message of supabase-js or of Node.js);
-      and, for that request, a session that a sign-out of this browser left noted as ended while Supabase does not say
-      whether it is. Any other error, and anything else it throws (signing keys that are no list, a broken key), is unknown. `getVisitor` answers `UNKNOWN` under `UNREACHABLE_HEADER` without
-      a call, where `getSession` answers `null`. `saysNobody` is for the error of a visit (`getClaims`, `getUser`): to a
-      sign-in `validation_failed` is a bad request. `getSession` and `requireRole` do not go through `getVisitor`: their
-      path has the awaits it had.
+      `UNKNOWN` (the text `"unknown"`). Nobody (`null`) is: no session (but not in a client whose renewal has failed
+      with nobody saying that the session is over, `hasLostSession`: supabase-js then answers as if there were none. It
+      is never cleared, so that client says `UNKNOWN`, and not `null`, of whatever leaves it with no session later: a
+      sign-out, or, from the next call on, Supabase saying that the session is over); claims with no `sub`; an error
+      `saysNobody` knows, by its code (`NOBODY_CODES` in `client.ts`: the ones of `OVER`, `validation_failed` and
+      `bad_jwt`) or by the name supabase-js gives it (`AuthInvalidJwtError`; `AuthSessionMissingError`, which is how
+      `session_not_found` comes, with no code), never by its status; and what `getClaims` throws for a token whose `alg`
+      is not the one of its key (`isWrongAlg`, by the message of supabase-js or of Node.js); and, for that request, a
+      session with a token still good that a sign-out of this browser left noted as ended, while Supabase does not say
+      whether it is. Any other error, and anything else it throws (signing keys that are no list, a broken key), is
+      unknown. `getVisitor` answers `UNKNOWN` under `UNREACHABLE_HEADER` without a call, where `getSession` answers
+      `null`. `saysNobody` is for the error of a visit (`getClaims`, `getUser`): to a sign-in `validation_failed` is a
+      bad request. `getSession` and `requireRole` do not go through `getVisitor`: their path has the awaits it had.
     - **`sessionOf(request, response)`**, for a `proxy.ts` that has to know who is visiting after `updateSession`: it
       makes a `createRouteClient` over the request headers `updateSession` left on its response (Next.js names them
       `x-middleware-request-<name>`: the cookies after the renewal and the three headers), so it reads what the page will

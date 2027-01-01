@@ -56,7 +56,8 @@ export function readSession(client: SupabaseClient): Promise<Session | null> {
 /**
  * Who is visiting, as `readSession`, but telling «nobody» from «Supabase did not say»: `null` only when there is no
  * session, no key can verify the token, or Supabase said by its code that there is none (`saysNobody`); `UNKNOWN` for
- * any other error and for whatever `getClaims` throws. Neither is a session.
+ * any other error, for whatever else `getClaims` throws, and for no session in a client one of whose renewals failed.
+ * Neither is a session.
  */
 export function readVisitor(client: SupabaseClient): Promise<Visitor> {
   return read(client, UNKNOWN);
