@@ -37,8 +37,12 @@ It is written for my own sites, and it is public so that they can install it wit
 | `createClient`, `createRouteClient` | The Supabase clients a site uses on the server (pages and actions; routes that sign in or out), with the session cookie set for the whole domain, `httpOnly`, and never the GitHub token. Under `x-moilolon-auth-skip-renewal` they use the token as it is, without renewing it; under `x-moilolon-auth-unreachable` too, unless it has expired: then they renew it, which is what a sign-out needs to revoke the session. Under `x-moilolon-auth-refused`, to say who is visiting, they go by the refusal it carries, for 10 s, without asking for that renewal again |
 | `updateSession`, `authMatcher` | What a site calls from its `proxy.ts` to renew the session, and the routes it should run on: the private ones, the sign-in ones and `/api/session`, never a file or a public page. When Supabase does not answer it in time and it cannot verify the visitor, it tells the page with the request header `x-moilolon-auth-unreachable`; when only the renewal hung and the token is still valid, with `x-moilolon-auth-skip-renewal`; when Supabase refused the renewal without saying that the session is over, with `x-moilolon-auth-refused`. It removes the three from whatever the browser sent |
 | `getSession`, `requireRole` | Who is visiting, read from a verified token (no session, with no call to Supabase, under `x-moilolon-auth-unreachable`); a page for one role, or for a list of them, sends anyone else to the sign-in (with `?next=`) or to «no access» |
+| `getVisitor`, `readVisitor`, `saysNobody`, `UNKNOWN` | Who is visiting, for a site that has to tell «nobody» from «Supabase did not say», as one that answers the other sites who is signed in. `getVisitor()` gives the session; `null` when there is nobody for sure (no session, a token that is not the project's, or Supabase saying by its code that the session is over, that it will never take its refresh token or that the token is not good); or `UNKNOWN` (a 429, a 5xx, no answer in time, also under `x-moilolon-auth-unreachable`, a renewal that a hook or a ban refuses). `getSession` answers `null` to both. `readVisitor(client)` is the same for a client the site made, and `saysNobody(error)` says it of the error `getClaims()` or `getUser()` returned |
+| `sessionOf` | For a `proxy.ts` that has to know who is visiting, as one that sends away who may not enter before the page runs: `sessionOf(request, response)`, with the response `updateSession` returned, gives the session or `null`. It reads what the page will read, the cookies `updateSession` renewed under the headers it set, so a renewal that hung or was refused there is not asked for again |
 | `clearVerifiers` | What the sign-in callback calls, `clearVerifiers(request, response)`, to remove the PKCE verifier cookies however the sign-in ended: a cancelled or failed one leaves them in the browser. `signOut` removes them by itself |
-| `safeNext`, `allowedHosts` | Where the sign-in may send the visitor back: only the sites on the list |
+| `sharedCookieOptions`, `removeCookie` | For a cookie of the site's own that goes with the session (a marker its scripts read, where to go back after the sign-in). `sharedCookieOptions()` gives the `domain`, `secure`, `sameSite`, `path` and `maxAge` of the session cookie, and no `httpOnly`, which the site says. `removeCookie(response, name, { path, httpOnly })` removes it as the package removes its own: with `AUTH_COOKIE_DOMAIN`, the one of the site's own host too |
+| `safeNext`, `allowedHosts`, `allowedOrigin` | Where the sign-in may send the visitor back: only the sites on the list. `allowedOrigin(origin)` gives an `Origin` header back when it is exactly one of those sites, and `null` when not: for a route that lets them read its answer, or takes a form only from them |
+| `loginUrl`, `noAccessUrl` | Where the sign-in is (`loginUrl(next)` adds `?next=` when `next` is a place it may send back to) and the «no access» page beside it: the two addresses `requireRole` sends to |
 
 ---
 
@@ -246,6 +250,58 @@ visitor has. An empty list lets nobody in:
 
 ```ts
 const session = await requireRole(["owner", "editor"]);
+```
+
+A route that says who is signed in, as the one the other sites ask. «Supabase did not say» is not
+«nobody»: the visitor may have a session, so nothing that depends on there being none is done.
+
+```ts
+import { allowedOrigin, getVisitor, UNKNOWN } from "@moilolon/auth";
+
+export async function GET(request: Request) {
+  const visitor = await getVisitor(); // a session, null or UNKNOWN
+  const response = visitor === UNKNOWN
+    ? Response.json({ error: "unavailable" }, { status: 503 })
+    : Response.json({ user: visitor && { role: visitor.role } });
+  const origin = allowedOrigin(request.headers.get("origin")); // one of the sites, or null
+  if (origin) response.headers.set("Access-Control-Allow-Origin", origin);
+  return response;
+}
+```
+
+With a client of its own, `readVisitor(client)` gives the same three answers, and `saysNobody(error)` says
+whether the error `client.auth.getClaims()` or `getUser()` returned means that there is nobody.
+
+A `proxy.ts` that sends away who may not enter, before the page runs. The page still calls
+`requireRole`: the proxy lets nobody in by itself.
+
+```ts
+import { NextResponse, type NextRequest } from "next/server";
+import { loginUrl, noAccessUrl, sessionOf, updateSession } from "@moilolon/auth";
+
+export async function proxy(request: NextRequest) {
+  const response = await updateSession(request);
+  const session = await sessionOf(request, response);
+  if (session?.role === "owner") return response;
+  const away = NextResponse.redirect(session ? noAccessUrl() : loginUrl(request.nextUrl.href));
+  // What the renewal changed in the cookies goes along.
+  for (const cookie of response.headers.getSetCookie()) away.headers.append("Set-Cookie", cookie);
+  return away;
+}
+```
+
+A cookie of the site's own, for the same hosts as the session and for as long, and its removal. With
+`AUTH_COOKIE_DOMAIN` the removal is two `Set-Cookie` lines, as for the session cookies: the one of the
+site's own host, with the space after the name, and the one of the domain.
+
+```ts
+import { removeCookie, sharedCookieOptions } from "@moilolon/auth";
+
+response.cookies.set("site-marker", "1", sharedCookieOptions()); // scripts can read it
+response.cookies.set("site-next", next, { ...sharedCookieOptions(), httpOnly: true, path: "/auth", maxAge: 600 });
+
+removeCookie(response, "site-marker");
+removeCookie(response, "site-next", { path: "/auth", httpOnly: true });
 ```
 
 In this repo:

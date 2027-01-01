@@ -35,13 +35,47 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   tokens are signed in the test with a key made there. `checks.yml` is the workbench template, unchanged: it runs
   `npm ci` and `npm test`.
 - **Layout.** The logic takes what it needs as arguments and does not import `next`:
-  `config.ts` (the environment), `cookies.ts` (cookie options), `client.ts` (the Supabase client
-  and the refresh guard), `session.ts` (`getClaims`, `requireRoleWith`, the redirects),
-  `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the other
-  sessions), `keys.ts` (whether Supabase signed a token), `refusal.ts` (what `proxy.ts` tells of a
-  renewal refused), `safe-next.ts`, `matcher.ts`. Only
+  `config.ts` (the environment; `readCookieConfig` and `readAddresses` are the parts that need nothing
+  of Supabase), `cookies.ts` (cookie options, and the ones of a site's own cookie: `sharedCookieOptions`,
+  `sharedCookieRemovals`), `client.ts` (the Supabase client, the refresh guard and `saysNobody`),
+  `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
+  `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the
+  other sessions), `keys.ts` (whether Supabase signed a token), `refusal.ts` (what `proxy.ts` tells of a
+  renewal refused), `safe-next.ts` (`safeNext`, `allowedOrigin`), `matcher.ts`. Only
   `next.ts` imports Next.js (`cookies()`, `headers()`, `redirect`, `NextResponse`) and binds the
   rest to a request.
+- **The rules a site takes, and does not write again** (since 0.3.0; home and dashboard had each its own copy).
+  Every one reads the environment by itself, and the ones that do not ask who is visiting need nothing of Supabase set:
+    - **Nobody or unknown** (`readVisitor`, `getVisitor`, `UNKNOWN`, `saysNobody`). `readSession` and `readVisitor` are
+      one reading (`read` in `session.ts`), which differ only in what they answer when Supabase did not say: `null` and
+      `UNKNOWN` (the text `"unknown"`). Nobody (`null`) is: no session; claims with no `sub`; an error `saysNobody` knows,
+      by its code (`NOBODY_CODES` in `client.ts`: the ones of `OVER`, `validation_failed` and `bad_jwt`) or by the name
+      supabase-js gives it (`AuthInvalidJwtError`; `AuthSessionMissingError`, which is how `session_not_found` comes, with
+      no code), never by its status; and what `getClaims` throws for a token whose `alg` is not the one of its key
+      (`isWrongAlg`, by the message of supabase-js or of Node.js). Any other error, and anything else it throws (signing
+      keys that are no list, a broken key), is unknown. `getVisitor` answers `UNKNOWN` under `UNREACHABLE_HEADER` without
+      a call, where `getSession` answers `null`. `saysNobody` is for the error of a visit (`getClaims`, `getUser`): to a
+      sign-in `validation_failed` is a bad request. `getSession` and `requireRole` do not go through `getVisitor`: their
+      path has the awaits it had.
+    - **`sessionOf(request, response)`**, for a `proxy.ts` that has to know who is visiting after `updateSession`: it
+      makes a `createRouteClient` over the request headers `updateSession` left on its response (Next.js names them
+      `x-middleware-request-<name>`: the cookies after the renewal and the three headers), so it reads what the page will
+      read and asks for nothing the page would not. `null` under `UNREACHABLE_HEADER`, with no call, and when the site is
+      not configured. What it writes goes on that response. A header the visitor sent counts for nothing: `updateSession`
+      has deleted it.
+    - **A cookie of the site's own** (`sharedCookieOptions`, `removeCookie`): the options of the session cookie but
+      `httpOnly`, which the site says (home's marker is read by JavaScript). `removeCookie` writes what
+      `sharedCookieRemovals` gives: the removal of the host alone under `hostOnlyName`, then the one of the domain;
+      without `AUTH_COOKIE_DOMAIN`, one. Home did the first with a key of its own in `response.cookies`
+      (`<name>!host-only`, the real name in the options), which Next.js loses when it merges with `cookies()`, and left
+      it out when the response already held the name; the package always writes both, as for its own cookies. A value
+      set under the name after `removeCookie` stays beside the removal of the host alone: that is a new sign-in.
+    - **`allowedOrigin(origin)`**: the origin, when `safeNext` takes it and gives back a URL of that same origin, so
+      only `https://host` of a listed host (or `http://localhost:port`, listed) written as a browser writes it; `null`
+      for `"null"`, a path, another case or a default port.
+    - **`loginUrl(next?)` and `noAccessUrl()`**: what `requireRole` redirects to (`loginRedirectUrl`), by
+      `AUTH_LOGIN_URL` and `AUTH_ALLOWED_HOSTS`. Home's marker cookie (`moilolon-session`) is home's own: nothing of
+      it is here.
 - **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
   the session, and supabase-js drops it after a 429 (spike S2) and after any other refusal. The
   client wraps `fetch`: a refresh that fails is recorded, and from then on its cookie removals are
@@ -54,7 +88,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   session as the one to read (`…-signed-in`, which a sign-in leaves, or `…-person`): then each client reads it from the
   kept cookie, asks once more and gets the same answer, for that hour; a
   sign-out still returns the error, as that session may be there at Supabase. The code is not in `OVER`
-  itself, which is the only list of those answers: other endpoints use it for a bad request. A 401, a 404, a 408, a 422 `hook_timeout`, the
+  itself, which is the only list of those answers (`saysNobody` adds it for the error of a visit): other endpoints use it for a bad request. A 401, a 404, a 408, a 422 `hook_timeout`, the
   403 of a hook or a ban, or a 200 with no session, keep the cookie as a 429 does: the visitor is
   unknown, not nobody. `REFUSED_HEADER` tells the page that answer, but for a network error, after
   which it tries again. A network error, a 5xx or a 200
@@ -848,7 +882,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   and the fake of `helpers.ts` (`sessionsAtSupabase`), which honours the scope and answers with the fields, claims and
   codes of the real one, in its order. `sign-out-errors` has what `signOut()` returns for each answer,
   `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a real Next.js sends, and how long
-  it takes with Supabase hung or refusing. `auth-calls` has which calls are of Supabase Auth, with files of Storage at
+  it takes with Supabase hung or refusing, and its fixture calls every export a site takes (`proxy.js` with `sessionOf`,
+  `/api/gate` and `/api/rules`). `require-role` has nobody against unknown for each answer home told apart, `getVisitor`,
+  `sessionOf` and the two addresses; `cookies` the options and the removals of a site's own cookie, line by line as home
+  wrote them; `safe-next` the origins. `auth-calls` has which calls are of Supabase Auth, with files of Storage at
   paths like theirs.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
