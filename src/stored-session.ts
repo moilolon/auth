@@ -46,6 +46,8 @@ export interface StoredSession extends TokenClaims {
   isOfDomain?: boolean;
   /** The text of the session cookie, whole. A kept one has none. */
   text?: string;
+  /** What `tagOf` says of the refresh token the renewal that gave it was asked with. Only a renewal of this package. */
+  follows?: string;
 }
 
 /** The session of a kept cookie with no room for the access token: it is renewed before any use. */
@@ -84,10 +86,10 @@ function parse(value: string): Record<string, unknown> {
 }
 
 function decode(value: string): StoredSession | undefined {
-  const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt, of_domain: ofDomain } = parse(value);
+  const { access_token: accessToken, refresh_token: refreshToken, expires_at: expiresAt, of_domain: ofDomain, follows } = parse(value);
   if (typeof accessToken !== "string" || typeof refreshToken !== "string") return undefined;
   if (!TOKEN.test(accessToken)) return undefined;
-  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), isOfDomain: ofDomain === true, text: value };
+  return { accessToken, refreshToken, expiresAt: numberOf(expiresAt), ...claimsOf(accessToken), isOfDomain: ofDomain === true, text: value, follows: typeof follows === "string" ? follows : undefined };
 }
 
 /**
@@ -143,6 +145,16 @@ export const cookieValueOf = ({ accessToken, refreshToken, exp = 1 }: StoredSess
 export function toRenew({ refreshToken, id, user }: StoredSession): StoredSession {
   const accessToken = ["e30", stringToBase64URL(JSON.stringify({ session_id: id, sub: user, exp: 1 })), "none"].join(".");
   return { accessToken, refreshToken, ...claimsOf(accessToken) };
+}
+
+/**
+ * A short mark of a refresh token, to know it again without writing it down (FNV-1a, 32 bits): not to keep it secret,
+ * and with no `await`.
+ */
+export function tagOf(refreshToken: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < refreshToken.length; i++) hash = Math.imul(hash ^ refreshToken.charCodeAt(i), 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
 }
 
 /** The `user` of a session cookie, as it says. */

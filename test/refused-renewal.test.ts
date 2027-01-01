@@ -1,5 +1,6 @@
-// A renewal that Supabase refuses in `proxy.ts` for no reason of the session: the clients after it in the same request go
-// by that answer (`REFUSED_HEADER`) and do not ask again, and what the site gets is what it would have got asking. So
+// A renewal that Supabase refuses in `proxy.ts` for no reason of the session: while the token has not run out, the clients
+// after it in the same request go by that answer (`REFUSED_HEADER`) and do not ask again, and what the site gets is what it
+// would have got asking. With a token that has run out they ask again. So
 // most tests run a request twice, the second time with the header taken off (`isTold: false`). How long each takes is
 // by a clock of the test (`timed`).
 import assert from "node:assert/strict";
@@ -135,13 +136,15 @@ const pages: Record<string, Page> = {
   "requireRole": () => requireRole("owner").catch((error) => said(error)),
 };
 const visit = pages.getClaims!;
+// What is told is gone by only with a token that has not run out, and this one is renewed all the same.
+const minute = (id = "a", more: { life?: number; user?: string } = {}) => issue(id, "live", { life: 60, ...more });
 
 const TOKENS: [string, () => Promise<HeldSession>][] = [
   ["an expired token", () => issue("a", "expired")],
-  ["a token with a minute left", () => issue("a", "live", { life: 60 })],
+  ["a token with a minute left", () => minute()],
 ];
 
-describe("a renewal refused in proxy.ts is not asked for again, and the page gets the same", () => {
+describe("a renewal refused in proxy.ts is not asked for again with a token still good, and the page gets the same", () => {
   for (const [refusal, answer] of Object.entries(refusals)) for (const [token, make] of TOKENS) for (const [name, page] of Object.entries(pages)) {
     it(`${refusal}, ${token}, ${name}`, async () => {
       const session = await make();
@@ -150,8 +153,9 @@ describe("a renewal refused in proxy.ts is not asked for again, and the page get
       const asking = await request([session], page, { ...options, isTold: false });
       assert.deepEqual(asking.renewals, { proxy: ["a"], page: ["a"] });
       assert.equal(asking.took, 2 * SLOW);
-      assert.deepEqual(now.renewals, { proxy: ["a"], page: [] });
-      assert.equal(now.took, SLOW);
+      const isAsked = token === "an expired token";
+      assert.deepEqual(now.renewals, { proxy: ["a"], page: isAsked ? ["a"] : [] });
+      assert.equal(now.took, isAsked ? 2 * SLOW : SLOW);
       assert.deepEqual(now.out, asking.out);
       // The cookies stay: nobody said that the session is over.
       assert.deepEqual([now.written, now.lines], [[], []]);
@@ -166,23 +170,24 @@ describe("a renewal refused in proxy.ts is not asked for again, and the page get
 
   it("an answer with letters no header takes as they are", async () => {
     const renewal = () => json(403, { code: "unknown", message: "Tu sesión no se renovó… al 100 % «no»" });
-    const now = await request([await issue("a", "expired")], visit, { renewal });
-    const asking = await request([await issue("a", "expired")], visit, { renewal, isTold: false });
+    const now = await request([await minute()], pages.refreshSession!, { renewal });
+    const asking = await request([await minute()], pages.refreshSession!, { renewal, isTold: false });
     assert.ok(now.told);
     assert.deepEqual(now.renewals, { proxy: ["a"], page: [] });
-    assert.deepEqual(now.out, asking.out);
+    assert.deepEqual((now.out as { error: unknown }).error, (asking.out as { error: unknown }).error);
   });
 
   // As in another process than the one of proxy.ts, or one that has just begun.
   it("a page with no signing keys, when the browser has no newer copy of the session", async () => {
-    for (const [, make] of TOKENS) {
+    for (const [token, make] of TOKENS) {
       const session = await make();
       const options: Options = { ms: SLOW, keysIn: (isPage) => (isPage ? 1000 : 0), meanwhile: async (incoming) => (await forgetKeys(), incoming) };
       const now = await request([session], visit, options);
       const asking = await request([session], visit, { ...options, isTold: false });
-      assert.deepEqual([now.renewals.page, asking.renewals.page], [[], ["a"]]);
+      const isAsked = token === "an expired token";
+      assert.deepEqual([now.renewals.page, asking.renewals.page], [isAsked ? ["a"] : [], ["a"]]);
       assert.deepEqual(now.out, asking.out);
-      assert.ok(now.took < asking.took);
+      if (!isAsked) assert.ok(now.took < asking.took);
     }
   });
 
@@ -201,7 +206,7 @@ describe("a renewal refused in proxy.ts is not asked for again, and the page get
       ...(await Promise.all([getSession(), who(createRouteClient(incoming, response)), who(await createClient())])),
       await getSession(),
     ];
-    const session = await issue("a", "expired");
+    const session = await minute();
     const now = await request([session], page, { ms: SLOW });
     const asking = await request([session], page, { ms: SLOW, isTold: false });
     assert.deepEqual(asking.renewals.page, ["a", "a", "a", "a"]);
@@ -319,12 +324,11 @@ describe("a visitor who sends the header", () => {
 
   // Where no `proxy.ts` runs, what the visitor sent gets to the page.
   const alone = { hasProxy: false, renewal: () => undefined };
-  it("in a route without proxy.ts is nobody with an expired token, and keeps the cookies", async () => {
+  it("in a route without proxy.ts counts for nothing with an expired token: Supabase is asked", async () => {
     const session = await issue("a", "expired");
-    const { out, lines, valid } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: await headerOf(session) } });
-    assert.equal((out as { id: null }).id, null);
-    assert.deepEqual(lines, []);
-    assert.deepEqual(valid, ["a"]);
+    const { out, renewals } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: await headerOf(session) } });
+    assert.deepEqual(out, { id: "a", error: null });
+    assert.deepEqual(renewals.page, ["a"]);
   });
 
   it("in a route without proxy.ts is who the token says, when Supabase signed it, and nobody when not", async () => {
@@ -339,16 +343,16 @@ describe("a visitor who sends the header", () => {
   });
 
   it("in a route without proxy.ts cannot say that the session is over, nor lose its cookies", async () => {
-    const session = await issue("a", "expired");
+    const session = await minute();
     const header = await headerOf(session, json(403, { code: "x", message: "y" }));
     const over = rewritten(header, { status: 400, body: '{"code":"refresh_token_not_found","message":"Not found"}' });
     const { out, lines, renewals } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: over } });
-    assert.equal((out as { id: null }).id, null);
+    assert.equal((out as { id: string }).id, "a");
     assert.deepEqual([lines, renewals.page], [[], []]);
   });
 
   it("in a route without proxy.ts gives no session with it: Supabase is asked", async () => {
-    const [session, other] = [await issue("a", "expired"), await issue("other", "live", { user: "someone-else" })];
+    const [session, other] = [await minute(), await issue("other", "live", { user: "someone-else" })];
     const given = rewritten(await headerOf(session), { status: 200, body: JSON.stringify(bodyOf(other)) });
     const { out, renewals } = await request([session], visit, { ...alone, headers: { [REFUSED_HEADER]: given } });
     assert.deepEqual(out, { id: "a", error: null });
@@ -372,7 +376,7 @@ describe("a visitor who sends the header", () => {
   };
   for (const [name, make] of Object.entries(junk)) {
     it(`in a route without proxy.ts, ${name}: the session is renewed`, async () => {
-      const session = await issue("a", "expired");
+      const session = await minute();
       const headers = { [REFUSED_HEADER]: make(await headerOf(session)) };
       const { out, renewals } = await request([session], visit, { ...alone, headers });
       assert.deepEqual(out, { id: "a", error: null });
@@ -394,17 +398,20 @@ describe("what is told serves for two time limits", () => {
     return who(createRouteClient(incoming, response));
   };
   // A page that goes on for long, as one that is streamed.
-  for (const [token, make] of [["an expired token", () => issue("a", "expired")], ["a token that runs out meanwhile", () => issue("a", "live", { life: 4 })]] as const) {
-    it(`a client made then goes by it, and one made a moment later asks, ${token}`, async () => {
-      const session = await make();
-      const last = await request([session], later(10_000), { renewal: recovers });
-      assert.equal((last.out as { id: null }).id, null);
-      assert.deepEqual(last.renewals.page, []);
-      const after = await request([session], later(10_001), { renewal: recovers });
-      assert.deepEqual(after.out, { id: "a", error: null });
-      assert.deepEqual(after.renewals.page, ["a"]);
-    });
-  }
+  it("a client made then goes by it, and one made a moment later asks", async () => {
+    const session = await minute();
+    const last = await request([session], later(10_000), { renewal: recovers });
+    assert.deepEqual(last.renewals.page, []);
+    const after = await request([session], later(10_001), { renewal: recovers });
+    assert.deepEqual(after.out, { id: "a", error: null });
+    assert.deepEqual(after.renewals.page, ["a"]);
+  });
+
+  it("a token that has run out by then is asked about, though within the time", async () => {
+    const { out, renewals } = await request([await issue("a", "live", { life: 4 })], later(5000), { renewal: recovers });
+    assert.deepEqual(out, { id: "a", error: null });
+    assert.deepEqual(renewals.page, ["a"]);
+  });
 
   it("since Supabase refused, and not since proxy.ts ended", async () => {
     // It waits for the keys, as the token is still good.
@@ -417,9 +424,9 @@ describe("what is told serves for two time limits", () => {
 
   it("since Supabase answered, and not since proxy.ts asked", async () => {
     const options: Options = { renewal: recovers, ms: SLOW };
-    const last = await request([await issue("a", "expired")], later(10_000), options);
+    const last = await request([await minute()], later(10_000), options);
     assert.deepEqual([last.took, last.renewals.page], [SLOW + 10_000, []]);
-    const after = await request([await issue("a", "expired")], later(10_001), options);
+    const after = await request([await minute()], later(10_001), options);
     assert.deepEqual([after.took, after.renewals.page], [SLOW + 10_001 + SLOW, ["a"]]);
   });
 
@@ -431,7 +438,7 @@ describe("what is told serves for two time limits", () => {
       return new NextRequest(url, { headers: told });
     };
     for (const [ms, renewals] of [[1000, []], [1001, ["a"]]] as const) {
-      const run = await request([await issue("a", "expired")], visit, { renewal: recovers, meanwhile: ahead(ms) });
+      const run = await request([await minute()], visit, { renewal: recovers, meanwhile: ahead(ms) });
       assert.deepEqual(run.renewals.page, renewals);
     }
   });
@@ -440,18 +447,18 @@ describe("what is told serves for two time limits", () => {
 describe("what is told is of one session", () => {
   const refusing = (id: string) => (session: string | undefined) => (session === id ? hook() : undefined);
 
-  it("the other one of the person, when the first is over: only that one is not asked for again", async () => {
+  it("the other one of the person, when the first is over: its token had run out, so the page asks for it again", async () => {
     const sessions = [await issue("b", "expired"), await issue("a", "dead")];
     const now = await request(sessions, visit, { renewal: refusing("b") });
     const asking = await request(sessions, visit, { renewal: refusing("b"), isTold: false });
     assert.deepEqual(asking.renewals, { proxy: ["a", "b"], page: ["a", "b"] });
-    assert.deepEqual(now.renewals, { proxy: ["a", "b"], page: ["a"] });
+    assert.deepEqual(now.renewals, asking.renewals);
     assert.deepEqual([now.out, forNames(now).lines, now.valid], [asking.out, forNames(asking).lines, asking.valid]);
     assert.deepEqual(now.valid, ["b"]);
   });
 
   it("one of somebody else stays as it was, and is not renewed nor ended", async () => {
-    const sessions = [await issue("b", "live", { user: "someone-else" }), await issue("a", "expired")];
+    const sessions = [await minute("b", { user: "someone-else" }), await minute("a", { life: 80 })];
     const now = await request(sessions, visit);
     const asking = await request(sessions, visit, { isTold: false });
     assert.deepEqual(now.renewals, { proxy: ["a"], page: [] });
@@ -459,13 +466,13 @@ describe("what is told is of one session", () => {
     assert.deepEqual(now.valid, ["b", "a"]);
   });
 
-  it("a kept copy of the same one, read when the last sign-in has no other", async () => {
+  it("a kept copy of the same one with no access token, read when the last sign-in has no other: asked for again", async () => {
     const session = await issue("a", "expired");
     const [stored] = storedSessions([session.cookies], SUPABASE_URL);
     const cookies = [...(await keptCookiesOf(stored!, SUPABASE_URL, true)), { name: `${COOKIE_NAME}-signed-in`, value: "a" }];
     const now = await request([session], visit, { cookies, ms: SLOW });
     const asking = await request([session], visit, { cookies, ms: SLOW, isTold: false });
-    assert.deepEqual([now.renewals.page, asking.renewals.page], [[], ["a"]]);
+    assert.deepEqual([now.renewals.page, asking.renewals.page], [["a"], ["a"]]);
     assert.deepEqual([now.out, forNames(now).lines], [asking.out, forNames(asking).lines]);
   });
 
@@ -606,15 +613,16 @@ describe("a sign-out after a refused renewal asks again", () => {
     assert.deepEqual(valid, ["a"]);
   });
 
-  // A visit before it in the same client went by what proxy.ts said: the sign-out does not.
+  // With a token that has run out, the visit before it in the same client asks, and so does the sign-out if it has to.
   for (const scope of ["global", "local"] as const) {
     it(`${scope}, after a visit of the same client`, async () => {
       const { out, renewals, valid, lines } = await request([await issue("a", "expired")], async (incoming, response) => {
         const client = createRouteClient(incoming, response);
         return [(await who(client)).id, said((await client.auth.signOut({ scope })).error)];
       }, { renewal: (_, isPage) => (isPage ? undefined : hook()) });
-      assert.deepEqual(out, [null, null]);
-      assert.deepEqual(renewals.page, ["a"]);
+      assert.deepEqual(out, ["a", null]);
+      // The sign-out asks for the copy the browser sent too.
+      assert.deepEqual(renewals.page, ["a", "a"]);
       assert.deepEqual(valid, []);
       assert.ok(lines.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
     });
@@ -671,59 +679,46 @@ describe("a sign-in after a refused renewal", () => {
 });
 
 describe("when Supabase would take the renewal a moment after it refused it to proxy.ts", () => {
-  it("the visitor is unknown for that request, and known in the next one", async () => {
+  const recovers: Options = { renewal: (_, isPage) => (isPage ? undefined : hook()) };
+
+  it("the page asks again with a token that has run out, and the visitor is known in that request", async () => {
     const session = await issue("a", "expired");
-    const jar = browserJar("moilolon.com");
-    jar.receive(linesOf(session.cookies, ""));
-    const { out, written, lines, renewals, valid } = await request([session], visit, { renewal: (_, isPage) => (isPage ? undefined : hook()) });
-    assert.equal((out as { id: null }).id, null);
-    assert.deepEqual(renewals, { proxy: ["a"], page: [] });
-    assert.deepEqual([...written, ...lines], []);
-    assert.deepEqual(valid, ["a"]);
-    const next = await request([session], visit, { renewal: () => undefined });
-    assert.deepEqual(next.out, { id: "a", error: null });
+    const { out, written, lines, renewals } = await request([session], visit, recovers);
+    assert.deepEqual(out, { id: "a", error: null });
+    assert.deepEqual(renewals, { proxy: ["a"], page: ["a"] });
+    assert.deepEqual(written, []);
+    assert.ok(lines.some((line) => line.startsWith(`${COOKIE_NAME}=base64-`)));
   });
 
   it("with a token still good the visitor is known, and the token is renewed in the next one", async () => {
-    const session = await issue("a", "live", { life: 60 });
-    const { out, written, lines } = await request([session], visit, { renewal: (_, isPage) => (isPage ? undefined : hook()) });
+    const session = await minute();
+    const { out, written, lines } = await request([session], visit, recovers);
     assert.deepEqual(out, { id: "a", error: null });
     assert.deepEqual([...written, ...lines], []);
     const next = await request([session], visit, { renewal: () => undefined });
     assert.ok(next.written.some((line) => line.startsWith(`${COOKIE_NAME}=base64-`)));
   });
 
-  it("requireRole sends the visitor to the sign-in, where it let them in", async () => {
-    const options: Options = { renewal: (_, isPage) => (isPage ? undefined : hook()) };
-    const page = pages["requireRole"]!;
-    const now = await request([await issue("a", "expired")], page, options);
-    const asking = await request([await issue("a", "expired")], page, { ...options, isTold: false });
+  it("requireRole does not send the visitor to the sign-in", async () => {
+    const { out } = await request([await issue("a", "expired")], pages["requireRole"]!, recovers);
     // Of the person, who has no role here.
-    const [to, before] = [now, asking].map(({ out }) => (out as { digest: string }).digest);
-    assert.match(to!, /login/);
-    assert.match(before!, /no-access/);
+    assert.match((out as { digest: string }).digest, /no-access/);
   });
 
-  it("when what it would say is that the session is over, the cookies stay until the next request, and the error is the first refusal", async () => {
+  it("when what it says by then is that the session is over, the visit removes the cookies", async () => {
     const session = await issue("a", "expired");
-    const options: Options = { known: [], renewal: (_, isPage) => (isPage ? undefined : hook()) };
-    const now = await request([session], visit, options);
-    const asking = await request([session], visit, { ...options, isTold: false });
-    assert.deepEqual([now, asking].map(({ out }) => (out as { error: { code: string } }).error.code), ["unknown", "refresh_token_not_found"]);
-    assert.deepEqual([now.written, now.lines], [[], []]);
-    assert.ok(asking.lines.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
-    const next = await request([session], visit, { known: [], renewal: () => undefined });
-    assert.ok(next.written.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
+    const { out, lines } = await request([session], visit, { known: [], ...recovers });
+    assert.equal((out as { error: { code: string } }).error.code, "refresh_token_not_found");
+    assert.ok(lines.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
   });
 
-  it("signOut with the scope others after a visit of the same client says that it could not", async () => {
+  it("signOut with the scope others after a visit of the same client signs the others out", async () => {
     const [session, elsewhere] = [await issue("a", "expired"), await issue("elsewhere", "live")];
-    const { out, lines, valid } = await request([session, elsewhere], async (incoming, response) => {
+    const { out, valid } = await request([session, elsewhere], async (incoming, response) => {
       const client = createRouteClient(incoming, response);
-      return [(await who(client)).id, (await client.auth.signOut({ scope: "others" })).error?.message];
-    }, { cookies: session.cookies, renewal: (_, isPage) => (isPage ? undefined : hook()) });
-    assert.deepEqual(out, [null, "The session could not be renewed, so the others were not signed out"]);
-    assert.deepEqual(lines, []);
-    assert.deepEqual(valid, ["a", "elsewhere"]);
+      return [(await who(client)).id, (await client.auth.signOut({ scope: "others" })).error];
+    }, { cookies: session.cookies, ...recovers });
+    assert.deepEqual(out, ["a", null]);
+    assert.deepEqual(valid, ["a"]);
   });
 });
