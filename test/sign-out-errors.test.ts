@@ -48,6 +48,8 @@ describe("a sign-out whose renewal is refused", () => {
     [403, { code: "session_not_found", message: "Session from session_id claim in JWT does not exist" }, true],
     [403, { code: "user_not_found", message: "User from sub claim in JWT does not exist" }, true],
     [400, { code: "user_banned", message: "Invalid Refresh Token: User Banned" }, false],
+    // A refresh token Supabase will never take: a visit drops it, and the session may still be there.
+    [400, { code: "validation_failed", message: "Refresh token is not valid" }, false],
     // A `custom_access_token_hook` that refuses the token of somebody taken off the list.
     [403, { code: "unknown", message: "This account may not sign in" }, false],
     // Not of Supabase Auth: a gateway, or a wrong URL.
@@ -71,6 +73,26 @@ describe("a sign-out whose renewal is refused", () => {
         assert.deepEqual(supabase.revoked, beside ? ["b"] : []);
       });
     }
+  }
+
+  for (const scope of ["global", "local"] as const) {
+    it(`says so, asks once and removes the cookies: 400 validation_failed (${scope})`, async (t) => {
+      const supabase = await sessionsAtSupabase();
+      const refused = await supabase.issue("a", "expired");
+      supabase.start([refused]);
+      const asked: string[] = [];
+      t.mock.method(globalThis, "fetch", async (...args: Parameters<typeof fetch>) => {
+        const { pathname } = new URL(String(args[0]));
+        if (!pathname.endsWith("/jwks.json")) asked.push(pathname.replace("/auth/v1/", ""));
+        return pathname.endsWith("/token") ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : supabase.fetch(...args);
+      });
+      const cookie = refused.cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+      const response = NextResponse.json(null);
+      const { error } = await createRouteClient(new NextRequest("https://moilolon.com/logout", { headers: { cookie } }), response).auth.signOut({ scope });
+      assert.deepEqual([error?.name, error?.status, error?.code, asked], ["AuthApiError", 400, "validation_failed", ["token"]]);
+      assert.ok(response.headers.getSetCookie().some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
+      assert.deepEqual(supabase.revoked, []);
+    });
   }
 
   it("says so when a client signs out, gets another session of the same person and cannot end it", async () => {
