@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { allowedHosts, safeNext } from "../src/safe-next.ts";
+import { allowedHosts, allowedOrigin, safeNext } from "../src/safe-next.ts";
 
 const hosts = ["moilolon.com", "portfolio.moilolon.com", "dashboard.moilolon.com"];
 const ok = (url: string) => safeNext(url, { allowedHosts: hosts });
@@ -119,6 +119,77 @@ describe("the list", () => {
     try {
       assert.equal(safeNext("https://only.example.com/x"), "https://only.example.com/x");
       assert.equal(safeNext("https://moilolon.com/x"), null);
+    } finally {
+      if (before === undefined) delete process.env.AUTH_ALLOWED_HOSTS;
+      else process.env.AUTH_ALLOWED_HOSTS = before;
+    }
+  });
+});
+
+// What home's `allowedOrigin` let through (its `src/lib/auth.ts`), origin by origin as its own tests had them.
+describe("allowedOrigin", () => {
+  const origin = (value: string | null | undefined) => allowedOrigin(value, { allowedHosts: hosts });
+
+  it("is the origin of a listed host, as it came", () => {
+    for (const one of ["https://moilolon.com", "https://dashboard.moilolon.com", "https://portfolio.moilolon.com"]) assert.equal(origin(one), one);
+  });
+
+  it("is null for a foreign origin, or one that only looks like a listed one", () => {
+    const foreign = [
+      "https://evil.com",
+      "https://moilolon.com.evil.com",
+      "https://evilmoilolon.com",
+      "https://other.moilolon.com",
+      "http://moilolon.com",
+      "https://moilolon.com:444",
+      "null",
+    ];
+    for (const one of foreign) assert.equal(origin(one), null, one);
+  });
+
+  it("is null with no origin", () => {
+    for (const one of [null, undefined, ""]) assert.equal(origin(one), null);
+  });
+
+  it("is null for what is more than an origin, or is not written as a browser writes one", () => {
+    const more = [
+      "https://moilolon.com/",
+      "https://moilolon.com/x",
+      "https://moilolon.com?x=1",
+      "https://moilolon.com#x",
+      "https://MOILOLON.com",
+      "HTTPS://moilolon.com",
+      "https://moilolon.com:443",
+      "https://user@moilolon.com",
+      "//moilolon.com",
+      "moilolon.com",
+      "/",
+      "/p/panel",
+      " https://moilolon.com",
+      "https://moilolon.com ",
+      "javascript:alert(1)",
+    ];
+    for (const one of more) assert.equal(origin(one), null, one);
+  });
+
+  it("takes http only for a localhost that is listed, with its port", () => {
+    const local = { allowedHosts: ["localhost:3000"] };
+    assert.equal(allowedOrigin("http://localhost:3000", local), "http://localhost:3000");
+    assert.equal(allowedOrigin("http://localhost:3001", local), null);
+    assert.equal(allowedOrigin("http://localhost", local), null);
+    assert.equal(allowedOrigin("https://moilolon.com", local), null);
+    assert.equal(origin("http://localhost:3000"), null);
+  });
+
+  it("goes by AUTH_ALLOWED_HOSTS, or the production list, when no list is passed", () => {
+    const before = process.env.AUTH_ALLOWED_HOSTS;
+    try {
+      delete process.env.AUTH_ALLOWED_HOSTS;
+      assert.equal(allowedOrigin("https://dashboard.moilolon.com"), "https://dashboard.moilolon.com");
+      assert.equal(allowedOrigin("https://only.example.com"), null);
+      process.env.AUTH_ALLOWED_HOSTS = "only.example.com";
+      assert.equal(allowedOrigin("https://only.example.com"), "https://only.example.com");
+      assert.equal(allowedOrigin("https://moilolon.com"), null);
     } finally {
       if (before === undefined) delete process.env.AUTH_ALLOWED_HOSTS;
       else process.env.AUTH_ALLOWED_HOSTS = before;
