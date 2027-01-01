@@ -1,4 +1,4 @@
-import type { AuthConfig } from "./config.ts";
+import { readCookieConfig, type AuthConfig } from "./config.ts";
 
 export interface SessionCookieOptions {
   domain?: string;
@@ -131,4 +131,39 @@ export function cookieOptions(
     sameSite: "lax",
     maxAge: MAX_AGE,
   };
+}
+
+export type SharedCookieOptions = Omit<SessionCookieOptions, "httpOnly">;
+
+/**
+ * The options of a cookie of its own that a site shares as the session is shared: the `domain`, `secure`, `sameSite`,
+ * `path` and `maxAge` of `cookieOptions`, by `AUTH_COOKIE_DOMAIN` and `NODE_ENV`. Not `httpOnly`: the site says whether
+ * JavaScript may read its cookie, and writes over any of the others (`{ ...sharedCookieOptions(), path: "/auth" }`).
+ */
+export function sharedCookieOptions(config: Pick<AuthConfig, "cookieDomain" | "secureCookies"> = readCookieConfig()): SharedCookieOptions {
+  const { httpOnly: _, ...options } = cookieOptions(config);
+  return options;
+}
+
+export interface CookieRemovalOptions {
+  /** The path the cookie was written with; `/` when not given. */
+  path?: string;
+  /** Whether the removal says `HttpOnly`, as the cookie did. */
+  httpOnly?: boolean;
+}
+
+/**
+ * What removes a cookie of a site written with `sharedCookieOptions`, as `cookieRemoval` and `hostOnlyRemovals` remove
+ * those of the session: with `AUTH_COOKIE_DOMAIN`, first the one of the host alone (under `hostOnlyName`) and then the
+ * one of the domain; without it, the only one there is.
+ */
+export function sharedCookieRemovals(
+  name: string,
+  { path = "/", httpOnly = false }: CookieRemovalOptions = {},
+  config: Pick<AuthConfig, "cookieDomain" | "secureCookies"> = readCookieConfig(),
+) {
+  return [...hostOnlyRemovals([name], config), cookieRemoval(name, config)].map((removal) => {
+    const { httpOnly: _, ...options } = removal.options;
+    return { ...removal, options: { ...options, path, ...(httpOnly ? { httpOnly } : {}) } };
+  });
 }

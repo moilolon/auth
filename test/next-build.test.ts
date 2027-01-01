@@ -89,8 +89,42 @@ it("a Next.js app that imports the package builds and runs", { timeout: 300_000 
   // `?next=` comes from the header the proxy sets.
   assert.equal(location.searchParams.get("next"), `http://localhost:${port}/api/session`, log);
 
+  // The rules a site takes from the package, with nobody signed in. A `proxy.ts` that asks who is visiting sends the
+  // visitor of a private page to the sign-in, with the page asked for.
+  const site = `http://localhost:${port}`;
+  const login = (next: string) => `https://moilolon.com/login?next=${encodeURIComponent(next)}`;
+  const gate = await fetch(`${site}/api/gate?x=1`, { redirect: "manual" });
+  assert.equal(gate.status, 307, log);
+  assert.equal(gate.headers.get("location"), login(`${site}/api/gate?x=1`), log);
+  // A route: who is visiting, the options of a cookie of its own, who may read the answer and where the sign-in is.
+  for (const [origin, next] of [[site, `${site}/x`], ["https://evil.example", "https://evil.example/x"]] as const) {
+    const rules = await fetch(`${site}/api/rules?next=${encodeURIComponent(next)}`, { headers: { origin } });
+    assert.equal(rules.status, 200, log);
+    assert.deepEqual(await rules.json(), {
+      visitor: null,
+      unknown: false,
+      options: { path: "/", secure: true, sameSite: "lax", maxAge: 400 * 24 * 60 * 60 },
+      origin: origin === site ? site : null,
+      login: origin === site ? login(next) : "https://moilolon.com/login",
+      noAccess: "https://moilolon.com/no-access",
+      nobody: [true, false],
+    }, log);
+    // With no `AUTH_COOKIE_DOMAIN` a cookie of the site has one removal: it is the only one there is.
+    assert.deepEqual(rules.headers.getSetCookie().map(attributes), [
+      attributes("mark=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Secure; SameSite=lax"),
+      attributes("next=; Path=/auth; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Secure; HttpOnly; SameSite=lax"),
+    ], log);
+  }
+
   await Promise.all([unreachable(t), renewalHangs(t), signsOut(t)]);
 });
+
+// A `Set-Cookie` line by its parts, whatever their order and case: Next.js writes it again when it merges the
+// cookies of the response with those written through `cookies()`. The name keeps its space.
+const attributes = (line: string) => {
+  const [pair = "", ...rest] = line.split("; ");
+  return [pair, ...rest.map((one) => one.toLowerCase()).sort()];
+};
 
 // A Supabase on this machine that leaves every request unanswered until it is given keys.
 async function unreachable(t: TestContext) {
@@ -133,6 +167,23 @@ async function unreachable(t: TestContext) {
     assert.equal(result.body, null);
     assert.deepEqual(result.response.headers.getSetCookie(), []);
   }
+  // So it is for a `proxy.ts` that asks who is visiting (`sessionOf`) and for a route that tells nobody from unknown
+  // (`getVisitor`): the keys are asked for once for each request, and nothing again. The first is sent to the sign-in,
+  // and the second says that Supabase did not say; the session cookie stays in both.
+  asked.length = 0;
+  const hung = Date.now();
+  const [gated, unknown] = await Promise.all(["/api/gate", "/api/rules"].map((path) =>
+    fetch(`http://localhost:${port}${path}`, { headers: { cookie }, redirect: "manual" })));
+  t.diagnostic(`keys hung, /api/gate and /api/rules at once: ${Date.now() - hung} ms, ${asked.length} call(s)`);
+  assert.ok(Date.now() - hung >= 4_900, log);
+  assert.equal(asked.length, 2, log);
+  assert.equal(gated!.status, 307, log);
+  assert.equal(gated!.headers.get("location"), `https://moilolon.com/login?next=${encodeURIComponent(`http://localhost:${port}/api/gate`)}`, log);
+  assert.deepEqual(gated!.headers.getSetCookie(), []);
+  assert.equal(unknown!.status, 200, log);
+  const said = (await unknown!.json()) as { visitor: unknown; unknown: boolean };
+  assert.deepEqual([said.visitor, said.unknown], ["unknown", true], log);
+  assert.deepEqual(unknown!.headers.getSetCookie().map((line) => line.split("=")[0]), ["mark", "next"], log);
   // The renewal and the keys both hang: the two calls share one time limit, with `proxy.ts` or without
   // it. With it the page adds none, or the sign-out's.
   const expiring = await signToken(key, { user_role: "owner", exp: Math.floor(Date.now() / 1000) + 60 });
@@ -208,6 +259,19 @@ async function unreachable(t: TestContext) {
   const allowed = await get("/api/who", forged);
   assert.equal((allowed.body as { role?: string } | null)?.role, "owner", log);
   assert.ok(allowed.calls > 0);
+  // And so do the new ones: the owner enters the private page, and the route knows who it is, with its own client too.
+  type Rules = { visitor: { role?: string } | string | null; again?: { role?: string } | string | null; unknown: boolean } | null;
+  const roleOf = (visitor: { role?: string } | string | null | undefined) => (typeof visitor === "object" ? visitor?.role : visitor);
+  const entered = await get("/api/gate", forged);
+  assert.equal(entered.response.status, 200, log);
+  assert.equal(roleOf((entered.body as Rules)?.visitor), "owner", log);
+  const known = (await get("/api/rules?again=1", forged)).body as Rules;
+  assert.deepEqual([roleOf(known?.visitor), roleOf(known?.again), known?.unknown], ["owner", "owner", false], log);
+  // Whoever is signed in and is no owner is sent to «no access», not to the sign-in.
+  const viewer = { cookie: `sb-127-auth-token=${sessionCookie(await signToken(key, { user_role: "viewer" })).value}` };
+  const refused = await get("/api/gate", viewer);
+  assert.equal(refused.response.status, 307, log);
+  assert.equal(refused.response.headers.get("location"), "https://moilolon.com/no-access", log);
 }
 
 // A Supabase whose renewal never answers, while the keys and the data do. The access token has a
@@ -494,6 +558,33 @@ async function signsOut(t: TestContext) {
       });
     }
   }
+  // A cookie of the site's own, shared as the session is (`sharedCookieOptions`, `removeCookie`).
+  for (const query of ["", "?write=1"]) {
+    const what = query ? "in a route that also writes through cookies()" : "with nothing else on the response";
+    await t.test(`a site removes a cookie of its own, of the host alone and of the domain, ${what}`, async () => {
+      const jar = browserJar("www.example.com");
+      jar.receive(["mark=old; Path=/", `mark=1; Path=/${domain}`, "next=/x; Path=/auth", `next=/x; Path=/auth${domain}`, "other=0; Path=/"]);
+      const lines = (await fetch(`http://localhost:${port}/api/rules${query}`)).headers.getSetCookie();
+      // Next.js drops a `Max-Age` of 0 when it merges with `cookies()`: the removal then stands by its `Expires`.
+      const age = query ? "" : "Max-Age=0; ";
+      const gone = (name: string, path: string, rest: string) => attributes(`${name}=; Path=${path}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; ${age}${rest}SameSite=lax`);
+      assert.deepEqual(lines.filter((line) => /^(mark|next) ?=/.test(line)).map(attributes).sort(), [
+        gone("mark ", "/", "Secure; "),
+        gone("mark", "/", "Domain=.example.com; Secure; "),
+        gone("next ", "/auth", "Secure; HttpOnly; "),
+        gone("next", "/auth", "Domain=.example.com; Secure; HttpOnly; "),
+      ].sort(), log);
+      assert.equal(lines.some((line) => line.startsWith("other=1")), query !== "", log);
+      jar.receive(lines);
+      assert.deepEqual(jar.entries().map(([name, value]) => `${name}=${value}`), [`other www.example.com /=${query ? 1 : 0}`]);
+    });
+  }
+  await t.test("a site writes a cookie of its own for the domain, as the session cookie but for httpOnly", async () => {
+    const lines = (await fetch(`http://localhost:${port}/api/rules?set=1`)).headers.getSetCookie();
+    const written = lines.filter((line) => line.startsWith("mark=")).map((line) => attributes(line.replace(/Expires=[^;]+; /, "")));
+    assert.deepEqual(written, [attributes(`mark=1; Path=/; Max-Age=${400 * 24 * 60 * 60}; Domain=.example.com; Secure; SameSite=lax`)], log);
+  });
+
   // `/api/who` has `proxy.ts` and `/api/direct` writes through `cookies()`: the two only read.
   for (const page of ["/api/who", "/api/direct"]) {
     for (const renews of [true, false]) {
