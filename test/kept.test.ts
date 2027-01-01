@@ -946,6 +946,22 @@ describe("the session the visitor goes on with", () => {
     assert.equal((await visit([...forge(b, 7200), ...over.cookies], { known: [over] })).who, undefined);
   });
 
+  // `validation_failed`: a refresh token that is none of Supabase's, or from after its database was put back.
+  it("is another one of the same person, and never one of somebody else, when Supabase will never take the refresh token of the one read", async () => {
+    const never = (): Answer => {
+      let renewals = 0;
+      return (path) => (path === "token" && renewals++ === 0 ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : undefined);
+    };
+    for (const [other, calls] of [[b, ["token", "user"]], [expiredB, ["token", "token"]]] as const) {
+      const { who, paths, writes } = await visit([other, a], { answer: never() });
+      assert.deepEqual([who, paths, supabase.revoked], ["b", calls, []]);
+      assert.equal(storedSessions([[writes.findLast(({ name }) => name === COOKIE_NAME)!]], SUPABASE_URL)[0]?.id, "b");
+    }
+    const { who, kept, writes, paths } = await visit([theirs, a], { answer: never() });
+    assert.deepEqual([who, paths, idsOf(kept).sort(), supabase.revoked], [undefined, ["token", "user"], ["a", "b"], []]);
+    assert.equal(writes.findLast(({ name }) => name === COOKIE_NAME)?.value, "");
+  });
+
   it("is unknown, and the cookies stay, when the other one cannot be renewed now", async () => {
     let renewals = 0;
     const answer: Answer = (path) => (path === "token" && renewals++ > 0 ? json(429, { code: "over_request_rate_limit" }) : undefined);
@@ -1038,6 +1054,16 @@ describe("the cookie that keeps a session", () => {
     const answer: Answer = (path) => (path === "token" ? json(400, { code: "refresh_token_already_used", message: "Used" }) : undefined);
     const { kept, who } = await visit([a], { answer });
     assert.deepEqual([who, idsOf(kept), kept[0]?.options.maxAge], [undefined, ["a"], 3600]);
+  });
+
+  // It may still be a session at Supabase, which a sign-out has to ask for; a visit asks for it no more.
+  it("lasts as long as an access token when Supabase will never take its refresh token, and the next visit asks nothing", async () => {
+    const answer: Answer = (path) => (path === "token" ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : undefined);
+    const { kept, who, writes, paths } = await visit([a], { answer });
+    assert.deepEqual([who, paths, idsOf(kept), kept[0]?.options.maxAge], [undefined, ["token"], ["a"], 3600]);
+    assert.deepEqual([...new Set(writes.filter(({ name }) => name.trim() === COOKIE_NAME).map(({ value }) => value))], [""]);
+    const next = await visit(kept, { known: [a], answer });
+    assert.deepEqual([next.who, next.paths, next.writes], [undefined, [], []]);
   });
 
   it("is in chunks when it is long", async () => {

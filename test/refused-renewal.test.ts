@@ -226,6 +226,23 @@ describe("when nothing is told, the page does as it did", () => {
     assert.ok(written.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
   });
 
+  // `validation_failed`: the session is over for a visit, as that refresh token will never be taken.
+  const never = (session: string | undefined) => (session === "a" ? json(400, { code: "validation_failed", message: "Refresh token is not valid" }) : undefined);
+  it("a refresh token Supabase will never take: its cookie is removed, and the page asks nothing", async () => {
+    const { out, told, written, renewals } = await request([await issue("a", "expired")], visit, { renewal: never });
+    assert.equal((out as { id: null }).id, null);
+    assert.equal(told, null);
+    assert.ok(written.some((line) => line.startsWith(`${COOKIE_NAME}=;`)));
+    assert.deepEqual(renewals, { proxy: ["a"], page: [] });
+  });
+
+  it("a refresh token Supabase will never take, beside another session of the same person: the page has that one", async () => {
+    const { out, told, renewals, valid } = await request([await issue("b", "expired"), await issue("a", "expired")], visit, { renewal: never });
+    assert.deepEqual(out, { id: "b", error: null });
+    assert.equal(told, null);
+    assert.deepEqual([renewals, valid], [{ proxy: ["a", "b"], page: [] }, ["b", "a"]]);
+  });
+
   it("a token that needs no renewal", async () => {
     const { out, told, renewals } = await request([await issue("a", "live")], visit);
     assert.deepEqual(out, { id: "a", error: null });
