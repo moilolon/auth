@@ -113,8 +113,8 @@ renewal, and the ones that no longer fit in the header, and then the next sign-o
 renews the session, or finds it over, also asks about the ones kept with a token still good, eight at most, and removes
 those that are over.
 
-A refresh token that Supabase says it will never take is asked about once: its mark, and no token, goes to the
-cookie `sb-<ref>-auth-token-never`, and a sign-out asks again and removes it.
+A refresh token that Supabase says it will never take is not asked about again for an hour at least: its mark,
+and no token, goes to the cookie `sb-<ref>-auth-token-never`. A sign-out asks again and removes it.
 
 With `AUTH_COOKIE_DOMAIN`, a sign-in leaves the id of its session, and no token, in a cookie of the domain,
 `sb-<ref>-auth-token-signed-in`. Every site shows the session of the last sign-in while the browser has it,

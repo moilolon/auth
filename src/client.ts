@@ -575,9 +575,7 @@ export function guardFetch(
         response = await askWithin(base, ms, url, init);
       } catch (error) {
         // Only the time limit: an error that fails at once has no wait to spare the next client.
-        if ((error as Error | undefined)?.name === "TimeoutError") {
-          state.timedOut = true;
-        }
+        if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = true;
         return failing(transientRefreshFailure());
       } finally {
         clearTimeout(half);
