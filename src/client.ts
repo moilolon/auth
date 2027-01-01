@@ -313,6 +313,38 @@ const OVER = [
 // given before may still be.
 const GONE = OVER.filter((code) => code !== "refresh_token_already_used");
 
+// What supabase-js calls a token that is no token of the project and a session that is not there: it gives
+// `session_not_found` that name, and no code.
+const NOBODY_NAMES = ["AuthInvalidJwtError", "AuthSessionMissingError"];
+
+// The codes of Supabase that say there is nobody: the ones for which a visit drops the session it read (`OVER`, and
+// `validation_failed` to its renewal, `isNever` in `askToRenew`) and `bad_jwt`, its answer about a token that is not good.
+const NOBODY_CODES = [...OVER, "validation_failed", "bad_jwt"];
+
+/**
+ * Whether the error `getClaims()` or `getUser()` returned to a visit says that there is nobody: by its code or its
+ * name, never by its status. Any other error says nothing of the visitor, who may have a session: a 429, a 5xx, no
+ * answer, a refusal of the hook or a ban, a publishable key that is refused. It is for the error of a visit: to a
+ * sign-in, `validation_failed` is a bad request.
+ *
+ * Only for the first call of a client that has just been made: after a renewal that failed, supabase-js says to the
+ * next one that there is no session.
+ */
+export function saysNobody(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const { name, code } = error as { name?: unknown; code?: unknown };
+  return (typeof name === "string" && NOBODY_NAMES.includes(name)) || (typeof code === "string" && NOBODY_CODES.includes(code));
+}
+
+// The state of each client, for `hasLostSession`.
+const states = new WeakMap<object, RefreshState>();
+
+/**
+ * Whether a renewal of this client failed and nobody said that the session is over. supabase-js holds no session from
+ * then on, and answers the next call as if there were none, with no error: that says nothing of the visitor.
+ */
+export const hasLostSession = (client: SupabaseClient): boolean => states.get(client)?.transientFailure === true;
+
 interface ErrorBody {
   code?: unknown;
   error_code?: unknown;
@@ -1942,6 +1974,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const { error } = await settled(other.client.auth.signOut(...args));
     return { session, error, state: other.state };
   }
+  states.set(client, state);
   // @supabase/ssr is typed against the CommonJS build of supabase-js and this package against the
   // ES module one: the same class, which TypeScript sees as two.
   return { client: client as unknown as SupabaseClient, state };

@@ -11,11 +11,11 @@ import { redirect } from "#next/navigation";
 import { NextResponse, type NextRequest } from "next/server.js";
 import { createSessionClient, MAX_SESSIONS, type ClientDeps, type CookieStore, type CookieToSet } from "./client.ts";
 import { readConfig } from "./config.ts";
-import { cookieRemoval, hostOnlyRemovals, isKeptCookie, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, signedInCookieName } from "./cookies.ts";
+import { cookieRemoval, hostOnlyRemovals, isKeptCookie, isSessionCookie, isVerifierCookie, keptCookieName, NOT_ALL_KEPT, sharedCookieRemovals, signedInCookieName, type CookieRemovalOptions } from "./cookies.ts";
 import { lengthOf } from "./keep.ts";
 import { isRefreshable } from "./matcher.ts";
 import { refusalHeader } from "./refusal.ts";
-import { assertAbsoluteNext, loginRedirectUrl, readSession, requireRoleWith, type Session } from "./session.ts";
+import { assertAbsoluteNext, loginRedirectUrl, readSession, readVisitor, requireRoleWith, UNKNOWN, type Session, type Visitor } from "./session.ts";
 import { distinct, keptCookiesOf, keptSessions, readStoredSession, storedSessions, type Cookie } from "./stored-session.ts";
 
 /**
@@ -137,6 +137,16 @@ export function clearVerifiers(request: NextRequest | Request, response: NextRes
     .map(({ name }) => name)
     .filter((name) => isVerifierCookie(name, config.supabaseUrl));
   writeCookies(response, [...hostOnlyRemovals(names, config), ...names.map((name) => cookieRemoval(name, config))]);
+}
+
+/**
+ * Removes a cookie of the site's own that it wrote with `sharedCookieOptions`, as the package removes those of the
+ * session: with `AUTH_COOKIE_DOMAIN`, the one of the host alone, which a browser may keep from before the domain was
+ * set, and the one of the domain; without it, the only one there is. Whatever `response` held under that name is
+ * written over, and a value set after this call under the same name stays, beside the removal of the host alone.
+ */
+export function removeCookie(response: NextResponse, name: string, options: CookieRemovalOptions = {}): void {
+  writeCookies(response, sharedCookieRemovals(name, options));
 }
 
 function parseCookieHeader(header: string | null): Cookie[] {
@@ -266,6 +276,36 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
 export async function getSession(): Promise<Session | null> {
   if ((await headers()).has(UNREACHABLE_HEADER)) return null;
   return readSession(await createClient());
+}
+
+/**
+ * Who is visiting, as `getSession`, but telling «nobody» (`null`) from «Supabase did not say» (`UNKNOWN`): a 429, a
+ * 5xx, no answer in time, here or in `proxy.ts`, or a renewal that a hook or a ban refuses. Neither is a session.
+ */
+export async function getVisitor(): Promise<Visitor> {
+  if ((await headers()).has(UNREACHABLE_HEADER)) return UNKNOWN;
+  return readVisitor(await createClient());
+}
+
+// How Next.js names, on the response of `updateSession`, the request headers the page will run with.
+const FORWARDED = "x-middleware-request-";
+
+/**
+ * Who is visiting, or `null`, for a `proxy.ts` that has to know after `updateSession`, as one that sends away who may
+ * not enter: from a token whose signature was verified, read as the page will read it, with the cookies and the
+ * headers `updateSession` left for it on `response`, so nothing is asked of Supabase that the page would not ask.
+ * What it writes goes on `response`. It lets nobody in by itself: the page checks again (`requireRole`).
+ */
+export async function sessionOf(request: NextRequest | Request, response: NextResponse): Promise<Session | null> {
+  const forwarded = new Headers(
+    [...response.headers].filter(([name]) => name.startsWith(FORWARDED)).map(([name, value]): [string, string] => [name.slice(FORWARDED.length), value]),
+  );
+  if (forwarded.has(UNREACHABLE_HEADER)) return null;
+  try {
+    return await readSession(createRouteClient(new Request(request.url, { headers: forwarded }), response));
+  } catch {
+    return null; // The site is not configured: no session, not a 500 on every route.
+  }
 }
 
 /**
