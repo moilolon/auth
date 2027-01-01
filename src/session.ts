@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { saysNobody } from "./client.ts";
+import { hasLostSession, saysNobody } from "./client.ts";
 import { readAddresses, type AuthConfig } from "./config.ts";
 import { safeNext } from "./safe-next.ts";
 
@@ -30,7 +30,7 @@ async function read<U>(client: SupabaseClient, unknown: U): Promise<Session | nu
   try {
     const { data, error } = await client.auth.getClaims();
     if (error) return saysNobody(error) ? null : unknown;
-    if (!data) return null;
+    if (!data) return hasLostSession(client) ? unknown : null;
     const claims = data.claims as Record<string, unknown> | undefined;
     if (!claims || typeof claims.sub !== "string" || claims.sub === "") return null;
     return {

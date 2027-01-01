@@ -6,7 +6,7 @@ import { createSessionClient, saysNobody } from "../src/client.ts";
 import { readAddresses } from "../src/config.ts";
 import { getSession, getVisitor, requireRole, sessionOf, updateSession } from "../src/next.ts";
 import { assertAbsoluteNext, loginUrl, noAccessUrl, readSession, readVisitor, requireRoleWith, UNKNOWN } from "../src/session.ts";
-import { COOKIE_NAME, fakeSupabase, forgetKeys, json, makeKey, memoryStore, sessionCookie, signToken, SOMEONE, testConfig, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
+import { COOKIE_NAME, fakeSupabase, forgetKeys, json, makeKey, memoryStore, sessionCookie, settled, signToken, SOMEONE, testConfig, type FakeSupabaseOptions, type TestKey } from "./helpers.ts";
 
 class Redirected extends Error {
   url: string;
@@ -327,6 +327,22 @@ describe("readVisitor tells nobody from unknown", () => {
     assert.deepEqual(writes, []);
   });
 
+  // supabase-js holds no session after a renewal that failed, and answers the next call as if there were none.
+  it("is unknown too when the client has asked before, or has begun by itself", async () => {
+    for (const before of ["getUser", "getSession", "getClaims", "nothing"] as const) {
+      await forgetKeys();
+      const key = await makeKey();
+      const supabase = fakeSupabase({ keys: [key], token: refuses(429, "over_request_rate_limit") });
+      const recorded = memoryStore([{ name: COOKIE_NAME, value: sessionCookie(await expired(key)).value }]);
+      const { client } = createSessionClient(testConfig(), recorded.store, { fetch: supabase.fetch });
+      if (before === "nothing") await settled();
+      else await client.auth[before]();
+      assert.equal(await readVisitor(client), UNKNOWN, before);
+      assert.equal(await readSession(client), null, before);
+      assert.deepEqual(recorded.writes, []);
+    }
+  });
+
   it("is the session for a verified token, as readSession gives it", async () => {
     for (const token of [good, symmetric]) {
       const { visitor, session } = await visit(["", token, (key) => ({ keys: [key], user: () => json(200, { id: SOMEONE }) })]);
@@ -479,6 +495,24 @@ describe("sessionOf, for a proxy.ts after updateSession", () => {
     }
   });
 
+  // After an error of the network `updateSession` leaves the session as it was, and this asks again, as the page would.
+  it("writes on that response the session it renews by itself", async () => {
+    let asked = 0;
+    const { session, response, calls } = await proxy((key) => {
+      const renews = renewal(key, { user_role: "owner", renewed: true });
+      return {
+        keys: [key],
+        token: () => {
+          if (++asked === 1) throw new TypeError("fetch failed");
+          return renews();
+        },
+      };
+    }, { user_role: "viewer", exp: past() });
+    assert.deepEqual([session?.role, session?.claims.renewed], ["owner", true]);
+    assert.equal(tokenCalls(calls), 2);
+    assert.ok(response.headers.getSetCookie().some((line) => line.startsWith(`${COOKIE_NAME}=base64-`)), "the session renewed goes on the response");
+  });
+
   it("is null, and asks nothing, when updateSession said that Supabase did not answer in time", async () => {
     await forgetKeys();
     const key = await makeKey();
@@ -532,6 +566,7 @@ describe("loginUrl and noAccessUrl", () => {
       // The one return URL home gives Supabase.
       assert.equal(new URL("/auth/callback", loginUrl()).href, "https://moilolon.com/auth/callback");
     });
+    withEnv({ AUTH_LOGIN_URL: "  " }, () => assert.equal(loginUrl(), "https://moilolon.com/login"));
   });
 
   it("follow AUTH_LOGIN_URL, and «no access» is beside the sign-in", () => {
