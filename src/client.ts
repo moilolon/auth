@@ -1795,8 +1795,39 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       });
       const ofPeople = await everywhere;
       const asked = [...(await firstDone), ...(await olderDone)];
-      const isOver = asked.some(({ state: { ended } }) => ended && ((ended.id && ended.id === read?.id) || (ended.user && ended.user === read?.user)));
-      const again = read && isRefused && !isOver && leavingNow === 1 && ms() > 0 ? [await revoke(read, args, ms())] : [];
+      const endedIn = (list: typeof asked, one?: TokenClaims) => list.some(({ state: { ended } }) => ended && ((ended.id && ended.id === one?.id) || (ended.user && ended.user === one?.user)));
+      const isOver = endedIn(asked, read);
+      const canAsk = leavingNow === 1 && ms() > 0;
+      const isReadOpen = read !== undefined && isRefused && !isOver && canAsk;
+      // The other sessions and copies are asked for once more too, each by a client of its own as before: the ones whose
+      // renewal was refused for no reason of the session, so that nothing was asked with a token of theirs, when none of
+      // all those calls ended them. Of the copies of one session refused so, only the one asked for first: once it has
+      // renewed, the refresh token of another would be two behind.
+      const apart = !canAsk ? [] : asked.filter(({ session, error, state: its }) =>
+        session && session !== read && error && !its.asked && its.transientFailure && !endedIn(asked, session)).map(({ session }) => session!);
+      const others = apart.filter(({ id }) => id === undefined || id !== read?.id).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
+      // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that
+      // one, as it may say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase
+      // signed, by the keys the process has, as one that nobody signed may say to be the newer. With no keys the first
+      // one is taken at its word and they are asked for: if they come and say that Supabase did not sign it, the one
+      // read is asked for then, beside it. And in any case after it, when that try did not end the session either.
+      const issue = issueOf(read ? [read, ...apart.filter(({ id }) => id === read.id)] : []);
+      const after = read?.id === undefined ? [] : apart.filter((one) => one.id === read.id && (isReadForged || issue(one) > issue(read)));
+      const isUnknown = after.length > 0 && !hasKeys(url);
+      const areSigned = after.length > 0 && !isUnknown ? await Promise.all(after.map(({ accessToken }) => isSignedNow(accessToken))) : [];
+      const newer = isUnknown ? after[0] : after.find((_, i) => areSigned[i]);
+      const retry = (session: StoredSession) => revoke(session, args, ms());
+      const ofReadAgain = isReadOpen && !newer ? retry(read) : undefined;
+      const ofNewer = newer && (async () => {
+        const trying = retry(newer);
+        const inDoubt = new Promise<undefined>((resolve) => void (isUnknown && isReadOpen && isSigned(newer.accessToken).then((signed) => signed === false && resolve(undefined))));
+        const one = await Promise.race([trying, inDoubt]);
+        if (!isReadOpen || leavingNow !== 1 || ms() <= 0 || (one && endedIn([...asked, one], read))) return [one ?? (await trying)];
+        const ofRead = retry(read);
+        return [one ?? (await trying), await ofRead];
+      })();
+      const ofOthers = others.map(retry);
+      const again = [...(ofReadAgain ? [await ofReadAgain] : []), ...(ofNewer ? await ofNewer : []), ...(ofOthers.length > 0 ? await Promise.all(ofOthers) : [])];
       const results = [...asked, ...again, ...ofPeople];
       endedIds = results.map(({ state: { ended, asked } }) => ended?.id ?? (ended && asked?.id));
       // A call that failed matters while its session may be valid: not when Supabase says it is
