@@ -4,8 +4,8 @@ import { before, describe, it, mock } from "node:test";
 import { neverCookieName, signedInCookieName, signedOutCookieName } from "../src/cookies.ts";
 import { readVisitor, UNKNOWN } from "../src/session.ts";
 import { cookieValueOf, keptCookiesOf, storedSessions, tagOf, type Cookie } from "../src/stored-session.ts";
-import { COOKIE_NAME, cookiesOf, forge, forgetKeys, hang, json, makeKey, signToken, SOMEONE, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
-import { clientWith, KEPT, ofDomain, SOMEONE_ELSE, supabase, visit, type Answer } from "./visit-harness.ts";
+import { bodyOf, COOKIE_NAME, cookiesOf, forge, forgetKeys, giveKeys, hang, json, makeKey, signToken, SOMEONE, standStill, SUPABASE_URL, timed, waiting, type HeldSession } from "./helpers.ts";
+import { clientWith, KEPT, ofDomain, SOMEONE_ELSE, supabase, visit, type Answer, type VisitOptions } from "./visit-harness.ts";
 
 standStill();
 before(() => void mock.method(console, "error", () => {})); // supabase-js prints each renewal that fails.
@@ -276,5 +276,106 @@ describe("an older copy says who is visiting only when", () => {
     const refused: Answer = (path) => (path === "token" ? json(429, { code: "over_request_rate_limit", message: "" }) : undefined);
     const { who } = await visit([...await keptOf(other), newest], { known: [other, newest], answer: refused });
     assert.equal(who, undefined);
+  });
+});
+
+describe("the sessions a visit asks about, and the marks it leaves", () => {
+  const answer: Answer = (path) => (path === "token" ? never() : undefined);
+
+  it("asks about no kept one when it writes the session without renewing it nor finding it over", async () => {
+    const [kept, read] = [await supabase.issue("b", "closed"), await supabase.issue("a", "live")];
+    supabase.start([read], "families");
+    const { client, paths } = clientWith([...await keptOf(kept), ...read.cookies]);
+    await client.auth.updateUser({ data: {} });
+    assert.equal(paths.filter((path) => path === "user").length, 1);
+  });
+  it("asks about no kept one when somebody signs in", async () => {
+    const [kept, read] = [await supabase.issue("b", "closed", { user: SOMEONE_ELSE }), await supabase.issue("a", "dead")];
+    const signedIn = await supabase.issue("new", "live", { user: SOMEONE_ELSE });
+    supabase.start([], "families");
+    supabase.add(signedIn);
+    const { client, paths } = clientWith([...await keptOf(kept), ...read.cookies], {
+      fetch: async (input, init) => (String(input).includes("grant_type=password") ? json(200, bodyOf(signedIn)) : supabase.fetch(input, init)),
+    });
+    await client.auth.signInWithPassword({ email: "someone@example.com", password: "x" });
+    assert.ok(!paths.includes("user"), paths.join(" "));
+  });
+  const goingOn = async () => {
+    const [read, next] = [await supabase.issue("a", "dead"), await supabase.issue("b", "expired")];
+    const refresh = JSON.parse(cookieValueOf(storedSessions([next.cookies], SUPABASE_URL)[0]!)).refresh_token as string;
+    return { read, next, refresh, sent: [...await keptOf(next), ...read.cookies] };
+  };
+  const ofNext: VisitOptions["fetch"] = async (input, init) => (String(input).includes("refresh_token") && supabase.sessionOf(init) === "b" ? never() : supabase.fetch(input, init));
+
+  it("marks the refresh token of the next session of the person too, when the one read is over", async () => {
+    const { next, refresh, sent } = await goingOn();
+    const { writes } = await visit(sent, { known: [next], fetch: ofNext });
+    assert.deepEqual(lines(writes, NEVER).map(({ value }) => value), [tagOf(refresh)]);
+  });
+  it("does not ask for the next session with a refresh token that is marked", async () => {
+    const { next, refresh, sent } = await goingOn();
+    const { paths } = await visit([{ name: NEVER, value: tagOf(refresh) }, ...sent], { known: [next], fetch: ofNext });
+    assert.deepEqual(paths, ["token"]);
+  });
+  it("keeps the marks an earlier visit left", async () => {
+    const session = await supabase.issue("a", "expired");
+    const { writes } = await visit([session, { name: NEVER, value: "earlier" }], { answer });
+    assert.ok(lines(writes, NEVER)[0]!.value.endsWith(".earlier"));
+  });
+});
+
+describe("an older copy of the session read says nobody when", () => {
+  const refusedRenewal: Answer = (path) => (path === "token" ? refused() : undefined);
+  const copies = async () => [await supabase.issue("a", "live", { life: 60, iat: now() - 7200 }), await supabase.issue("a", "expired", { ago: 10, iat: now() - 70 })] as const;
+  /** The cookie of `session`, saying that it runs out in `seconds`, whatever its token says. */
+  const saying = (session: HeldSession, seconds: number): Cookie => {
+    const stored = storedSessions([session.cookies], SUPABASE_URL)[0]!;
+    return { name: COOKIE_NAME, value: JSON.stringify({ ...JSON.parse(cookieValueOf(stored)), expires_at: now() + seconds }) };
+  };
+
+  it("no renewal of the one read failed: its token has run out and its cookie says it has not", async () => {
+    const [older, newest] = await copies();
+    const { who, paths } = await visit([...await keptOf(older), saying(newest, 3600)], { known: [older, newest], answer: refusedRenewal });
+    assert.deepEqual([who, paths], [undefined, []]);
+  });
+  it("the one read has a token still good, which does not verify", async () => {
+    const older = await supabase.issue("a", "live", { life: 60, iat: now() - 7200 });
+    const other = await makeKey();
+    const token = await signToken(other, { session_id: "a", exp: now() + 70, iat: now() - 10 });
+    await giveKeys();
+    supabase.start([older], "families");
+    const { client } = clientWith([...await keptOf(older), ...cookiesOf(token, { refresh_token: "refresh-unknown-key", expires_at: now() + 70 })], {
+      answer: (path) => (path === "token" ? refused() : path === "user" ? json(500, { code: "unexpected_failure", message: "" }) : undefined),
+    });
+    assert.equal((await client.auth.getClaims()).data?.claims.session_id, undefined);
+  });
+});
+
+describe("of several older copies with a good token", () => {
+  it("the one that runs out last says who is visiting", async () => {
+    const [short, long, newest] = [
+      await supabase.issue("a", "live", { life: 40, iat: now() - 7200 }), await supabase.issue("a", "live", { life: 80, iat: now() - 7100 }),
+      await supabase.issue("a", "expired", { ago: 10, iat: now() - 70 })];
+    supabase.start([short, long, newest], "families");
+    const { client } = clientWith([...await keptOf(long), ...short.cookies, ...newest.cookies], { answer: (path) => (path === "token" ? refused() : undefined) });
+    assert.equal((await client.auth.getClaims()).data?.claims.exp, now() + 80);
+  });
+});
+
+describe("two copies that Supabase gave the same refresh token, as when it is asked with the one before", () => {
+  it("the older one, the last cookie, is still the one read", async () => {
+    const first = await supabase.issue("a", "expired");
+    supabase.start([first], "families");
+    const renewed = async () => {
+      const its = clientWith(first.cookies, { domain: "" });
+      await its.client.auth.getClaims();
+      return { cookies: after(first.cookies, its.writes).filter(({ name }) => name === COOKIE_NAME), exp: (await its.client.auth.getClaims()).data!.claims.exp };
+    };
+    const older = await renewed();
+    mock.timers.tick(10_000);
+    const newer = await renewed();
+    mock.timers.tick(3530_000);
+    const { client } = clientWith([...newer.cookies, ...older.cookies], { domain: "", answer: (path) => (path === "token" ? refused() : undefined) });
+    assert.equal((await client.auth.getClaims()).data?.claims.exp, older.exp);
   });
 });
