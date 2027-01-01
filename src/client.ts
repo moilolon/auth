@@ -156,8 +156,8 @@ export interface RefreshState {
   never: Set<string>;
   /** A renewal got no answer in time. Until the time given to ask whose the token is has been given. */
   renewalHung?: boolean;
-  /** The refresh token of an older copy handed to supabase-js, which is not written. */
-  lent?: string;
+  /** That time has just been given: a call for the keys still noted as on its way, with its own run out, is not it. */
+  isGivenAgain?: boolean;
   /** The last refresh token Supabase gave this client, or the one it began with. */
   refreshToken?: string;
   /** The users Supabase has just given with a token, by that token: nobody has to ask about them again. */
@@ -460,11 +460,6 @@ export interface GuardOptions {
    * session when the browser has the newest one with a token that is still good.
    */
   newest?: () => Promise<Response | undefined>;
-  /**
-   * What to answer instead to a renewal of the session read that failed for no reason of the session, with a token that
-   * has run out, when the browser has another copy of it with a token that is still good. Nothing, at once, when not.
-   */
-  older?: (refreshToken: string) => Promise<Response | undefined> | undefined;
   /** Whether Supabase has already said that it will never take a refresh token, and is not to be asked again. */
   isNever?: (refreshToken: string) => boolean;
   /**
@@ -495,7 +490,7 @@ export function guardFetch(
   state: RefreshState,
   authUrl: string,
   timeoutMs: number = AUTH_TIMEOUT_MS,
-  { left = () => timeoutMs, skipRenewal, read, told, keysWithRenewal, onKeys, onHalf, instead, newest, older, isNever: isRefusedForGood, isOfDomain = () => false, inTime = (done) => done, onlyOf, started }: GuardOptions = {},
+  { left = () => timeoutMs, skipRenewal, read, told, keysWithRenewal, onKeys, onHalf, instead, newest, isNever: isRefusedForGood, isOfDomain = () => false, inTime = (done) => done, onlyOf, started }: GuardOptions = {},
 ): Fetch {
   let keys: Promise<Response> | undefined;
   let keysAt = Infinity;
@@ -505,7 +500,7 @@ export function guardFetch(
   // who asks in the time of one call of the site, and no later: supabase-js keeps it for ten minutes from when it gets it,
   // so in a client that lives for long the keys would last for ever.
   function askForKeys(init?: RequestInit): Promise<Response> {
-    if (Date.now() - keysAt > 2 * timeoutMs || (keysAt === Infinity && msUntil(keysUntil) <= 0)) keys = undefined;
+    if (Date.now() - keysAt > 2 * timeoutMs || (state.isGivenAgain && keysAt === Infinity && msUntil(keysUntil) <= 0)) keys = undefined;
     if (!keys) {
       keysAt = Infinity;
       const ms = left();
@@ -526,17 +521,9 @@ export function guardFetch(
   // before the tokens, in their chunk: at the end, a mix of chunks would give it to another one.
   const marked = <T extends object>(session: T): T => (isOfDomain() ? { of_domain: true, ...session } : session);
 
-  // `asked` is the session a refusal of Supabase is of, which is told; `read`, the one whose renewal it was.
-  async function failing(answer: Response, asked?: StoredSession, read = asked): Promise<Response> {
+  async function failing(answer: Response, asked?: StoredSession): Promise<Response> {
     const other = await newest?.();
     if (other) return Response.json(marked(await other.json()));
-    const lending = read && older?.(read.refreshToken);
-    const lent = lending && (await lending);
-    if (lent) {
-      // `proxy.ts` tells the page of it all the same, which then has this copy too.
-      if (asked) state.refusedRenewal = { session: asked, answer: answer.clone(), at: Date.now() };
-      return lent;
-    }
     state.transientFailure = true;
     if (asked) state.refusedRenewal = { session: asked, answer: answer.clone(), at: Date.now() };
     return answer;
@@ -586,7 +573,7 @@ export function guardFetch(
     const held = read?.();
     const asked = held?.refreshToken === refreshToken && isId(held.id) ? held : undefined;
     const answer = told && asked && (await told(asked));
-    if (answer) return failing(answer, undefined, asked);
+    if (answer) return failing(answer);
     if (isRefusedForGood?.(refreshToken)) response = neverTaken();
     else {
       const half = onHalf && setTimeout(() => onHalf(keys), ms / 2);
@@ -594,8 +581,12 @@ export function guardFetch(
         response = await askWithin(base, ms, url, init);
       } catch (error) {
         // Only the time limit: an error that fails at once has no wait to spare the next client.
-        if ((error as Error | undefined)?.name === "TimeoutError") state.timedOut = state.renewalHung = true;
-        return failing(transientRefreshFailure(), undefined, asked);
+        if ((error as Error | undefined)?.name === "TimeoutError") {
+          state.timedOut = true;
+          // With a token that has run out there is nothing left to verify.
+          state.renewalHung = isUnexpired(held);
+        }
+        return failing(transientRefreshFailure());
       } finally {
         clearTimeout(half);
       }
@@ -672,9 +663,6 @@ export function guardFetch(
     const call = authCall(url, init?.method ?? "GET", authUrl);
     if (call === "renewal") {
       if (await skipRenewal?.()) {
-        const lending = older?.(refreshTokenOf(init));
-        const lent = lending && (await lending);
-        if (lent) return lent;
         state.transientFailure = true;
         return transientRefreshFailure();
       }
@@ -887,8 +875,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // How many calls of the site are on their way that send the refresh token of the session read, or write that session
   // again, whatever its token: `refreshSession()` and `updateUser()`.
   let givingBack = 0;
-  // How many calls of the site to renew with a refresh token it gives are on their way.
-  let givingOne = 0;
   // Every copy of a session with an access token that `choose` saw in the browser.
   let seenCopies: StoredSession[] = [];
   // How many calls of the site are on their way that ask whose the token is (`getClaims`).
@@ -978,7 +964,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     },
     instead: goOnWithAnother,
     newest: goOnWithNewest,
-    older: lendOlder,
     isNever,
     isOfDomain: () => config.cookieDomain !== undefined && !isApart,
     // A sign-out has waited for the sign-in already (`after`), and ends what still comes of it.
@@ -1333,27 +1318,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     return goesByTold() && neverIn(store.getAll()).includes(tagOf(refreshToken));
   }
 
-  // The renewal of the session read failed for no reason of the session, and its token has run out: another copy of it
-  // may have one that is still good, as when an older one was given a longer life. The visitor is known by that one, which
-  // is not written: supabase-js would put it over the newest, and its refresh token would be two behind at the next
-  // renewal. Only for a visit: whoever renews or changes the user wants what Supabase gives, or the error.
-  function lendOlder(refreshToken: string): Promise<Response | undefined> | undefined {
-    if (onlyItsSession || signingOut || isRevoking || hasToSignOut || !isVisit || givingBack > 0 || givingOne > 0 || state.signedIn) return undefined;
-    const read = readStoredSession(given, url);
-    if (!read?.id || read.refreshToken !== refreshToken || (read.exp ?? 0) * 1000 > Date.now()) return undefined;
-    const spare = seenCopies.filter((one) => one.id === read.id && one.refreshToken !== refreshToken && (one.exp ?? 0) * 1000 > Date.now());
-    if (spare.length === 0) return undefined;
-    return (async () => {
-      for (const one of spare.toSorted(lastsLongest).slice(0, MAX_OTHER_SESSIONS)) {
-        // Only one Supabase signed: another may say anything.
-        if (!(await isSignedBy(one.accessToken, deadline))) continue;
-        state.lent = one.refreshToken;
-        return answerOf(one);
-      }
-      return undefined;
-    })();
-  }
-
   // The copies of a session that run out after it, with a token that needs no renewal, whoever signed it.
   async function newerThan({ id, exp = 0 }: StoredSession): Promise<StoredSession[]> {
     if (!id) return [];
@@ -1440,8 +1404,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       const isLosing = config.cookieDomain !== undefined && !(store.keepsHostOnly && !now);
       const ms = msUntil(state.until ?? performance.now() + timeoutMs / 2);
       const asking = held.length > 0 && ms > 0 ? Promise.all(held.map(async (one) =>
-        // Only with a token Supabase signed: what a forged one or a mix of chunks says is of nobody.
-        ((await isSignedBy(one.accessToken, performance.now() + ms)) && (await isOver(one, ms)) ? one : undefined))) : undefined;
+        // Only with a token the keys the process has say Supabase signed, as no call is made nor waited for to tell.
+        ((await isSignedNow(one.accessToken)) && (await isOver(one, ms)) ? one : undefined))) : undefined;
       const lost = isLosing && !state.signedIn ? await ending(dropped, now) : dropped;
       if (asking) state.done.push(...(await asking).filter((one) => one !== undefined));
       state.done.push(...dropped.filter((one) => !lost.includes(one)));
@@ -1629,8 +1593,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         // the last one is then that, or neither would be written. A code written alone says nothing of it: the cookies
         // read may still have another of them, and the next renewal would change the visitor.
         const toSave = hasSession ? readStoredSession(afterWriting(toWrite), url) : undefined;
-        // An older copy supabase-js was handed to say who is visiting: the browser keeps what it has.
-        if (toSave && toSave.refreshToken === state.lent) return;
         const its = state.entered.find(({ refreshToken }) => refreshToken === toSave?.refreshToken);
         if (its) state.signedIn = its.given;
         // A removal also carries `Expires`, as `cookieRemoval` says, and @supabase/ssr's own of the
@@ -1674,6 +1636,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
           // not run out. What says whose it is gets a time of its own, once, or the visitor would be nobody.
           if ((call === "keys" || call === "user") && claiming > 0 && state.renewalHung && left() <= 0) {
             state.renewalHung = false;
+            state.isGivenAgain = true;
             restart();
           }
           const response = await guarded(input, init);
@@ -1693,10 +1656,23 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // Read when a token is verified, after its renewal: another client may have been given the keys meanwhile.
     getClaims: (jwt?: string, options: Parameters<typeof verifying>[1] = {}) => {
       claiming += 1;
-      const answer = verifying(jwt, { ...options, get jwks() { return options?.jwks ?? (knownKeys(url) as NonNullable<typeof options>["jwks"]); } });
+      const its = { ...options, get jwks() { return options?.jwks ?? (knownKeys(url) as NonNullable<typeof options>["jwks"]); } };
+      const answer = verifying(jwt, its);
       const end = () => void (claiming -= 1);
       answer.then(end, end); // Beside the answer, so that nobody gets it a turn later.
-      return answer;
+      if (jwt !== undefined) return answer;
+      // The renewal of the session read failed for no reason of the session, and its token has run out: another copy of
+      // it may have one that is still good, as when an older one was given a longer life. The visitor is known by that
+      // access token, verified with the keys the process has. Nothing of that copy is stored, written or sent: its refresh
+      // token may be two behind. This is one turn more for every call with no token.
+      return answer.then((said) => {
+        const read = !said.data && state.transientFailure ? readStoredSession(given, url) : undefined;
+        if (!read?.id || (read.exp ?? 0) * 1000 > Date.now()) return said;
+        const [one] = seenCopies
+          .filter((copy) => copy.id === read.id && (copy.exp ?? 0) * 1000 > Date.now() && hasKeyOf(url, copy.accessToken))
+          .toSorted(lastsLongest);
+        return one ? verifying(one.accessToken, its).then((other) => (other.data ? other : said)) : said;
+      });
     },
     getUser: client.auth.getUser.bind(client.auth),
     getSession: client.auth.getSession.bind(client.auth),
@@ -1785,14 +1761,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const hasToWait = leaving.length > 0;
     return after(leaving, 2 * timeoutMs, entering, async () => {
       // With a token the site gives, that one is sent, whatever is read.
-      if (await isOwn) {
-        if (!tokens) return readingLast(() => refreshSession.call(client.auth));
-        givingOne += 1;
-        const answer = refreshSession.call(client.auth, tokens);
-        const end = () => void (givingOne -= 1);
-        answer.then(end, end);
-        return answer;
-      }
+      if (await isOwn) return tokens ? refreshSession.call(client.auth, tokens) : readingLast(() => refreshSession.call(client.auth));
       if (hasToWait) restart();
       return saved(enter((its) => its.refreshSession(tokens)));
     }, isOwn);

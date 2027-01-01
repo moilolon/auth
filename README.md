@@ -102,7 +102,8 @@ most. What is still left out stays valid, and `signOut()` returns an error.
 
 When the browser holds several sessions, a page goes on with the one it reads, in its newest copy. When that
 copy has run out and its renewal fails for no reason of the session, an older copy with a token still good, signed by
-Supabase, says who is visiting, and is not written. If
+Supabase, says who is visiting to `getSession`, `requireRole`, `getVisitor` and `client.auth.getClaims()` (a data
+query of that request has no session), and is neither written nor renewed. If
 Supabase says that session is over, it goes on with another one of the same person, never with one of
 somebody else. The page leaves the browser with that one session. Another of the same person, which
 nobody could use any more, is revoked when its token is still good; the ones it cannot revoke go to

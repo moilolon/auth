@@ -34,6 +34,18 @@ describe("an older copy that runs out later, in its last 90 s", () => {
     assert.deepEqual(sessionWrites(writes), []);
     assert.deepEqual(paths, ["token"]);
   });
+  it("is not what a later call of the same client renews or writes", async () => {
+    const [older, newest] = await copies();
+    let isRefused = true;
+    supabase.start([older, newest], "families");
+    const { client, writes, paths } = clientWith([...older.cookies, ...newest.cookies], { answer: (path) => (path === "token" && isRefused ? refused() : undefined) });
+    assert.equal((await client.auth.getClaims()).data?.claims.session_id, "a");
+    isRefused = false;
+    // As after any renewal that fails, the same client knows nobody: nothing of the older copy is sent.
+    assert.ok((await client.auth.refreshSession()).error);
+    assert.deepEqual([paths, sessionWrites(writes)], [["token"], []]);
+    assert.ok(supabase.valid.has("a"));
+  });
   it("is not what a site that renews the session gets", async () => {
     const [older, newest] = await copies();
     supabase.start([older, newest], "families");
@@ -81,6 +93,14 @@ describe("a renewal that hangs, and what says whose the token is comes later", (
     });
     assert.equal(who, "a");
     assert.equal(took, 5_000);
+  });
+  it("is not given more time with a token that has run out", async () => {
+    const [read, other] = [await supabase.issue("a", "expired"), await supabase.issue("a", "expired", { ago: 60 })];
+    await forgetKeys();
+    const { who, took } = await visit([other, read], {
+      fetch: async (input, init) => (String(input).includes("grant_type=refresh_token") || String(input).includes("jwks") ? hang() : supabase.fetch(input, init)),
+    });
+    assert.deepEqual([who, took], [undefined, 5_000]);
   });
   it("and Supabase, about a token no key verifies", async () => {
     const other = await makeKey();

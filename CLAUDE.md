@@ -420,11 +420,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   its newest copy: one with a token still good is asked about (`GET /auth/v1/user`), as the person may have
   signed out everywhere from another device, and an expired one is renewed; when it is over too, the next. When
   Supabase does not say, the visitor is unknown for that request and the cookies stay.
-- **A visit knows who is visiting by an older copy** (`lendOlder`) when the renewal of the session read fails for no
-  reason of the session, its token has run out and the browser has another copy of it with a token still good, which
-  Supabase signed, as when an older one was given a longer life. That copy is handed to supabase-js and not written
-  (`RefreshState.lent`): it would go over the newest, and its refresh token would be two behind at the next renewal. Not
-  for `refreshSession()`, `updateUser()` or a sign-out, which get the error.
+- **An older copy may say who is visiting** (the `getClaims` wrapper of `createSessionClient`) when the renewal of the
+  session read fails for no reason of the session, its token has run out and the browser has another copy of it with a
+  token still good, signed with a key the process has, as when an older one was given a longer life. That access token is
+  verified and its claims are the answer. Nothing of that copy is stored, written or sent, as its refresh token may be two
+  behind. So it is for `getClaims` and what reads through it (`getSession`, `requireRole`, `getVisitor`, `sessionOf`):
+  `getUser`, `refreshSession` and a data query of that client have no session then. `getClaims` with no token takes one
+  turn more than it did, always.
 - **A visit leaves the browser with one session** (`settling`). Writing a renewed session, or removing
   one that is over, takes the cookies of the others: those of the same names, and all their chunks when
   the one read is a single cookie. So once that is written, the visit writes again: every chunk of the
@@ -444,7 +446,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **Not kept nor asked about:** the one read, when the answer was about it, and older copies of the
       session that goes on.
     - **The ones kept before are asked about too** (`held`), `MAX_OTHER_SESSIONS` at most, when the visit renews or the
-      one read is over, and their access token is still good and Supabase signed it: one it says is over leaves its
+      one read is over, and their access token is still good and the keys the process has say that Supabase signed it (no
+      call is made nor waited for to tell): one it says is over leaves its
       cookie. With no renewal nothing is asked, and no refresh token is sent about them.
   A sign-in ends nothing: it keeps the session it writes over. What the same client was doing with that
   one gives way to it: supabase-js may begin a renewal by itself when the client is made, and its answer
@@ -812,8 +815,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       stay signed in. Since 0.2.4 also when Supabase had refused the renewal of the local one, which until 0.2.3 failed and
       left the session for the one of everywhere to end them all with. An error there would close it, and would be false for
       everybody with no other session. A site that wants the person out of everywhere calls `signOut()` once, with `global`.
-    - **An older copy that still serves, when nothing says that Supabase signed it** in the time there is: the signing
-      keys are late, or the project signs with a secret. With the newer one run out and its renewal failed, the visitor
+    - **An older copy that still serves, when the process has no key that says Supabase signed it:** the signing keys are
+      late or older than the token, or the project signs with a secret. Also for `getUser` and a data query, which have no
+      session then: only `getClaims` reads that copy. With the newer one run out and its renewal failed, the visitor
       is unknown for that request, and the cookies stay. Reading it all the same would take the word of a forged one.
     - **A copy that says to be the newer and runs out first, when the process has no signing keys:** the renewal waits for
       them, up to 2.5 s, before one of the two is sent. Until 0.2.2 it waited so only for one that ran out last, and 250 ms
