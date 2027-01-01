@@ -624,9 +624,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       sign-out of the same client is on its way. Of the copies of one session refused so, only the one asked for first:
       once it has renewed, the refresh token of another is two behind. One whose token does not say which session it is of
       is asked for in any case, at the same time as the one read: a planted one with an old refresh token may end the session
-      before it signs out, and then with `global` the other sessions of the person stay valid, and the error says it. Asked
-      for once, as until 0.3.0: the people signed out of everywhere beyond the 32 (`endAll`), a
-      session somebody signed in with meanwhile, and the one read when it was asked for apart (see above).
+      before it signs out, and then with `global` the other sessions of the person stay valid, and the error says it. The one
+      read is not asked for again once it was asked for apart (see above).
+    - **A call that fails after its renewal is made once more,** with the tokens that renewal gave: the one of a session asked
+      for one by one, the one the client reads or another, unless another call ended it (with the second tries, and not with
+      the scope `others`); the call that signs a person out of everywhere (`endAll`), also when it failed before any
+      renewal; and the sign-out of a session somebody signed in with meanwhile. One more call for each one that fails, in
+      what is left of the time. Until 0.3.1 each of them had one try.
     - **Of the session read, a newer copy goes in its place:** one issued after it, by what their tokens say, or any copy of it when
       the keys the process has say that Supabase did not sign the one read, whose renewal
       was refused so too. The refresh token read may be two behind it by then, and sent again it ends the session before
@@ -636,7 +640,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       say that Supabase did not sign it, the one read is asked for then, beside it. And the one read is asked for after
       that try in any case, in the time left, when it did not end the session and no other sign-out of the client is on its
       way. But for that, no older copy of the session read is asked for again, nor one kept with no room for its access token, which
-      does not say when it was issued.
+      does not say when it was issued. A copy that names a key the process does not have, as just after the project changes it,
+      has the keys asked for, and waited for 250 ms at most (`PATIENCE`).
     - **When somebody signs in with the same client meanwhile,** supabase-js signs out the new session, and the one read
       is asked for apart: at once, whatever comes of the sign-out of the new one, as the rest may take all the time.
     - **With the scope `global`** a call that failed is excused only when another one signed that person out of everywhere, and
@@ -646,13 +651,15 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       of that person and says nothing (*The limits that stay*).
     - **The older copies of a session wait** for the newest to be signed out, half the time left at
       most: their refresh token would end it as «used» first, and that says less.
-- **How many a sign-out revokes.** The session it reads and `MAX_OTHER_SESSIONS` (eight) more without
-  asking for the keys, all at once. When there are more, the ones Supabase signed go first, up to `MAX_SESSIONS`
-  (32), with eight at most of those it did not or that nothing can tell (short kept ones). What is left
-  out is an error, unless what it did revoke ended it too. A mix of chunks counts as any other.
+- **How many a sign-out revokes.** The session it reads and `MAX_SESSIONS` (32) more at most. Up to
+  `MAX_OTHER_SESSIONS` (eight) it does not wait for the keys. When there are more, the ones Supabase signed go first, and
+  after them those it did not or that nothing can tell (short kept ones), as many as fit in the 32. What is left
+  out is an error, unless what it did revoke ended it too. A mix of chunks counts as any other. Until 0.3.1 eight at
+  most of those that nothing can tell were asked for.
     - **Of a session with several copies** (`signedFirst`), the ones Supabase signed go before the others, and of them the
       newest first, or the real one would wait for a forged one. With eight sessions or fewer that is known only when the
-      process has keys: with none no call is made for it. When it has some, and a copy names another key and would go before
+      process has keys: with none nothing waits for them, and when a whole copy waits for another one, they are asked for beside
+      the sign-out (`release`). When it has some, and a copy names another key and would go before
       all those they verify, the project may have changed its key: they are asked for again, and waited for 250 ms from the
       start of the sign-out at most (`PATIENCE`). What the keys it had said of a copy holds when the ones that come do not
       have its key any more, or a forged copy would go before it. The others go after them in the order they came: the
@@ -666,16 +673,22 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       accepted for this case only. It is never done when the signed ones fit, counted by `session_id` (a
       copy or a mix is no other session), nor of a person whose sessions were all asked for one by one.
       The people with the fewest sessions go one by one first, and with as many the visitor.
-    - **Bounds:** `MAX_PEOPLE` (eight) of those calls, so eight people. When the session asked with was
-      over already, the next one of that person is, out of the same eight. A renewal on the way may
+    - **Bounds:** none but the header and the time: one call for each person (until 0.3.1, eight people at most). When
+      the session asked with was over already, the next one of that person is. A renewal on the way may
       give a session of somebody else (a planted refresh token): then the call goes out as `local`
       (`onlyOf`). Only a 204 is done, and what it did counts only for the sessions Supabase signed; a call
-      that fails, has no answer or no time is an error.
-    - **The calls,** then: 41 sign-outs at most (the one read, 32 and eight), one more for each of those 33 asked for one
-      by one whose renewal is refused, so 74, and one more for each session that somebody signs in with in the same client
-      meanwhile. Each is one call, two with an expired token, as every second try is, and two more after a `bad_jwt`; and
-      one for the keys. The time is that of any sign-out: a second try begins inside the first limit and is a sign-out
-      with what is left of it for each of its two, so 10 s in all at most.
+      that fails twice, has no answer or no time is an error.
+    - **The calls,** then: the one read, 32 sessions and one for each person beyond them, which only the header bounds (some
+      25 signed tokens fit in the 16 KB of Node.js), one more for each of those that fails or whose renewal is refused, and
+      one more for each session that somebody signs in with in the same client meanwhile, or two. Each is one call, two
+      with an expired token, and two more after a `bad_jwt`; and one for the keys. A made-up header can
+      cause it. One with a session cookie and 32 kept ones takes, without the call for the keys: short ones whose refresh
+      tokens nobody gave, 33 calls (9 until 0.3.1), and 41 when Supabase refuses each renewal once (17); short ones with
+      good refresh tokens, 49 when each renewal is refused once (25), and 73 when each sign-out is (17); forged ones that
+      say they have not run out, 65 (17), and 97 beside good refresh tokens (25), as each is refused its sign-out, renewed
+      and signed out, all in one try. The 32, the header and the second tries of eight (below) bound them. The time is that of any sign-out: a
+      second try begins inside the first limit and is a sign-out with what is left of it for each of its two, so 10 s in
+      all at most.
     - **What planting cookies can cause with it:** only in a browser that ends up with more than 32
       sessions Supabase signed besides the one read, so with real tokens of real accounts. Whose account
       has many of them is signed out of everywhere, which its owner can do anyway. The visitor is too, by
@@ -746,9 +759,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       need a renewal it is sent, and Supabase ends the session. In a sign-out it is enough that the keys take 250 ms, or,
       with eight sessions or fewer, that the process has none: then it may return an error for a session it has ended. Going
       by what the copies say would close it, and a forged one would go before the real one.
-    - **A sign-out from eight sessions or fewer, one with a forged copy, when the process has no signing keys:** the real
-      copy may wait for the forged one half the time left, as with 0.2.2. When Supabase then takes longer than the other
-      half, that session stays valid, and the error says it. Asking for the keys before would close it, at one more call.
+    - **A sign-out from eight sessions or fewer, one with a forged copy, when the process has no signing keys and they do
+      not come in time, or the real copy has to be renewed:** with two copies of one session the keys are asked for beside
+      the sign-out, and when they say that Supabase signed none of the copies the others wait for, the newest of the ones it
+      signed goes at once (`release`), if its token is still good. At their usual time the others go as always, and that one
+      again when it has not ended its session by then, which is one more call. One that has to be renewed first waits as
+      always: once it has renewed, the copy before it is two behind and would end the session before it signs out.
+      The real copy still waits for a forged one half the time left then, when the keys take that long or fail, when the
+      project signs with a secret, or when the forged one names a key nobody publishes; and when Supabase then takes longer
+      than the other half, that session stays valid, and the error says it. Sending the older copies sooner would close it,
+      and may end the session before the newest one signs out.
     - **A sign-out just after the project changes its signing key,** from eight sessions or fewer, in a process that has
       only the old ones (ten minutes at most), when the new ones take more than 250 ms: of two copies of one session the older
       one, which its keys verify, is asked for before the newer one, which they do not. When the session cookie is not of that
@@ -769,21 +789,24 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **A sign-out from two copies of one session when the older one is sent before the newest has signed out:** when each
       call takes some 2.4 s or more (1.2 s after a `bad_jwt`, as the newest then signs out twice), when a visit of the same
       client sent the older one before, or when two sign-outs of one client run at once. With slow calls the older one waits
-      for half the time and is then sent. When another was issued between the two, its refresh token ends the session before
+      for half the time and is then sent. When another was issued between the two, or the other sign-out or visit has renewed the newest by then, its refresh token ends the session before
       the newest one has signed out. With the scope `global` the other sessions of that person then stay valid, and the error
       says it (until 0.2.3 it might not), but when the client that sent the older copy, or a visit of the same one, was then
       told that the session is over. Waiting for longer would close it, and leave the older one with no time when the newest
-      is not good.
+      is not good. Since 0.3.2 so it is too with more than eight sessions nobody can tell, when the older copy is beyond the first
+      eight, which until 0.3.1 was not asked for; and also when Supabase refuses the renewal or the sign-out of the newest,
+      as the older one goes once the newest has been answered.
     - **A sign-out whose renewal Supabase refuses twice,** or for the first time when no time is left or while another
-      sign-out of the same client is on its way, leaves the session valid, and the error says it. Only a token Supabase takes
+      sign-out of the same client is on its way, leaves the session valid, and the error says it. Two sign-outs of one client that end at the same moment make no second try, neither of them. Only a token Supabase takes
       ends a session. That is so of every session the sign-out asks for one by one, the one the client reads and the others,
       which until 0.3.0 were asked for once. The second tries come after everything else the sign-out asks for, with the time
       that leaves: when a slow session takes it all, also one of somebody else, none is made, as until 0.2.3.
         - **What still has one try:** a copy of a session that is not the first one refused so, so the real one when the
-          process has no signing keys and a copy nobody signed is asked for before it; a session whose renewal was taken
-          and whose sign-out then failed; the people signed out of everywhere beyond the 32 signed sessions; and a session
-          somebody signed in with meanwhile. One refusal leaves it valid, with the error. A second try for each of them
-          would close that, at one more call for each. Of another session, the copy asked for again may be two behind a
+          process has no signing keys and a copy nobody signed is asked for before it. One refusal leaves it valid, with the
+          error. A second try for it would close that, at one more call. One try too have a call
+          to sign out that fails with a token that was still good, or after the renewal that follows a `bad_jwt`; and, of
+          the sessions whose token Supabase did not sign or nothing can tell, those beyond the first `MAX_OTHER_SESSIONS`
+          (eight) asked for, when there are more than eight sessions, so that a made-up header does not double its calls. Of another session, the copy asked for again may be two behind a
           newer one kept with no access token: it then ends the session, with an error, and with `global` no other one of
           the person.
         - **A sign-out that begins once a second try is on its way** is not waited for, and sends what it reads. When the
@@ -794,8 +817,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           last one again to each, and everything ended.
         - **The one read is still the one asked for again,** though the browser has a newer copy of its session, as until
           0.3.0: when that copy is kept with no room for its access token; when the process has signing keys and not the one
-          that signed it, for ten minutes after the project changes its key, or for as long as the browser has that copy
-          when its key is not published any more; when the project signs with a secret and the process has asked for its
+          that signed it, and the new ones take more than 250 ms, or for as long as the browser has that copy when its key
+          is not published any more; when the project signs with a secret and the process has asked for its
           keys, which are then an empty list; and when the renewal of that copy was not refused for no reason of the
           session. If the one read is two behind by then, its refresh token ends the session, and with the scope `global`
           no other one of the person, and the error says it. Going by what a copy says would close the first three, and a
@@ -862,7 +885,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       `global`, when two sign-outs of one client run at once and a renewal is refused: the one that did not sign the person
       out returns that refusal; with the scope `local`, when a second sign-out of one client begins during the second try
       of the first and sends a copy before the one that try renewed (since 0.3.1); when
-      more than eight that nobody can tell (short kept or forged ones) are of sessions that were over, as
+      there are more than 32 and some that nobody can tell (short kept or forged ones) are of sessions that were over, as
       the rest are not asked for; and when somebody planted a `…-kept-more`. It never hides one that is
       valid, but for the next limit. Only an answer of Supabase to that call closes it.
     - **A cookie whose token names one session and whose refresh token is of another real one that no other cookie has,** as
@@ -870,16 +893,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       is taken for done, and the other session stays valid with no error. Since 0.3.1 also when it is the second try of a copy
       that ends the one it names. Asking once more for the one read whenever Supabase did not sign it would close most of it, at
       one more call.
-    - **More than eight sessions nobody can tell** (kept with no room for the access token, or all of them
-      when the signing keys do not come): the rest stay valid, and the error says it. A browser gets there
-      with eleven sessions like the ones of the sites, as two fit whole in the kept cookies, or with twelve short ones.
-      No global sign-out is asked for them, as nothing says whose they are. Signing in and out again does not reach
-      them, as their cookies are gone; the scope `global` does, for the people it signs out. Asking for more at once
-      would close it up to that number. With more than nine sessions and the signing keys hung, the sign-out takes
-      up to 2.5 s more than 0.1.7, which asked for one.
-    - **More than eight people** with sessions beyond the 32 signed ones: those of the rest stay valid, and
-      the error says it. More calls would close it. Neither this nor the 32 is within reach of a site on
-      Node.js with its own limit of 16 KB for the headers: 33 signed tokens take some 25.
+    - **More than 32 sessions, some of which nobody can tell** (kept with no room for the access token, or all of them
+      when the signing keys do not come): those beyond the 32 stay valid, and the error says it. No global sign-out is
+      asked for them, as nothing says whose they are. Signing in and out again does not reach them, as their cookies are
+      gone; the scope `global` does, for the people it signs out. Asking for more at once would close it up to that number,
+      and let a made-up header send Supabase more calls. With more than nine sessions and the signing keys hung, the
+      sign-out takes up to 2.5 s more than 0.1.7, which asked for one. More than 32 signed ones are not within reach of a site on
+      Node.js with its own limit of 16 KB for the headers: 33 signed tokens take some 25. Short kept ones are, but the
+      package keeps 4,000 characters of them at most, some twenty-five.
     - **The header of a host with a long cookie of its own alone**, which no other host sees, may pass the limit of
       the server while it is not visited. A sign-in or a visit in another host adds up to 4,000 characters of kept
       sessions, 110 of the id of the last sign-in and 24 of the mark, and does not know. On Node.js, with 800
@@ -965,7 +986,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   its own; `sign-out-scopes` signs out of everywhere (`global`) from sessions of two people;
   `sign-out-failures` fails each call; `sign-out-chunks` cuts the chunks in each place that matters;
   `sign-out-forged` adds forged sessions, up to twelve, and has the change of the signing key; `sign-out-malformed` adds cookies that are no
-  session, and junk chunks; `sign-out-many` has up to twelve sessions; `sign-out-refused` has the renewal
+  session, and junk chunks; `sign-out-many` has up to twelve sessions;
+  `sign-out-limits` has the limits closed after 0.3.1; `sign-out-refused` has the renewal
   refused in a visit, in `proxy.ts`, or in the client that signs out, also with two sign-outs of it at once, and the
   second try of each session and copy the sign-out asks for; `sign-ins` has what a
   sign-in leaves whatever ends after it, the sessions the site gives and Supabase refuses or takes, and several

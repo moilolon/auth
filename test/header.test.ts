@@ -178,8 +178,8 @@ describe("sessions as long as the ones of a sign-in with GitHub", () => {
     assert.deepEqual(lengths, [1272, 3901, 5329, 4160, 4025]);
   });
 
-  // The ones kept short are eight at most without looking whose they are.
-  it("are all ended by a sign-out up to ten, and from eleven on it says that some may stay", async () => {
+  // Also the ones kept short, which nobody can tell whose they are.
+  it("are all ended by a sign-out, also the ones kept short", async () => {
     for (const isOne of [true, false]) for (const hours of [0, 1]) {
       const jar = browser([]);
       const start = Date.now();
@@ -192,7 +192,7 @@ describe("sessions as long as the ones of a sign-in with GitHub", () => {
         supabase.valid.clear();
         mock.timers.setTime(start);
       }
-      assert.deepEqual(seen, ["1: 0", "9: 0", "10: 0", "11: 1, told", "12: 2, told", "13: 3, told"], `${isOne ? "one person" : "each of one"}, ${hours} hours later`);
+      assert.deepEqual(seen, ["1: 0", "9: 0", "10: 0", "11: 0", "12: 0", "13: 0"], `${isOne ? "one person" : "each of one"}, ${hours} hours later`);
     }
   });
 });
@@ -229,8 +229,7 @@ describe("the kept sessions, beside long session cookies", () => {
         jar.receive(linesOf(await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL, true), DOMAIN));
       }
       const error = await signOutOf(jar, DASHBOARD, scope);
-      // More than eight that nobody can tell are not all asked for, which it says.
-      const isRight = kept <= 8 ? !error && supabase.valid.size === 0 : Boolean(error) || supabase.valid.size === 0;
+      const isRight = !error && supabase.valid.size === 0;
       add(`${kept} kept, ${size}, ${kind}, ${place ? "of the domain" : "of the host alone"}, ${scope}`, { wrong: isRight ? "" : `${[...supabase.valid.keys()]} valid, ${error}` });
     }
   }));

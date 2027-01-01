@@ -772,9 +772,9 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
       if (nth === 1) return refused();
       await waiting(id === "a" ? 900 : 4000);
     };
-    for (const [hasKeys, took] of [[false, 4000], ["never", 4900]] as const) {
+    for (const [hasKeys, tries, took] of [[false, 1, 900], ["never", 2, 4900]] as const) {
       const run = await counting([...forged, ofDomain(session)], [session, device], renewal, (client) => client.auth.signOut({ scope: "global" }), hasKeys);
-      assert.deepEqual([run.value.error, run.valid, run.renewals(session.cookies, forged), run.took], [null, [], [2, 2], took], hasKeys ? "the keys do not come" : "the keys come");
+      assert.deepEqual([run.value.error, run.valid, run.renewals(session.cookies, forged), run.took], [null, [], [2, tries], took], hasKeys ? "the keys do not come" : "the keys come");
     }
   });
 
@@ -961,8 +961,9 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
     assert.deepEqual(await beside({ read: { life: 10000, iat: -9800 }, copy: { iat: -3660 }, refusals: 2 }), [true, ["a"], 1, 2, 0]);
   });
 
-  // The keys are asked for when the newer copy goes in the place of the one read, and here it does not: both are asked for.
-  it("does not ask for the signing keys about a newer copy that takes no try from the one read", async () => {
-    assert.deepEqual(await beside({ read: { life: 10000, iat: -9800 }, copy: { iat: -3660 }, hasKeys: false }), [false, [], 1, 2, 0]);
+  // The newer copy takes no try from the one read, and both are asked for. The one call for the keys is the one that looks,
+  // beside the sign-out, for a forged copy that a real one waits for.
+  it("waits for no signing keys about a newer copy that takes no try from the one read", async () => {
+    assert.deepEqual(await beside({ read: { life: 10000, iat: -9800 }, copy: { iat: -3660 }, hasKeys: false }), [false, [], 1, 2, 1]);
   });
 });

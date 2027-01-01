@@ -1,5 +1,5 @@
 // A sign-out from many sessions: every one whose token Supabase signed is revoked, up to the 32 that no
-// header can hold, and eight of the ones it cannot tell. If others stay, it has to say so.
+// header can hold, and after them the ones it cannot tell, in what is left of those 32. If others stay, it has to say so.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { check, routes, signOut, supabase } from "./sign-out-harness.ts";
