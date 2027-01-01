@@ -519,6 +519,129 @@ describe("the session the visitor goes on with", () => {
         assert.deepEqual([who, paths, supabase.valid.has("a")], ["a", ["token"], true]);
       }
     });
+
+    // `refreshSession()` sends the refresh token of the session read, and `updateUser()` writes that session again,
+    // whatever its token. So the one with a token still good is not the one read then, as it is in a visit.
+    const given = {
+      "refreshSession()": (client: ReturnType<typeof clientWith>["client"]) => client.auth.refreshSession(),
+      "updateUser()": (client: ReturnType<typeof clientWith>["client"]) => client.auth.updateUser({ data: { theme: "dark" } }),
+    };
+    type Given = keyof typeof given;
+    // The site calls one of them in a process that has the signing keys, or none. Returns the refresh tokens that went to
+    // Supabase, in order, and the one the session cookie of the browser has then.
+    async function give(call: Given, sent: Cookie[], known: HeldSession[], hasKeys = true) {
+      const { keys } = await (await supabase.fetch(`${SUPABASE_URL}/auth/v1/.well-known/jwks.json`)).json();
+      const { value } = await timed(async () => {
+        await (hasKeys ? giveKeys(...keys.map((jwk: TestKey["jwk"]) => ({ jwk }) as TestKey)) : forgetKeys());
+        supabase.start(known, "families");
+        const { client, writes, paths } = clientWith(sent);
+        const { error } = await given[call](client);
+        return { error, writes, paths };
+      });
+      const asked = supabase.calls.filter(({ url }) => url.includes("grant_type=refresh_token")).map(({ body }) => (body as { refresh_token: string }).refresh_token);
+      const last = new Map(value.writes.filter(({ name }) => !name.endsWith(" ")).map(({ name, value }) => [name, value]));
+      const written = [...last].filter(([name, value]) => value && !name.startsWith(KEPT)).map(([name, value]) => ({ name, value }));
+      return { ...value, asked, left: refreshOf(written) };
+    }
+    // Whether Supabase takes the next renewal of the session the browser is left with, and the session goes on.
+    async function isTaken(refreshToken?: string) {
+      const answer = await supabase.fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=refresh_token`, { method: "POST", body: JSON.stringify({ refresh_token: refreshToken }) });
+      return answer.ok && supabase.valid.has("a");
+    }
+    // R1 is the one read, with a token still good, and the newest has run out: two renewals after it, or one.
+    const behind = {
+      "two renewals": async () => {
+        const [r1, r2, r3] = await issue(1800);
+        return { r1: r1!, newest: r3!, known: [r1!, r2!, r3!] };
+      },
+      "one renewal": async () => {
+        const [r1, r2] = await copiesAt(1300, [[0, 3600], [600, 600]]);
+        return { r1: r1!, newest: r2!, known: [r1!, r2!] };
+      },
+    };
+
+    for (const call of Object.keys(given) as Given[]) for (const [far, copies] of Object.entries(behind)) for (const hasKeys of [true, false]) {
+      const where = `${far} behind, ${hasKeys ? "with" : "without"} the keys in the process`;
+      for (const [what, sent] of Object.entries(newestSent)) {
+        it(`${call} sends the refresh token of the one issued last, and not the one of the copy read, ${where}: ${what}`, async () => {
+          const { r1, newest, known } = await copies();
+          const { error, asked, left } = await give(call, await sent(r1, newest), known, hasKeys);
+          // `refreshSession()` then renews what that gave, as it does from any token that has run out.
+          const then = call === "refreshSession()" ? [left] : [];
+          assert.deepEqual([error, asked.length, asked[0], supabase.valid.has("a")], [null, 1 + then.length, refreshOf(newest.cookies), true]);
+          assert.ok(!asked.includes(refreshOf(r1.cookies)!) && left !== refreshOf(r1.cookies));
+          assert.equal(await isTaken(left), true);
+        });
+      }
+    }
+
+    // The one read has run out, and of the two issued after it the older has a token still good and the newest has not.
+    for (const call of Object.keys(given) as Given[]) it(`${call} sends the refresh token of the one issued last, and not the one of a copy before it with a token still good, when the copy read has run out`, async () => {
+      const [r0, r1, r2, r3] = await copiesAt(2300, [[0, 600], [510, 3600], [1100, 600], [1610, 600]]);
+      const { error, asked, left } = await give(call, [...(await keep(r1!.cookies)), ofDomain(r3!), ...r0!.cookies], [r0!, r1!, r2!, r3!]);
+      assert.deepEqual([error, asked[0], asked.includes(refreshOf(r1!.cookies)!), supabase.valid.has("a")], [null, refreshOf(r3!.cookies), false, true]);
+      assert.equal(await isTaken(left), true);
+    });
+
+    // The older copy over the newest: the next visit would send its refresh token, two behind, and Supabase end the session.
+    for (const hasKeys of [true, false]) it(`updateUser() does not write the copy read over the one issued last, two renewals behind, ${hasKeys ? "with" : "without"} the keys in the process`, async () => {
+      const { r1, newest, known } = await behind["two renewals"]();
+      const { error, paths, left } = await give("updateUser()", [ofDomain(newest), ...r1.cookies], known, hasKeys);
+      // The newest is renewed first, and the user changed with the token that gives.
+      assert.deepEqual([error, paths, left === refreshOf(r1.cookies)], [null, ["token", "user"], false]);
+      assert.equal(await isTaken(left), true);
+    });
+
+    // A copy Supabase did not sign is never the one sent, whatever it says: that it was issued last, that it lasts longest
+    // or that it has run out, with the key of the project in its header or with one nobody publishes.
+    const forgeries = (real: HeldSession): Record<string, Cookie[]> => {
+      const seconds = Math.floor(Date.now() / 1000);
+      return {
+        "lasts longest": forge(real, 7200, { iat: seconds }),
+        "has run out": forge(real, -30, { iat: seconds - 60 }),
+        "names a key nobody publishes": forge(real, 7200, { iat: seconds, header: { alg: "ES256", kid: "nobody", typ: "JWT" } }),
+      };
+    };
+    // Where the forged one is: under one forged of another session, the one the browser would show without it is no
+    // session either.
+    const places: Record<string, (real: Cookie[], forged: Cookie[]) => Cookie[]> = {
+      "before the others": (real, forged) => [...forged, ...real],
+      "in the last cookie": (real, forged) => [...real, ...forged],
+      "in the last cookie, over one forged of another session": (real, forged) => [...real, ...forge(theirs, 9000, { n: 1 }), ...forged],
+    };
+    for (const call of Object.keys(given) as Given[]) for (const hasKeys of [true, false]) for (const [place, sent] of Object.entries(places)) {
+      const where = `${place}, ${hasKeys ? "with" : "without"} the keys in the process`;
+      it(`${call} sends the one issued last that Supabase signed, and not a forged copy that says to be newer, ${where}`, async () => {
+        const { r1, newest, known } = await behind["two renewals"]();
+        for (const [what, forged] of Object.entries(forgeries(newest))) {
+          const { error, asked, left } = await give(call, sent([ofDomain(newest), ...r1.cookies], forged), known, hasKeys);
+          assert.deepEqual([error, asked[0], asked.includes("forged0"), left === "forged0", supabase.valid.has("a")], [null, refreshOf(newest.cookies), false, false, true], what);
+          assert.equal(await isTaken(left), true, what);
+        }
+      });
+    }
+
+    // Only while the call is on its way. Here it finds no session, so supabase-js keeps none, and the cookies come after.
+    for (const call of Object.keys(given) as Given[]) it(`a visit after ${call} reads the copy with a token still good again, with no renewal`, async () => {
+      const { r1, newest, known } = await behind["two renewals"]();
+      supabase.start(known, "families");
+      let sent: Cookie[] = [];
+      const { client, paths } = clientWith([], { store: { getAll: () => sent, seen: async () => [sent] } });
+      assert.ok((await given[call](client)).error);
+      sent = [ofDomain(newest), ...r1.cookies];
+      assert.deepEqual([(await client.auth.getSession()).data.session?.access_token, paths], [r1.token, []]);
+    });
+
+    // With the refresh token of the copy read, as the site has it from `getSession()`: the one before the last, which
+    // Supabase gives the last one for. Renewing the newest first would leave it two behind.
+    it("refreshSession with a refresh token the site gives sends that one, whatever is read", async () => {
+      const { r1, newest, known } = await behind["one renewal"]();
+      supabase.start(known, "families");
+      const { client } = clientWith([ofDomain(newest), ...r1.cookies]);
+      const { error } = await client.auth.refreshSession({ refresh_token: refreshOf(r1.cookies)! });
+      const asked = supabase.calls.filter(({ url }) => url.includes("grant_type=refresh_token")).map(({ body }) => (body as { refresh_token: string }).refresh_token);
+      assert.deepEqual([error, asked, supabase.valid.has("a")], [null, [refreshOf(r1.cookies)], true]);
+    });
   });
 
   // What a token says of when it was issued may be a lie. The real one was given 10 minutes ago and has 40 left.
