@@ -577,7 +577,7 @@ async function counting<T>(sent: Cookie[], known: HeldSession[], renewal: Renewa
 }
 
 // The session read is good. A kept cookie has another one, whose token has run out: the sign-out renews it to end it, and
-// Supabase refuses that renewal for no reason of the session. Until 0.2.4 it was asked for once, and stayed valid.
+// Supabase refuses that renewal for no reason of the session. Until 0.2.5 it was asked for once, and stayed valid.
 describe("a sign-out from a browser that also has another session whose renewal Supabase refuses", () => {
   const ELSE = { user: "someone-else" };
 
@@ -770,7 +770,7 @@ describe("a sign-out whose renewal Supabase refuses, from a browser that also ha
   });
 
   // The second one begins a second later, while the second try of the first is on its way (the seed 174005138 of the
-  // simulator). Until 0.2.4 that try sent the refresh token read, two behind, and so did the second sign-out: the session
+  // simulator). Until 0.2.5 that try sent the refresh token read, two behind, and so did the second sign-out: the session
   // ended for it, and the other device of the person stayed signed in.
   it("ends every session of the person when another sign-out of the same client begins during the second try", async () => {
     const { copies, device } = await family();
