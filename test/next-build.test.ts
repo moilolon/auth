@@ -565,7 +565,9 @@ async function signsOut(t: TestContext) {
       const jar = browserJar("www.example.com");
       jar.receive(["mark=old; Path=/", `mark=1; Path=/${domain}`, "next=/x; Path=/auth", `next=/x; Path=/auth${domain}`, "other=0; Path=/"]);
       const lines = (await fetch(`http://localhost:${port}/api/rules${query}`)).headers.getSetCookie();
-      const gone = (name: string, path: string, rest: string) => attributes(`${name}=; Path=${path}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; ${rest}SameSite=lax`);
+      // Next.js drops a `Max-Age` of 0 when it merges with `cookies()`: the removal then stands by its `Expires`.
+      const age = query ? "" : "Max-Age=0; ";
+      const gone = (name: string, path: string, rest: string) => attributes(`${name}=; Path=${path}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; ${age}${rest}SameSite=lax`);
       assert.deepEqual(lines.filter((line) => /^(mark|next) ?=/.test(line)).map(attributes).sort(), [
         gone("mark ", "/", "Secure; "),
         gone("mark", "/", "Domain=.example.com; Secure; "),
