@@ -48,10 +48,8 @@ describe("a sign-out from a session among many forged ones", () => {
             for (const n of [2, 5, 8, 9, 12]) {
               for (const at of new Set([0, n >> 1, n - 1, n])) {
                 const cookies = [...planted.slice(0, at), session.cookies, ...planted.slice(at, n)];
-                const { wrong, valid } = await signOut([session], [], route, { header: header(cookies) });
-                // Of more than eight nobody signed it asks for eight, and says that there were more.
-                const isTold = n > 8 && wrong === "error The browser holds more sessions than one sign-out revokes: some may still be valid";
-                add(`${what} after ${at} of ${n} forged ${shape}`, { wrong: isTold && valid.length === 0 ? "" : wrong });
+                const { wrong } = await signOut([session], [], route, { header: header(cookies) });
+                add(`${what} after ${at} of ${n} forged ${shape}`, { wrong });
               }
             }
           }

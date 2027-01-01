@@ -706,8 +706,9 @@ const isSurelyOver = ({ exp = 0, life = Infinity }: StoredSession) => Date.now()
 const isUnexpired = ({ expiresAt = 0 }: Partial<StoredSession> = {}) => expiresAt * 1000 > Date.now();
 
 /**
- * How many other sessions a visit looks at, and a sign-out asks for without looking at their signatures. A browser
- * holds a few: the bound is for a header made to send Supabase a call per cookie.
+ * How many other sessions a visit looks at, a sign-out asks for without looking at their signatures, and it asks for once
+ * more among those Supabase did not sign. A browser holds a few: the bound is for a header made to send Supabase a call
+ * per cookie.
  */
 export const MAX_OTHER_SESSIONS = 8;
 
@@ -1712,7 +1713,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     const ofLate = await Promise.all(late.map(async (one) => {
       const first = await revoke(one, args, left());
       // Once more when it fails, with the tokens its renewal gave if it had one.
-      if (!first.error || GONE.includes(first.error.code ?? "") || left() <= 0) return first;
+      if (!first.error || [...OVER, "validation_failed"].includes(first.error.code ?? "") || left() <= 0) return first;
       return revoke(first.state.renewed.at(-1) ?? one, args, left());
     }));
     return { error: error ?? ofLate.find((one) => one.error)?.error ?? null };
@@ -1747,7 +1748,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // And the one before as it was renewed meanwhile, which no cookie may have, or only a kept one.
       const inCookies = distinct([...stored, ...rest, ...state.entered, ...state.renewed], known);
       current = [...known, ...inCookies, ...distinct(keptSessions(all, url), [...known, ...inCookies])];
-      const { asking: found, leftOut, good, beyond } = await bounded(current.slice(known.length), read);
+      const { asking: found, leftOut, good, beyond, oneTry } = await bounded(current.slice(known.length), read);
       const ms = () => timeoutMs - (performance.now() - start);
       // When somebody signs in with this client meanwhile, supabase-js signs that session out, and the one read
       // has to be asked for apart: at once, whatever comes of the new one. So it has when a renewal of it failed for no
@@ -1819,7 +1820,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // renewed, the refresh token of another would be two behind.
       const apart = !canAsk ? [] : asked.filter(({ session, error, state: its }) =>
         session && session !== read && error && !its.asked && its.transientFailure && !endedIn(asked, session)).map(({ session }) => session!);
-      const others = apart.filter(({ id }) => id === undefined || id !== read?.id).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
+      // Of those Supabase did not sign, only the first `MAX_OTHER_SESSIONS` asked for have a second try, of either kind.
+      const others = apart.filter((one) => (one.id === undefined || one.id !== read?.id) && !oneTry.has(one)).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
       // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that
       // one, as it may say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase
       // signed, by the keys the process has, as one that nobody signed may say to be the newer. With no keys the first
@@ -1846,7 +1848,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       // And the ones whose renewal was taken and whose sign-out then failed, with the tokens it gave: one more call each.
       const renewed = !canAsk ? [] : asked.flatMap(({ session, error, state: its }) => {
         const last = its.asked && its.renewed.findLast(({ id }) => id === its.asked!.id);
-        return session && last && error && !GONE.includes(error.code ?? "") && !endedIn(asked, session) ? [last] : [];
+        return session && !oneTry.has(session) && last && error && !GONE.includes(error.code ?? "") && !endedIn(asked, session) ? [last] : [];
       }).filter(({ id }, i, all) => all.findIndex((other) => other.id === id) === i);
       const ofOthers = [...others, ...renewed].map(retry);
       const again = [...(ofReadAgain ? [await ofReadAgain] : []), ...(ofNewer ? await ofNewer : []), ...(ofOthers.length > 0 ? await Promise.all(ofOthers) : [])];
@@ -1913,7 +1915,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   // `MAX_SESSIONS`, `beyond` has the others, by person. What counts is the sessions, by their ids, and not
   // the cookies: planted chunks can make any number of copies of a token that is good.
   async function bounded(sessions: StoredSession[], read?: StoredSession) {
-    if (sessions.length <= MAX_OTHER_SESSIONS) return { asking: sessions, leftOut: [], good: [], beyond: [] };
+    if (sessions.length <= MAX_OTHER_SESSIONS) return { asking: sessions, leftOut: [], good: [], beyond: [], oneTry: new Set<StoredSession>() };
     const until = performance.now() + left() / 2;
     const signed = await Promise.all(sessions.map(({ accessToken }) => (accessToken ? isSignedBy(accessToken, until) : undefined)));
     const good = sessions.filter((_, i) => signed[i]);
@@ -1935,7 +1937,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       first = [...others, ...good.filter((one) => !others.includes(one))];
     }
     const asking = [...first, ...rest].slice(0, MAX_SESSIONS);
-    return { asking, leftOut: sessions.filter((one) => !asking.includes(one)), good, beyond };
+    return { asking, leftOut: sessions.filter((one) => !asking.includes(one)), good, beyond, oneTry: new Set(rest.slice(MAX_OTHER_SESSIONS)) };
   }
   // The order to ask for them in. The first copy of each session is asked for at once and the others wait for it, so the ones
   // Supabase signed go first, the newest before the rest, or a forged one would make the real one wait. The keys the process
@@ -1980,7 +1982,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         if (ms() <= 0) break;
         let one = await revoke(session, [{ scope: "global" }], ms(), session.user);
         results.push(one);
-        if (one.error && !OVER.includes(one.error.code ?? "") && leavingNow === 1 && ms() > 0) {
+        if (one.error && ![...OVER, "validation_failed"].includes(one.error.code ?? "") && leavingNow === 1 && ms() > 0) {
           one = await revoke(one.state.renewed.at(-1) ?? session, [{ scope: "global" }], ms(), session.user);
           results.push(one);
         }
@@ -1992,7 +1994,9 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   }
   // With no signing keys nothing says which of two copies of a session is forged, and a real one may be waiting for one
   // that is. The keys are asked for beside the sign-out, and nothing waits for them: when they come and say that Supabase
-  // signed none of the copies a session's others wait for, the newest of the ones it signed goes at once.
+  // signed none of the copies a session's others wait for, the newest of the ones it signed goes at once. Not one that has
+  // to be renewed first: the copy before it would be two behind, and at its time it would end the session before that one
+  // signs out.
   function release(older: StoredSession[], ahead: StoredSession[], isLate: () => boolean, send: (one: StoredSession) => void): void {
     if (hasKeys(url)) return;
     for (const id of new Set(older.map((one) => one.id))) {
@@ -2003,7 +2007,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
       void Promise.all([...before, ...waiting].map(({ accessToken }) => isSigned(accessToken))).then((signed) => {
         if (isLate() || signed.slice(0, before.length).some((its) => its !== false)) return;
         const real = waiting.filter((_, i) => signed[before.length + i]);
-        real.toSorted(newestFirst(real)).slice(0, 1).forEach(send);
+        real.toSorted(newestFirst(real)).slice(0, 1).filter((one) => !needsRenewal(one)).forEach(send);
       }, () => undefined);
     }
   }

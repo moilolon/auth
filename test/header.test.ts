@@ -229,8 +229,7 @@ describe("the kept sessions, beside long session cookies", () => {
         jar.receive(linesOf(await keptCookiesOf(storedSessions([one.cookies], SUPABASE_URL)[0]!, SUPABASE_URL, true), DOMAIN));
       }
       const error = await signOutOf(jar, DASHBOARD, scope);
-      // More than eight that nobody can tell are not all asked for, which it says.
-      const isRight = kept <= 8 ? !error && supabase.valid.size === 0 : Boolean(error) || supabase.valid.size === 0;
+      const isRight = !error && supabase.valid.size === 0;
       add(`${kept} kept, ${size}, ${kind}, ${place ? "of the domain" : "of the host alone"}, ${scope}`, { wrong: isRight ? "" : `${[...supabase.valid.keys()]} valid, ${error}` });
     }
   }));

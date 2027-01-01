@@ -1,5 +1,5 @@
 // What a sign-out does where it once could not end a session: with no signing keys, just after the project changes
-// them, beside slow copies, with more sessions or people than it asked for before, and after a call that failed.
+// them, with more sessions or people than it asked for before, and after a call that failed.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { routes, signOut, supabase } from "./sign-out-harness.ts"; // First: it sets Next.js up.
@@ -27,16 +27,16 @@ async function signOutFrom(known: HeldSession[], sent: Cookie[], { scope = "loca
   const all = await keysOf();
   supabase.start(known, "families");
   let asked = 0;
-  const { client } = clientWith(sent, { fetch: async (input, init) => {
+  const client = () => clientWith(sent, { fetch: async (input, init) => {
     const url = String(input);
     const isKeys = url.endsWith("jwks.json");
     if (isKeys) asked++;
     await waiting(isKeys ? keysIn : ms);
     return answer?.(url, init) ?? supabase.fetch(input, init);
-  } });
+  } }).client;
   const { value: { error }, took } = await timed(async () => {
     await (keys === "none" ? forgetKeys() : giveKeys(...(keys === "all" ? all : all.slice(0, 1))));
-    return client.auth.signOut({ scope });
+    return client().auth.signOut({ scope });
   });
   return { error: error?.message ?? null, valid: [...supabase.valid.keys()].toSorted(), keysAsked: asked, took };
 }
@@ -55,6 +55,24 @@ describe("a sign-out from a session with a forged copy, in a process with no sig
     const forged = forge(real, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
     const { error, valid } = await signOutFrom([real], [...(await keep(real.cookies)), ...forged], { keys: "none", keysIn: 100, ms: 3000 });
     assert.deepEqual([error, valid], [null, []]);
+  });
+
+  // Once the newest has renewed, the copy before it is two behind, and at its time it would end the session before that one signs out.
+  it("sends nothing early that has to be renewed first", async () => {
+    const [before, now] = [await supabase.issue("a", "expired", { ago: 700 }), await supabase.issue("a", "expired", { ago: 60 })];
+    const device = await supabase.issue("device", "live");
+    const forged = forge(now, 7200, { iat: Math.floor(Date.now() / 1000) + 60 });
+    const sent = [...(await keep(now.cookies)), ...before.cookies, ...forged];
+    const { error, valid } = await signOutFrom([before, now, device], sent, { scope: "global", keys: "none", keysIn: 500, ms: 2200 });
+    assert.deepEqual([error, valid], [null, []]);
+  });
+
+  // Nothing says then that the copy the real one waits for is not of Supabase, and it may be the newest.
+  it("sends nothing early when the other copy names a key nobody publishes", async () => {
+    const [read, real] = [await supabase.issue("a", "live"), await supabase.issue("b", "live")];
+    const unknown = forge(real, 7200, { iat: Math.floor(Date.now() / 1000) + 60, header: { alg: "ES256", typ: "JWT", kid: "nobody" } });
+    const { valid } = await signOutFrom([read, real], [...(await keep(unknown)), ...(await keep(real.cookies)), ...read.cookies], { keys: "none", keysIn: 100, ms: 3000 });
+    assert.deepEqual(valid, ["b"]);
   });
 
   it("asks for no keys about one session with its short copy, which is what a renewal leaves", async () => {
@@ -82,13 +100,6 @@ describe("a sign-out from more than eight people beyond the sessions it ends one
     assert.deepEqual([wrong, valid, everywhere.length], ["", [], 12]);
   });
 });
-
-/** Three copies of a session, each the renewal of the one before, the last signed with another key, and another device. */
-async function family() {
-  const copies = [];
-  for (const [ago, gitHub] of [[1300, false], [700, false], [60, true]] as const) copies.push(await supabase.issue("a", "expired", { life: 600, ago, gitHub }));
-  return { copies: copies as [HeldSession, HeldSession, HeldSession], device: await supabase.issue("device", "live") };
-}
 
 describe("a sign-out with a newer copy of the session read whose key the process does not have", () => {
   it("asks for the keys about a newer copy of the session read before it tries the one read again", async () => {
@@ -131,16 +142,41 @@ describe("a sign-out with a call that fails once after its renewal", () => {
     }
   });
 
+  // The tokens the first try had are used by then: the second one has nothing to renew.
+  it("asks for a person out of everywhere with the tokens its renewal gave", async () => {
+    const many = await Promise.all(Array.from({ length: 40 }, (_, i) => supabase.issue(`own ${i}`, "expired", { ago: 60 + i })));
+    const header = many.flatMap(({ cookies }) => cookies).map(({ name, value }) => `${name}=${value}`).join("; ");
+    const { fetch } = supabase;
+    const renewals: string[] = [];
+    let failed = 0;
+    supabase.fetch = async (input, init) => {
+      const refresh = refreshIn(input, init);
+      if (refresh !== undefined) renewals.push(refresh);
+      return String(input).endsWith("logout?scope=global") && failed++ === 0 ? refused() : fetch(input, init);
+    };
+    try {
+      const { wrong, valid } = await signOut(many, [], routes[0]!, { header });
+      assert.deepEqual([wrong, valid, failed, renewals.length - new Set(renewals).size], ["", [], 2, 0]);
+    } finally {
+      supabase.fetch = fetch;
+    }
+  });
+
   // The sign-out waits five seconds for the sign-in and goes on, and that one is answered when the session read has been
   // signed out and the others have not: so it is a second pass of the sign-out that asks for the new session.
-  it("does the same for the session of a sign-in that came when its own sign-out was over", async () => {
+  for (const [what, kind] of [
+    ["does the same for the session of a sign-in that came when its own sign-out was over", "live"],
+    ["asks for that session with the tokens its renewal gave", "expired"],
+  ] as const) it(what, async () => {
     const [read, others] = [await supabase.issue("a", "live"), await Promise.all([..."defghijkl"].map((id) => supabase.issue(id, "expired", { user: `user-of-${id}` })))];
-    const session = await supabase.issue("c", "live", { user: "user-of-c" });
+    const session = await supabase.issue("c", kind, { user: "user-of-c" });
+    const renewals: string[] = [];
     const kept = (await Promise.all(others.map(({ cookies }) => keep(cookies)))).flat();
     supabase.start([read, ...others], "families");
     let failed = 0;
     const { client } = clientWith([...kept, ...read.cookies], { fetch: async (input, init) => {
-      const [url, id] = [String(input), supabase.sessionOf(init)];
+      const [url, id, refresh] = [String(input), supabase.sessionOf(init), refreshIn(input, init)];
+      if (refresh !== undefined) renewals.push(refresh);
       if (url.includes("grant_type=password")) {
         await waiting(6000);
         supabase.add(session);
@@ -156,6 +192,32 @@ describe("a sign-out with a call that fails once after its renewal", () => {
       await signed;
       return out;
     });
-    assert.deepEqual([error?.message ?? null, [...supabase.valid.keys()], failed], [null, [], 2]);
+    assert.deepEqual([error?.message ?? null, [...supabase.valid.keys()], failed, renewals.length - new Set(renewals).size], [null, [], 2, 0]);
+  });
+});
+
+const headerOf = (cookies: Cookie[]) => cookies.map(({ name, value }) => `${name}=${value}`).join("; ");
+
+describe("a sign-out from a made-up header of 32 forged sessions", () => {
+  it("asks again for no more than eight of them when every renewal is refused once", async () => {
+    const held = await Promise.all(Array.from({ length: 32 }, (_, i) => supabase.issue(`made up ${i}`, "expired")));
+    const sent = held.flatMap((session, n) => forge(session, -30, { n }));
+    const seen = new Set<string>();
+    let calls = 0;
+    const all = await keysOf();
+    supabase.start([], "families");
+    const client = () => clientWith(sent, { fetch: async (input, init) => {
+      calls++;
+      const refresh = refreshIn(input, init);
+      if (refresh === undefined || seen.has(refresh)) return supabase.fetch(input, init);
+      seen.add(refresh);
+      return refused();
+    } }).client;
+    await timed(async () => {
+      await giveKeys(...all);
+      return client().auth.signOut({ scope: "local" });
+    });
+    // The one read, the 32 others, and a second try for it and for eight of them.
+    assert.equal(calls, 42);
   });
 });
