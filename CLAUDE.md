@@ -268,6 +268,21 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           there are copies in doubt (`areInDoubt`): one that says to be the newer and does not run out last. With tokens of
           equal life, as Supabase gives them, there are none. Nor are they waited for when the same one is sent whichever of
           them Supabase signed (`isReadSent`).
+        - **`refreshSession()` and `updateUser()` read the last one issued** (`readingLast`), also when an older copy has a
+          token still good: the first sends the refresh token of the session read and the second writes that session again,
+          whatever its token, and a copy two renewals behind ended the session so, at once or at its next renewal. While
+          either is on its way every copy counts as one that needs a renewal (`needs` in `choose`), and the rest is as in a
+          visit where all do: only copies Supabase signed are compared by when they were issued, and the older one is
+          still the one read where that visit sends it (*The limits that stay*). A visit of the same client reads that
+          copy too meanwhile. Not with a refresh token the site gives (`refreshSession({ refresh_token })`), which is the
+          one sent whatever is read; nor in a sign-out (`signingOut`), which asks for every copy.
+            - **What it costs,** only when an older copy has a token still good and the newest has run out: the newest is
+              renewed first, which is one more call (`refreshSession()` then makes two renewals, as from any token that has
+              run out; `updateUser()` one, where it made none). And when Supabase refuses that renewal for no reason of the
+              session, or does not answer in 5 s, both return the error and the cookies stay: until 0.2.5 `updateUser()`
+              changed the user then with the older token, and wrote that copy.
+            - **No `await` was added for it.** What says that the call has ended hangs beside its answer (`answer.then`), so
+              the site gets it in the turn it did, and a visit and a sign-out take the turns they took.
         - **A copy whose token names a key the process does not have** is waited for only where it was before 0.2.3, as the
           project may have changed its key: when it runs out after all those its keys verify (`isLeftOut`), and the older
           one is not sent anyway. The one read is, when the one that runs out last may be next to it. A copy left out counts
@@ -699,10 +714,23 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       again. A cookie Supabase did not sign can cause it too, in the visits of that browser and no other. When Supabase
       takes that renewal and its answer comes too late, the browser keeps the copy before, and a later visit that sends an
       older one ends the session. Not waiting would close it, and the older one would be sent, which may end the session.
-    - **`refreshSession()` and `updateUser()` while a copy two or more renewals behind is read,** with a good token, and the
-      newest has run out: the first sends its refresh token and the second writes it over the newest, and Supabase ends
-      the session, then or at the next renewal. When the copy read is the one before the last nothing is lost: Supabase
-      gives the last one again. Sending the refresh token of the last one issued would close it.
+    - **`refreshSession()` and `updateUser()` while a copy two or more renewals behind has a good token,** and the newest
+      has run out. Since 0.2.6 they read the last one issued (*Which session is read*). The older one is still read in
+      these, and then the first sends its refresh token and the second writes it over the newest, and Supabase ends the
+      session, at once or at the next renewal:
+        - the newest has no mark nor, with `AUTH_COOKIE_DOMAIN`, a copy kept with its access token, and the browser has no
+          copy Supabase signed that was issued between the two. By their times the newest always may be next to the older
+          one there (`isNextOf`), as it has run out first, so the older one is sent as in a visit where both need a
+          renewal. So it is in a site without `AUTH_COOKIE_DOMAIN`, and in a host that goes on with a cookie of its own
+          (`isApart`). It closes with the mark;
+        - nothing says that Supabase signed both: the project signs with a secret (HS256), the process has only the
+          signing keys from before a change, for ten minutes at most, or the key that signed one of them is not published
+          any more. Or the process has no keys and they do not come in the 5 s: `updateUser()` then writes the copy read;
+          `refreshSession()` sends nothing and returns the error, as until 0.2.5;
+        - the site gives the refresh token of the older copy (`refreshSession({ refresh_token })`): that one is sent;
+        - a renewal hung in `proxy.ts` (`skipRenewal`): the last cookie is read as it came, whichever copy it is.
+
+      When the copy read is the one before the last nothing is lost in any of them: Supabase gives the last one again.
     - **Sessions of two people in one browser** are never ended by a visit, and a host that reads its own
       cookie never changes person but for a sign-in. One that reads the cookie of the domain shows whoever
       wrote it last, as in 0.1.7, or the last one to sign in while the browser has that session. That one
@@ -831,7 +859,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `Cookie` header, and `-kept` the same when the visits have to keep the other session. `sign-out-hosts` visits two
   hosts in turns, each with cookies of its own, and `-race` both at the same time, from every placement of two sessions
   and their older copies. `kept` has which session a visit reads, which it ends, asks about or keeps, its
-  calls, and what happens when they fail. `accounts` has who the visitor is with sessions of two people,
+  calls, and what happens when they fail, and which copy `refreshSession()` and `updateUser()` send or write. `accounts` has who the visitor is with sessions of two people,
   over ten visits, or that are over. `refused-renewal` runs each request twice, with what `proxy.ts` tells of a renewal
   refused and without it, and compares them; it says for how long that serves and of which session, and sends that header
   as a visitor would. `visit-time` makes each endpoint slow or hang, by a clock of the test, and says how long it takes
