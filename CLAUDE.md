@@ -824,6 +824,54 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `sign-out-every-session` and `sign-out` the cases with a name, and `next-build` what a real Next.js sends, and how long
   it takes with Supabase hung or refusing. `auth-calls` has which calls are of Supabase Auth, with files of Storage at
   paths like theirs.
+- **The simulator** (`test/sim/`). It makes random sign-outs and visits of one client from seeds, runs each on two
+  trees of the package and prints the rows that differ. It sees what the suites do not (one added `await` changed 2 of
+  1,493 sign-outs while every suite passed), so a change to `src/client.ts` that is to change nothing is checked with
+  it against `main`. It is no test: its files are not `*.test.ts`, so neither `npm test` nor the GitHub checks run it,
+  as it takes minutes; `npm test` only checks its types.
+    - **To compare two trees:** `npm run sim -- <family> <first seed> <how many> <tree> <other tree>` (`compare.ts`),
+      as `npm run sim -- two-any 1 3000 ../main .`. The first tree is the one the other is compared with. It ends with
+      0 when no row differs, with 1 when some do and with 2 when it could not run. It prints how many rows differ in
+      each kind, the worse in capitals (a session left valid that the first ended, with an error and with none; no
+      error with a session valid; `local` ending another device; over the 10 s; a visit that differs) and then the
+      rest (slower, faster, an error more or less, other calls), with some rows of each whole (`--show`). It writes no
+      file. Each tree runs in a process of its own (`rows.ts`, which by hand gives the rows of one tree), `--batch`
+      seeds at a time and one process after another.
+    - **A tree** is a checkout with its `src/`, its `test/helpers.ts` and its dependencies, and not a `dist/`: the
+      helpers hold the signing keys of the process in the modules of their own tree. `.` is this one; a worktree of
+      another branch serves, and for a tag, `git archive v0.2.3 | tar -x -C <folder>` in a folder beside a
+      `node_modules` (a link to this one, when the dependencies are the same).
+    - **A family** (`sign-outs.ts`) is what the client does in a kind of world, as `one-refused`. What it does: `one`
+      sign-out, with a visit before it or on its way in half of them; `two` sign-outs at once; a visit `beside` a
+      sign-out that is on its way; `visits` alone. The world: `refused` (renewals that Supabase refuses), `turned` (a
+      change of the signing key), `kept` (the session read has run out and its copy before is in a kept cookie) and
+      `any` (all of it). Every one has copies of the sessions of one or two people in session cookies and kept ones,
+      copies Supabase did not sign, other devices, a process with the signing keys or without them, and calls that are
+      slow, hang or are refused on a schedule. The draws of a seed are made in the order of that file: a change to it
+      changes what every seed is.
+    - **What it models of Supabase** (`supabase.ts`), which is not the fake of `helpers.ts`: the family of refresh
+      tokens of a session. The last one gives the next; the one before gives the last again, with a new access token;
+      an older one ends the session (`refresh_token_already_used`), and one of a session that is over, or that it never
+      gave, gets `refresh_token_not_found`. An access token is taken while it has not run out, its key is published and
+      its session is valid (`bad_jwt`, `session_not_found`). A sign-out honours its scope and answers 204. The refusals
+      are a 429, a 500, a 422 `hook_timeout`, a 403 `user_banned`, an error of the network, a 200 with no session and
+      the page of a gateway.
+    - **What it does not:** nothing of it has run against a real Supabase. What a call does is done at once when it is
+      answered, with no deleted refresh tokens and no second factor. It has one client in a route that writes: no
+      `proxy.ts`, no server component, no two requests at once, no sign-in. The time is the clock of `timed`, which
+      goes on only when all is waiting, so nothing is as slow as a busy machine makes it.
+    - **A seed gives the same row on every run,** in a batch and by itself: 15,940 rows of seven families run twice on
+      one tree had none that differed, and 160 seeds run by themselves gave the rows of their batch. That is so because
+      the signatures are made in the thread of the run, each answered one turn later (`holdCrypto`). In the pool of
+      Node.js, as in the suites and in the reviews that ran it before it was kept here, each comes back a turn sooner
+      or later as the machine is busy: 6 of 598 rows then differed between two runs of one tree, in the order of calls that go at once and,
+      in 2 of them, in what a visit was answered. So the seeds of those reviews make the same sign-outs here, and
+      some 2 rows in 100 have their calls in another order than they report (11 of 599).
+    - **How long:** some 12 to 23 s for 1,000 seeds on one tree, on a busy machine, so twice that to compare two.
+    - **Against 0.2.3** (`v0.2.3` first, `main` after #22 second), 13,946 sign-outs of six families: 3,372 differ. 18
+      leave valid a session that 0.2.3 ended, all with an error; none has no error with a session valid, ends another
+      device with `local` or goes over the 10 s. 2,075 are slower (250 ms in the middle, 6.6 s at most) and 717 end a
+      session 0.2.3 left valid. Of 1,994 rows of `visits-any`, none differs.
 - **`next` and «no access».** `updateSession` copies the URL asked for into the request header
   `x-moilolon-next` (overwritten on every route the proxy runs on; outside its matcher it is
   whatever the visitor sent, which is why `requireRole` still passes it through `safeNext`), and
