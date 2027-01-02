@@ -1,5 +1,4 @@
 import type { SupabaseClient, AuthError } from "@supabase/supabase-js";
-import type { ClientDeps, CookieStore, SessionClient } from "./client.ts";
 import type { AuthConfig } from "./config.ts";
 import type { Refusal } from "./refusal.ts";
 import { claimsOf, type Cookie, type StoredSession, type TokenClaims } from "./stored-session.ts";
@@ -89,6 +88,76 @@ export const newRefreshState = (): RefreshState => ({ transientFailure: false, u
 
 /** What Supabase says of an access token: whose it is, or the code of its refusal, or nothing. */
 export type About = { user?: string; code?: string };
+
+export interface CookieToSet {
+  name: string;
+  value: string;
+  options: Record<string, unknown>;
+}
+
+/** Where a client reads the request's cookies and writes the response's. */
+export interface CookieStore {
+  /** The cookies the client works with, those `setAll` wrote among them. */
+  getAll(): Cookie[];
+  /** Returns `false` when nothing can be written here, as in a server component. */
+  setAll(cookies: CookieToSet[], headers: Record<string, string>): void | boolean | Promise<void | boolean>;
+  /**
+   * Every cookie this request has seen, one list per place it was seen in: what other clients wrote
+   * where `getAll` does not look and, the last, what the browser sent, a repeated name as many times
+   * as it came. `getAll` gives the one session the client works with; a sign-out revokes and
+   * removes the ones here too, and a visit keeps those it writes over.
+   */
+  seen?(): Promise<Cookie[][]>;
+  /** What `setAll` writes on, the same object for every client that writes there. */
+  target?: object;
+  /**
+   * Whether only a sign-out removes the cookies of the host alone here, and not a session that is
+   * over or renewed: they may be of another session, which a sign-out has to find later.
+   */
+  keepsHostOnly?: boolean;
+}
+
+export interface ClientDeps {
+  /** The `fetch` the client talks to Supabase with. Tests pass a fake; sites never do. */
+  fetch?: Fetch;
+  /**
+   * The time limit of the calls that verify a visitor and of the sign-out. By default,
+   * `AUTH_TIMEOUT_MS`.
+   */
+  timeoutMs?: number;
+  /**
+   * Do not ask Supabase to renew the token: a renewal this client wants fails at once, as one that
+   * got no answer. supabase-js then goes on with the token while it has not expired, and without
+   * a session once it has; the cookie stays either way. With `"unexpired"`, only while the token
+   * has not expired: an expired one is renewed, as there is nothing else to go on with.
+   */
+  skipRenewal?: boolean | "unexpired";
+  /**
+   * What `proxy.ts` said of a renewal of this request that Supabase refused (`refusalHeader`): this client gets that
+   * answer, and does not ask again. Only for that refresh token, only in a visit and only for two time limits.
+   */
+  told?: string;
+  /**
+   * Ask for the signing keys together with a renewal, not after it, so that both share one time
+   * limit. For `updateSession`, which always needs them next.
+   */
+  keysWithRenewal?: boolean;
+  /**
+   * A sign-out ends the session this client reads and does nothing else. For the clients a sign-out
+   * makes to revoke the other sessions, which would otherwise look for others in turn.
+   */
+  onlyItsSession?: boolean;
+  /**
+   * The only person a sign-out with the scope `global` may end the sessions of. When the token it is asked
+   * with turns out to be of somebody else, as a renewal may say, it ends that one session.
+   */
+  onlyOf?: string;
+}
+
+export interface SessionClient {
+  client: SupabaseClient;
+  state: RefreshState;
+}
 
 /** A sign-in or a sign-out of a client that has its turn, or waits for it. */
 export interface Running {
