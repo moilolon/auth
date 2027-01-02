@@ -1,5 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { AuthApiError, AuthError, type SupabaseClient } from "@supabase/supabase-js";
+import { aboutToken, errorOf, GONE, hasTokens, isDone, neverTaken, OVER, TAKEN_FOR_DONE, transientRefreshFailure, userIn, withoutProviderTokens } from "./answers.ts";
+import { authCall, hasTimeLimit, refreshRequest, refreshTokenOf, requestUrl } from "./auth-call.ts";
 import { authUrlOf, type AuthConfig } from "./config.ts";
 import {
   cookieOptions,
@@ -42,14 +44,10 @@ import {
   type StoredSession,
   type TokenClaims,
 } from "./stored-session.ts";
+import { askWithin, AUTH_TIMEOUT_MS, fetchWithin, msUntil, type Fetch } from "./within.ts";
 
-type Fetch = typeof fetch;
-
-/**
- * How long Supabase has to answer the calls that verify a visitor (the signing keys, the token
- * refresh and `/auth/v1/user`) and the sign-out before they count as failed.
- */
-export const AUTH_TIMEOUT_MS = 5_000;
+export { saysNobody } from "./answers.ts";
+export { AUTH_TIMEOUT_MS };
 
 export interface CookieToSet {
   name: string;
@@ -222,133 +220,6 @@ async function signingIn<T>(state: RefreshState, answer: Promise<T>): Promise<T>
   }
 }
 
-/**
- * What a call asks Supabase Auth. `sign-in` is any that gives a session and is no renewal: a password, a code, an
- * account somebody makes, a second factor or a passkey.
- */
-type AuthCall = "keys" | "user" | "update-user" | "renewal" | "sign-in" | "sign-out";
-
-// Which one it is, by its whole address. supabase-js sends everything through the same `fetch`, and the path of a file
-// of Storage or of a function may end as any of these: its content is of whoever wrote it, and says nothing of keys
-// nor of sessions.
-function authCall(url: string, method: string, authUrl: string): AuthCall | undefined {
-  const { origin, pathname, searchParams } = new URL(url);
-  if (!(origin + pathname).startsWith(authUrl)) return undefined;
-  const path = (origin + pathname).slice(authUrl.length);
-  if (path === ".well-known/jwks.json") return "keys";
-  if (path === "user") return method === "GET" ? "user" : "update-user";
-  if (path === "logout") return "sign-out";
-  if (path === "token") return searchParams.get("grant_type") === "refresh_token" ? "renewal" : "sign-in";
-  return /^(signup|(.+\/)?verify)$/.test(path) ? "sign-in" : undefined;
-}
-
-// The calls a page waits for before it knows who is visiting, and the one a sign-out waits for.
-const hasTimeLimit = (call?: AuthCall) => call === "keys" || call === "user" || call === "renewal" || call === "sign-out";
-
-// What is left until a time. A timer of Node.js leaves out the fraction and may end up to a millisecond before, by this
-// clock: less than two is nothing, or one more call would be sent with no time for its answer.
-function msUntil(end: number): number {
-  const ms = end - performance.now();
-  return ms < 2 ? 0 : ms;
-}
-
-// `fetch` that gives up after `ms`, on the headers or on the body: the body is read here, inside
-// the limit. The race is what ends the wait even with a `fetch` that ignores the signal.
-async function fetchWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new DOMException(`Supabase did not answer in ${ms} ms`, "TimeoutError");
-      controller.abort(error);
-      reject(error);
-    }, ms);
-  });
-  const signal = init?.signal ? AbortSignal.any([init.signal, controller.signal]) : controller.signal;
-  const answer = async () => {
-    const response = await base(input, { ...init, signal });
-    const body = await response.arrayBuffer();
-    return new Response(body.byteLength > 0 ? body : null, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
-  };
-  try {
-    return await Promise.race([answer(), expired]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-// The same, for what is of no use without its answer: with no time left it is not sent.
-async function askWithin(base: Fetch, ms: number, input: Parameters<Fetch>[0], init?: RequestInit): Promise<Response> {
-  if (ms <= 0) throw new DOMException("There is no time left to ask Supabase", "TimeoutError");
-  return fetchWithin(base, ms, input, init);
-}
-
-function requestUrl(input: Parameters<Fetch>[0]): string {
-  if (typeof input === "string") return input;
-  if (input instanceof URL) return input.href;
-  return input.url;
-}
-
-// A refresh that failed for a reason unrelated to the token. It is answered with a 429, which
-// supabase-js treats as final: with a 502/503/504 or a thrown network error it would retry with
-// a growing wait for up to 30 seconds, and a proxy cannot hold a page that long.
-function transientRefreshFailure(): Response {
-  return new Response(
-    JSON.stringify({ code: "over_request_rate_limit", message: "The token could not be refreshed now" }),
-    { status: 429, headers: { "content-type": "application/json" } },
-  );
-}
-
-// What Supabase answered before to a refresh token it will never take, for supabase-js to read as it did then.
-const neverTaken = () =>
-  new Response(JSON.stringify({ code: "validation_failed", message: "Refresh token is not valid" }), {
-    status: 400,
-    headers: { "content-type": "application/json", "x-supabase-api-version": "2024-01-01" },
-  });
-
-// The answers that say the session is over, so there is nothing left to revoke. Only by their code: a
-// 400, 403 or 404 may also be of a gateway, a hook of the project or a banned user, and then the
-// session is still there.
-const OVER = [
-  "refresh_token_not_found",
-  "refresh_token_already_used",
-  "session_expired",
-  "session_not_found",
-  "user_not_found",
-];
-
-// Of those, the ones that leave nothing to revoke. A refresh token that comes back used says that no
-// refresh token of the session is good, or with the rotation turned off not even that: an access token
-// given before may still be.
-const GONE = OVER.filter((code) => code !== "refresh_token_already_used");
-
-// What supabase-js calls a token that is no token of the project and a session that is not there: it gives
-// `session_not_found` that name, and no code.
-const NOBODY_NAMES = ["AuthInvalidJwtError", "AuthSessionMissingError"];
-
-// The codes of Supabase that say there is nobody: the ones for which a visit drops the session it read (`OVER`, and
-// `validation_failed` to its renewal, `isNever` in `askToRenew`) and `bad_jwt`, its answer about a token that is not good.
-const NOBODY_CODES = [...OVER, "validation_failed", "bad_jwt"];
-
-/**
- * Whether the error `getClaims()` or `getUser()` returned to a visit says that there is nobody: by its code or its
- * name, never by its status. Any other error says nothing of the visitor, who may have a session: a 429, a 5xx, no
- * answer, a refusal of the hook or a ban, a publishable key that is refused. It is for the error of a visit: to a
- * sign-in, `validation_failed` is a bad request.
- *
- * Only for the first call of a client that has just been made: after a renewal that failed, supabase-js says to the
- * next one that there is no session.
- */
-export function saysNobody(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const { name, code } = error as { name?: unknown; code?: unknown };
-  return (typeof name === "string" && NOBODY_NAMES.includes(name)) || (typeof code === "string" && NOBODY_CODES.includes(code));
-}
-
 // The state of each client, for `hasLostSession`.
 const states = new WeakMap<object, RefreshState>();
 
@@ -357,82 +228,6 @@ const states = new WeakMap<object, RefreshState>();
  * then on, and answers the next call as if there were none, with no error: that says nothing of the visitor.
  */
 export const hasLostSession = (client: SupabaseClient): boolean => states.get(client)?.transientFailure === true;
-
-interface ErrorBody {
-  code?: unknown;
-  error_code?: unknown;
-  message?: unknown;
-}
-
-// What an answer that is not a 2xx says. The code is in one field or the other, by the version of
-// the API.
-async function errorOf(response: Response): Promise<{ code?: string; message?: string }> {
-  try {
-    const { code, error_code, message }: ErrorBody = await response.clone().json();
-    const text = (value: unknown) => (typeof value === "string" ? value : undefined);
-    return { code: text(code) ?? text(error_code), message: text(message) };
-  } catch {
-    return {}; // Not JSON, or not an object: it is not of Supabase Auth.
-  }
-}
-
-// Whether a renewal answered with a 2xx has a session, by what supabase-js looks for. For one that
-// has none it would drop the session of the cookies, or try again for 30 s.
-async function hasTokens(response: Response): Promise<boolean> {
-  try {
-    const { access_token, refresh_token, expires_in } = await response.clone().json();
-    return Boolean(access_token && refresh_token && expires_in);
-  } catch {
-    return false;
-  }
-}
-
-// Whether Supabase says that a sign-out is done: only with a 204. Any other 2xx is of somebody in between.
-const isDone = ({ status }: Response) => status === 204;
-
-// The refusals of a sign-out supabase-js returns no error for.
-const TAKEN_FOR_DONE = [401, 403, 404];
-
-// The GitHub provider token is what lets whoever holds it act on GitHub as the user. Nothing of
-// this package needs it, so it never reaches the session cookie: it is cut from the answer
-// before supabase-js can store it.
-async function withoutProviderTokens(response: Response): Promise<Response> {
-  let body: unknown;
-  try {
-    body = await response.clone().json();
-  } catch {
-    return response;
-  }
-  if (typeof body !== "object" || body === null) return response;
-  if (!("provider_token" in body) && !("provider_refresh_token" in body)) return response;
-  const { provider_token: _t, provider_refresh_token: _r, ...rest } = body as Record<string, unknown>;
-  const headers = new Headers(response.headers);
-  headers.delete("content-length");
-  headers.delete("content-encoding");
-  headers.delete("transfer-encoding");
-  return new Response(JSON.stringify(rest), {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  });
-}
-
-// The user in the body of an answer, or nothing when it has none.
-async function userIn(response: Response, read = (body: any) => body): Promise<{ id: string } | undefined> {
-  try {
-    const user = read(await response.clone().json());
-    return typeof user?.id === "string" ? user : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// An answer to whose a token is, when it says that or why Supabase refuses it. A 5xx, a 429 or what a gateway answers
-// says nothing of the token, and whoever asks again may know.
-async function aboutToken(response: Response): Promise<Response | undefined> {
-  if (response.status >= 500 || response.status === 429) return undefined;
-  return (await userIn(response)) || (await errorOf(response)).code ? response : undefined;
-}
 
 /** What `guardFetch` may be told besides its time limit. */
 export interface GuardOptions {
@@ -704,24 +499,6 @@ export function guardFetch(
       state.questions.delete(token); // Whatever came of it, the next one asks again.
     }
   };
-}
-
-// The call supabase-js makes to renew a session.
-const refreshRequest = (authUrl: string, apikey: string, refreshToken: string): [url: string, init: RequestInit] => [
-  `${authUrl}token?grant_type=refresh_token`,
-  {
-    method: "POST",
-    headers: { apikey, "content-type": "application/json;charset=UTF-8" },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  },
-];
-
-function refreshTokenOf(init: RequestInit | undefined): string {
-  try {
-    return String(JSON.parse(String(init?.body)).refresh_token);
-  } catch {
-    return "";
-  }
 }
 
 // Whether a session is over when Supabase does not have its refresh token. It deletes one a day after it was used,

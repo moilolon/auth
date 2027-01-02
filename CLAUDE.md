@@ -37,7 +37,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **Layout.** The logic takes what it needs as arguments and does not import `next`:
   `config.ts` (the environment; `readCookieConfig` and `readAddresses` are the parts that need nothing
   of Supabase), `cookies.ts` (cookie options, and the ones of a site's own cookie: `sharedCookieOptions`,
-  `sharedCookieRemovals`), `client.ts` (the Supabase client, the refresh guard and `saysNobody`),
+  `sharedCookieRemovals`), `client.ts` (the Supabase client and the refresh guard), `auth-call.ts` (which call of
+  Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
+  Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the
   other sessions), `keys.ts` (whether Supabase signed a token), `refusal.ts` (what `proxy.ts` tells of a
@@ -52,7 +54,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       with nobody saying that the session is over, `hasLostSession`: supabase-js then answers as if there were none. It
       is never cleared, so that client says `UNKNOWN`, and not `null`, of whatever leaves it with no session later: a
       sign-out, or, from the next call on, Supabase saying that the session is over); claims with no `sub`; an error
-      `saysNobody` knows, by its code (`NOBODY_CODES` in `client.ts`: the ones of `OVER`, `validation_failed` and
+      `saysNobody` knows, by its code (`NOBODY_CODES` in `answers.ts`: the ones of `OVER`, `validation_failed` and
       `bad_jwt`) or by the name supabase-js gives it (`AuthInvalidJwtError`; `AuthSessionMissingError`, which is how
       `session_not_found` comes, with no code), never by its status; and what `getClaims` throws for a token whose `alg`
       is not the one of its key (`isWrongAlg`, by the message of supabase-js or of Node.js); and, for that request, a
@@ -120,7 +122,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   path of a file of Storage: one at `…/files/u1/auth/v1/.well-known/jwks.json` would be the signing keys of the whole
   process, and who wrote it anybody they liked. The same goes for the user, the token endpoint (a file with a session
   would be a sign-in) and the sign-out. `SUPABASE_URL` may have a path or end in a slash.
-- **Time limit** (`client.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site to a client asks
+- **Time limit** (`client.ts` and `within.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site to a client asks
   (the signing keys, the refresh, `GET /auth/v1/user`, what a visit asks about other sessions) shares one
   deadline (`sharing`, `left`), from the first thing it does; no call has a limit of its own, and with no
   time left nothing is sent (`askWithin`). The body counts. A refresh that times out is a network error
