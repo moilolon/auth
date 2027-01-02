@@ -38,7 +38,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `config.ts` (the environment; `readCookieConfig` and `readAddresses` are the parts that need nothing
   of Supabase), `cookies.ts` (cookie options, and the ones of a site's own cookie: `sharedCookieOptions`,
   `sharedCookieRemovals`), `client.ts` (the Supabase client), `state.ts` (what one client knows
-  of its session: what Supabase answered it, and who signed in with it; and `hasLostSession`),
+  of its session: what Supabase answered it, and who signed in with it; `hasLostSession`; and `SharedState`, what the
+  parts of that client share),
   `guard.ts` (the refresh guard: the `fetch` of that client), `auth-call.ts` (which call of
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
