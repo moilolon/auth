@@ -44,18 +44,19 @@ import type { turnsOf } from "./turns.ts";
 import { askWithin, fetchWithin, msUntil } from "./within.ts";
 
 /**
- * What chooses the session one client reads, and what asks Supabase about a token of the others, over what its parts
- * share. What is taken from the object here is set when the client is made and never again; the rest is read from it at
- * each call.
+ * What chooses the session one client reads, and what asks Supabase about a token of the others. It works on what the
+ * parts of that client share: what is taken from the object here is set when the client is made and never again, and
+ * the rest is read from it at each call.
  */
 export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>, browser: ReturnType<typeof browserOf>) {
   const { config, url, authUrl, base, store, state, skipRenewal, told, onlyItsSession, timeoutMs, isSigned, loadKeys } = shared;
   const { left, sharing, by } = turns;
   const { isSession, lists } = browser;
 
-  // Then the one read is the last copy issued, as when all need a renewal (`choose`): an older one with a token still
-  // good would go back to Supabase two renewals behind, or over the newest. Not in a sign-out, which asks for all of them
-  // (but with the scope `others`, which reads one).
+  // While `refreshSession()` or `updateUser()` is on its way (`givingBack`), the one read is the last copy issued, as
+  // when all need a renewal (`choose`): an older one with a token still good would go back to Supabase two renewals
+  // behind, or over the newest. Not in a sign-out, which asks for all of them (but with the scope `others`, which reads
+  // one).
   const readsLast = () => shared.givingBack > 0 && !shared.signingOut;
 
   // Only a visit goes by what `proxy.ts` said. A sign-out asks again, as a session is ended only with a token Supabase

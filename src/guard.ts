@@ -82,8 +82,8 @@ export function guardFetch(
     }
     return keys.then((response) => response.clone());
   }
-  // A session Supabase gives is for every host when its cookie is, and `choose` needs to know. The mark goes
-  // before the tokens, in their chunk: at the end, a mix of chunks would give it to another one.
+  // A session Supabase gives is for every host when its cookie is, and `choose` (`choose.ts`) needs to know.
+  // The mark goes before the tokens, in their chunk: at the end, a mix of chunks would give it to another one.
   const marked = <T extends object>(session: T): T => (isOfDomain() ? { of_domain: true, ...session } : session);
 
   async function failing(answer: Response, asked?: StoredSession): Promise<Response> {

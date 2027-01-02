@@ -37,17 +37,6 @@ export function signOutOf(shared: SharedState, turns: ReturnType<typeof turnsOf>
   const { ofThisProject, seen, write } = browser;
   const { getAll, isSignedBy, isSignedNow, signedOutIn } = choose;
 
-  // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
-  // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
-  // the network, or if the sign-out itself gets no answer in time, it returns without removing the
-  // session (and the guard drops the removals it did ask for): the visitor would stay signed in.
-  // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
-  // of a session renewed on the way too, which may have other names (one cookie, or chunks).
-  // supabase-js revokes the one session it reads. All the others the request has seen (`seen`) are
-  // revoked too, each by a client of its own that holds nothing else. None is left out for what its
-  // token or another one says (that it was renewed, that it expired): a forged cookie could say it of
-  // a session that is still valid.
-
   // A client that holds one session and nothing else.
   function clientOf(session: StoredSession, own: ClientDeps): SessionClient {
     const cookie = { name: sessionCookieName(url), value: cookieValueOf(session) };
@@ -89,6 +78,16 @@ export function signOutOf(shared: SharedState, turns: ReturnType<typeof turnsOf>
     }));
     return { error: error ?? ofLate.find((one) => one.error)?.error ?? null };
   }
+  // A sign-out always clears the cookies, the PKCE verifiers of a sign-in left halfway too. With an
+  // expired access token supabase-js refreshes first, and if that refresh fails for a 429, a 5xx or
+  // the network, or if the sign-out itself gets no answer in time, it returns without removing the
+  // session (and the guard drops the removals it did ask for): the visitor would stay signed in.
+  // So whatever signOut did, the removals are written here, past the guard. They cover the cookies
+  // of a session renewed on the way too, which may have other names (one cookie, or chunks).
+  // supabase-js revokes the one session it reads. All the others the request has seen (`seen`) are
+  // revoked too, each by a client of its own that holds nothing else. None is left out for what its
+  // token or another one says (that it was renewed, that it expired): a forged cookie could say it of
+  // a session that is still valid.
   async function signOutOfAll(...args: Parameters<SignOut>): ReturnType<SignOut> {
     // `others` signs out the other sessions and keeps this one: its cookie stays.
     if (onlyItsSession) return signOut(...args);
@@ -191,13 +190,15 @@ export function signOutOf(shared: SharedState, turns: ReturnType<typeof turnsOf>
       // renewed, the refresh token of another would be two behind.
       const apart = !canAsk ? [] : asked.filter(({ session, error, state: its }) =>
         session && session !== read && error && !its.asked && its.transientFailure && !endedIn(asked, session)).map(({ session }) => session!);
-      // Of those Supabase did not sign, only the first `MAX_OTHER_SESSIONS` asked for have a second try, of either kind (but for the newer copy of the one read, below).
+      // Of those Supabase did not sign, only the first `MAX_OTHER_SESSIONS` asked for have a second try, of either kind
+      // (but for the newer copy of the one read, below).
       const others = apart.filter((one) => (one.id === undefined || one.id !== read?.id) && !oneTry.has(one)).filter(({ id }, i, all) => id === undefined || all.findIndex((other) => other.id === id) === i);
-      // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that
-      // one, as it may say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end the session before the newer copy signs out. Only a copy Supabase
-      // signed, by the keys the process has, as one that nobody signed may say to be the newer. With no keys the first
-      // one is taken at its word and they are asked for: if they come and say that Supabase did not sign it, the one
-      // read is asked for then, beside it. And in any case after it, when that try did not end the session either.
+      // Of the session read, only a copy issued after the one read (any, when Supabase did not sign that one, as it may
+      // say anything), and that one goes in its place: the refresh token read may be two behind by now, and would end
+      // the session before the newer copy signs out. Only a copy Supabase signed, by the keys the process has, as one
+      // that nobody signed may say to be the newer. With no keys the first one is taken at its word and they are asked
+      // for: if they come and say that Supabase did not sign it, the one read is asked for then, beside it. And in any
+      // case after it, when that try did not end the session either.
       const issue = issueOf(read ? [read, ...apart.filter(({ id }) => id === read.id)] : []);
       const after = read?.id === undefined ? [] : apart.filter((one) => one.id === read.id && (isReadForged || issue(one) > issue(read)));
       const isUnknown = after.length > 0 && !hasKeys(url);

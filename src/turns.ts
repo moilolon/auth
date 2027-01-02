@@ -6,13 +6,13 @@ import { msUntil } from "./within.ts";
 type Auth = SupabaseClient["auth"];
 type Entered = ReturnType<Auth["setSession"]>;
 
-// By their names, as the turn is given when they are called: what they ask (`authCall`) comes later, and
-// nothing says then whose call it is of. A test calls all that supabase-js has, and goes by what they ask.
+// By their names, as the turn is given when they are called: what they ask (`authCall` in `auth-call.ts`) comes later,
+// and nothing says then whose call it is of. A test calls all that supabase-js has, and goes by what they ask.
 export const isSignIn = (name: string) => /^(signIn|signUp$|exchangeCodeForSession$|linkIdentity|setSession$|verify|challengeAndVerify$)/.test(name);
 
 /**
- * The time limit and the turns of one client, over what its parts share. What is taken from the object here is set when
- * the client is made and never again; the rest is read from it at each call.
+ * The time limit and the turns of one client. It works on what the parts of that client share: what is taken from the
+ * object here is set when the client is made and never again, and the rest is read from it at each call.
  */
 export function turnsOf(shared: SharedState) {
   const { config, state, timeoutMs } = shared;
@@ -49,8 +49,8 @@ export function turnsOf(shared: SharedState) {
     shared.writing = shared.writing ? shared.writing.then(run, run) : run();
     return shared.writing;
   }
-  // And when Supabase refuses it, the renewal, which waited for that answer, is written after: the route would
-  // answer without the token it gave.
+  // A sign-in returns once all that the client is writing is written (`saving`). And when Supabase refuses it, the
+  // renewal, which waited for that answer, is written after: the route would answer without the token it gave.
   async function saved<T>(answer: Promise<T>): Promise<T> {
     const result = await answer;
     if (state.unwritten) await by(state.unwritten.done, performance.now() + timeoutMs);

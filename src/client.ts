@@ -4,12 +4,7 @@ import { authCall, hasTimeLimit, requestUrl } from "./auth-call.ts";
 import { browserOf, isRemoval } from "./browser.ts";
 import { chooseOf } from "./choose.ts";
 import { authUrlOf, type AuthConfig } from "./config.ts";
-import {
-  cookieOptions,
-  hostOnlyName,
-  isKeptCookie,
-  signedInCookieName,
-} from "./cookies.ts";
+import { cookieOptions, hostOnlyName, isKeptCookie, signedInCookieName } from "./cookies.ts";
 import { guardFetch } from "./guard.ts";
 import { hasKeyOf, hasKeys, knownKeys, namesKey, rememberKeys, signatureChecker } from "./keys.ts";
 import { isUnexpired, lastsLongest, MARGIN_MS, MAX_OTHER_SESSIONS, MAX_SESSIONS } from "./rank.ts";
@@ -64,7 +59,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     loadKeys: () => loadKeys(),
     supabaseSignOut: (...args) => supabaseSignOut(...args),
     supabaseSetSession: (session) => setSession.call(client.auth, session),
-    // Its removals are then the ones the sign-out writes at the end.
+    // A sign-out with the scope local or global is on its way: no removal is written but the ones it writes at the end.
     signingOut: false,
     // How many sign-outs of this client are on their way.
     leavingNow: 0,
@@ -77,7 +72,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // How many calls of the site are on their way that send the refresh token of the session read, or write that session
     // again, whatever its token: `refreshSession()` and `updateUser()`.
     givingBack: 0,
-    // Every copy of a session with an access token that `choose` saw in the browser.
+    // Every copy of a session with an access token that `choose` (`choose.ts`) saw in the browser.
     seenCopies: [],
     // What supabase-js read last: its writes are what changes from there.
     given: [],
@@ -85,13 +80,16 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // what is renewed goes on in that one, and the hosts that read the other keep it.
     isApart: false,
     // All that a call of the site to this client asks Supabase shares one time limit, from the first thing it does.
-    // With several calls of the site at once, that of the last one (`isNew`): what another has used is not its own.
-    // A sign-out has a second one once it has renewed the token: it is what ends the session. What has no limit,
-    // as a sign-in or a data query, takes no part in it: it would use up the one of the rest.
+    // With several calls of the site at once, that of the last one (`isNew` of `sharing`, in `turns.ts`): what another
+    // has used is not its own. A sign-out has a second one once it has renewed the token: it is what ends the session.
+    // What has no limit, as a sign-in or a data query, takes no part in it: it would use up the one of the rest.
     doing: 0,
     deadline: 0,
+    // What Supabase says of each access token this client asks it about, by that token: once for each (`askAbout` in
+    // `choose.ts`).
     asked: new Map(),
-    // supabase-js reads them several times in each call: the answer is the same while they are.
+    // What `getAll` (`choose.ts`) chose from last: the cookies, and what else the choice goes by. supabase-js reads
+    // them several times in each call: the answer is the same while that is.
     chosenFrom: "",
     // The sessions somebody signed in with that a sign-out ends and removes the cookies of. One it no longer waited for may
     // be on its way to the browser, which would show it, over as it is.
@@ -105,6 +103,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // supabase-js saves the new session for that one, and the call that signs in finds nothing left to write: it would
     // return first, and the route answer without the cookies of the others.
     saving: undefined,
+    // Every sign-in and every sign-out of this client, in the order they were called, also once they have ended
+    // (`after` in `turns.ts`).
     entering: [],
     leaving: [],
   };
@@ -116,6 +116,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const { getAll, toldOf, isNever, goOnWithAnother, goOnWithNewest, askAbout, isSignedNow } = choose;
   const { settling, afterWriting, isOutdated, ofHostAlone } = settleOf(shared, turns, browser, choose);
   const { signOutInTurn } = signOutOf(shared, turns, browser, choose);
+  // While `call` is on its way, the session read is the last copy issued (`readsLast` in `choose.ts`).
   function readingLast<T>(call: () => Promise<T>): Promise<T> {
     shared.givingBack += 1;
     const answer = call();
@@ -307,8 +308,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const updateUser = auth.updateUser.bind(auth);
   if (!onlyItsSession) auth.updateUser = (...args) => readingLast(() => updateUser(...args));
   const supabaseSignOut = client.auth.signOut.bind(client.auth);
-  type SignOut = typeof supabaseSignOut;
-  client.auth.signOut = (...args: Parameters<SignOut>) => {
+  // What it does is in `sign-out.ts`: here it gets its turn, as the sign-ins do above.
+  client.auth.signOut = (...args) => {
     shared.hasToSignOut = true;
     return after(shared.entering, timeoutMs, shared.leaving, () => sharing(() => signOutInTurn(...args), true));
   };

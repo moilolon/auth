@@ -36,7 +36,8 @@ export const GONE = OVER.filter((code) => code !== "refresh_token_already_used")
 const NOBODY_NAMES = ["AuthInvalidJwtError", "AuthSessionMissingError"];
 
 // The codes of Supabase that say there is nobody: the ones for which a visit drops the session it read (`OVER`, and
-// `validation_failed` to its renewal, `isNever` in `askToRenew`) and `bad_jwt`, its answer about a token that is not good.
+// `validation_failed` to its renewal, `isNever` in `askToRenew`, in `guard.ts`) and `bad_jwt`, its answer about a token
+// that is not good.
 const NOBODY_CODES = [...OVER, "validation_failed", "bad_jwt"];
 
 /**
