@@ -622,7 +622,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   of the longest access token it found, an hour at least and a week at most (`lifeOf`). A visit still running may
   write its cookies after the sign-out, and its access token would be good until it ran out. So when the session read
   is one of those, or a copy of it that would take the place of the one read, and that token is still good, the visit
-  asks Supabase (not after a renewal that hung, `skipRenewal`, which leaves no time to): if it is over, the visitor is
+  asks Supabase (not in a client the page makes once `proxy.ts` has run out of time, `skipRenewal`: under `UNREACHABLE_HEADER`
+  only `getSession`, `getVisitor`, `requireRole` and `sessionOf` answer without it): if it is over, the visitor is
   nobody and the cookies are removed; if
   not, everything goes on as before. **A planted one signs nobody out:** it makes each client of a visit
   ask once more, makes the visit not fall back to a session it names and, while Supabase does not
@@ -882,6 +883,10 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       stay signed in. Since 0.2.4 also when Supabase had refused the renewal of the local one, which until 0.2.3 failed and
       left the session for the one of everywhere to end them all with. An error there would close it, and would be false for
       everybody with no other session. A site that wants the person out of everywhere calls `signOut()` once, with `global`.
+    - **A sign-out of the others (`others`) from a session a sign-out of this browser left the id of,** while Supabase does
+      not say whether it is over: the client has no session for that request, so nothing is asked for, the other sessions
+      stay valid and the error is `null`. Until 0.3.3 only when the copy read first had a token still good; since 0.3.4
+      with any copy. Not asking first in a sign-out would close it, as its own call says whether the session is over.
     - **An older copy that still serves, when the process has no key that says Supabase signed it:** the signing keys are
       late or older than the token, or the project signs with a secret. Also for `getUser` and a data query, which have no
       session then: only `getClaims` reads that copy. With the newer one run out and its renewal failed, the visitor
