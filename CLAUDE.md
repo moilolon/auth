@@ -85,7 +85,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       `null`. `saysNobody` is for the error of a visit (`getClaims`, `getUser`): to a sign-in `validation_failed` is a
       bad request. `getSession` and `requireRole` do not go through `getVisitor`: their path has the awaits it had.
     - **`saysNobody` is only for the first call of a client that has just been made:** after a renewal that failed,
-      supabase-js says to the next one that there is no session. `readVisitor` is not misled by that.
+      supabase-js says to the next one that there is no session. `readVisitor` is not misled by that:
+      `readVisitor(client)` is `getVisitor()` for a client the site made.
     - **Unknown is not nobody** for a site either: the visitor may have a session, so nothing that depends on there
       being none is done, as a route that says who is signed in, which answers an error (a 503).
     - **`sessionOf(request, response)`**, for a `proxy.ts` that has to know who is visiting after `updateSession`: it
@@ -100,10 +101,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       without `AUTH_COOKIE_DOMAIN`, one. Home did the first with a key of its own in `response.cookies`
       (`<name>!host-only`, the real name in the options), which Next.js loses when it merges with `cookies()`, and left
       it out when the response already held the name; the package always writes both, as for its own cookies. A value
-      set under the name after `removeCookie` stays beside the removal of the host alone: that is a new sign-in.
+      set under the name after `removeCookie` stays beside the removal of the host alone: that is a new sign-in. A
+      cookie written with a `path` of its own is removed with that same one (`{ path }`, `/` by default), or the browser
+      keeps it.
     - **`allowedOrigin(origin)`**: the origin, when `safeNext` takes it and gives back a URL of that same origin, so
       only `https://host` of a listed host (or `http://localhost:port`, listed) written as a browser writes it; `null`
-      for `"null"`, a path, another case or a default port.
+      for `"null"`, a path, another case or a default port. It is for a route that lets those sites read its answer, or
+      takes a form only from them. One that lets them read it always sends `Vary: Origin`, and
+      `Access-Control-Allow-Origin` and `Access-Control-Allow-Credentials: true` only when there is an origin.
     - **`loginUrl(next?)` and `noAccessUrl()`**: what `requireRole` redirects to (`loginRedirectUrl`), by
       `AUTH_LOGIN_URL` and `AUTH_ALLOWED_HOSTS`. Home's marker cookie (`moilolon-session`) is home's own: nothing of
       it is here.
@@ -120,7 +125,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   it left (`…-never`, below) answers for Supabase. Where nothing could be written, or the refresh token was refused as
   used, each client asks once more and gets the same answer, for that hour; a
   sign-out still returns the error, as that session may be there at Supabase. The code is not in `OVER`
-  itself, which is the only list of those answers (`saysNobody` adds it for the error of a visit): other endpoints use it for a bad request. A 401, a 404, a 408, a 422 `hook_timeout`, the
+  itself, which is the only list of those answers (`saysNobody` adds it for the error of a visit): other endpoints use it for a bad request.
+  A 401 (as of a publishable key that is refused), a 404, a 408, a 422 `hook_timeout`, the
   403 of a hook or a ban, or a 200 with no session, keep the cookie as a 429 does: the visitor is
   unknown, not nobody. `REFUSED_HEADER` tells the page that answer, but for a network error, after
   which it tries again. A network error, a 5xx or a 200
@@ -142,7 +148,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   **Sign out with `createRouteClient`:** it removes the session cookies the visitor sent, the ones already written on
   the response and the ones written through `cookies()`. `createClient` removes the ones the visitor sent and the ones
   written through `cookies()`: a session another client wrote on the response stays, and the visitor is still signed
-  in. A cancelled or failed sign-in leaves its PKCE verifiers in the browser, which is why the callback calls
+  in. `signOut()` with no scope is `global`, the default of supabase-js: it signs the person out on every
+  device. A cancelled or failed sign-in leaves its PKCE verifiers in the browser, which is why the callback calls
   `clearVerifiers` however it ended.
 - **A visit leaves the PKCE verifiers** (`setAll` in `client.ts`; since 0.3.5). supabase-js removes all of them with any
   session it drops (each `-flow-<id>-code-verifier`, their index `-flows-code-verifier` and the current one), so a visit
@@ -1227,7 +1234,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   serves it.
 - **Which roles enter** (`requireRoleWith`): what is asked for is made a list before comparing, as
   `"owner".includes("own")` is true and a role called `own` would get in. A session with no role (`null`)
-  never enters, whatever is asked for. An empty list lets nobody in.
+  never enters, whatever is asked for. An empty list lets nobody in. Of a
+  list any one role is enough, and `session.role` says which one the visitor has.
 - Next.js reads `config.matcher` statically, so a site writes its matcher as a literal in
   `proxy.ts`; `authMatcher` returns a list to test it against (the private routes and, by default, the
   sign-in ones and `/api/session`, which `{ authRoutes: false }` leaves out), it cannot be called there.

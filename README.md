@@ -38,15 +38,15 @@ token.
 | `updateSession` | Renews the session from `proxy.ts` |
 | `authMatcher` | Lists the routes `proxy.ts` should run on |
 | `getSession` | The session read from a verified token, or `null` |
-| `requireRole` | The session with that role; anyone else is redirected |
+| `requireRole` | The session with that role; anyone else goes to the sign-in or to «no access» |
 | `getVisitor`, `readVisitor` | As `getSession`, but tells «nobody» from «cannot tell» |
 | `UNKNOWN`, `saysNobody` | The «cannot tell» answer, and whether a Supabase error means «nobody» |
 | `sessionOf` | The session inside `proxy.ts`, after `updateSession` |
-| `clearVerifiers` | Removes the sign-in (PKCE) cookies in the callback |
+| `clearVerifiers` | Removes the temporary cookies of a sign-in, in its callback |
 | `sharedCookieOptions`, `removeCookie` | A cookie of the site's own, for the same hosts as the session |
-| `safeNext`, `allowedHosts`, `allowedOrigin` | Only listed sites, for a return address or an origin |
+| `safeNext`, `allowedHosts`, `allowedOrigin` | Check a return address or an origin against the list of sites |
 | `loginUrl`, `noAccessUrl` | The addresses of the sign-in and of «no access» |
-| `NEXT_HEADER` | Request header `updateSession` fills with the page asked for |
+| `NEXT_HEADER` | The request header where `updateSession` writes the address of the page asked for |
 
 ---
 
@@ -62,14 +62,15 @@ flowchart LR
   S -->|verified token, role| P[The page]
 ```
 
-- The session is a cookie that JavaScript cannot read, and it never holds the GitHub token. With
-  `AUTH_COOKIE_DOMAIN` it belongs to the whole domain.
-- The browser never talks to Supabase. Signing in, coming back and reading data go through each
-  site's server.
-- The role is the claim `user_role` of the token, written by the Supabase project. It is read from
-  a verified token, never from what the cookie says.
+- The session is a cookie that JavaScript cannot read. It never holds the GitHub token.
+- With `AUTH_COOKIE_DOMAIN`, the cookie is for the whole domain.
+- Scripts in a page never call Supabase. Each site's server does.
+- To sign in, `moilolon.com` sends the visitor to GitHub through Supabase. Its server finishes the
+  sign-in when they come back.
+- The role is the claim `user_role` of the session's token. The Supabase project writes it.
+- A site reads the role only after checking the signature of the token.
 - Public pages do not go through the renewal, so they stay static.
-- Signing out removes the cookie and ends the session at Supabase.
+- Signing out removes the cookie and ends the person's sessions at Supabase, on every device.
 
 ### 🔐 What is public
 
@@ -102,8 +103,8 @@ Each site reads its own: set it in the new site and in the one that serves the s
 npm install @moilolon/auth @supabase/ssr @supabase/supabase-js
 ```
 
-Set the variables, then add `proxy.ts`. Write the matcher as a literal, as Next.js requires;
-`authMatcher` gives a list to check it against.
+Set the variables, then add `proxy.ts`. Next.js needs the matcher written out, as here.
+`authMatcher` gives a list to test yours against.
 
 ```ts
 import type { NextRequest } from "next/server";
@@ -144,16 +145,18 @@ Rules for the site:
 - Renew the session in `proxy.ts` only.
 - A route handler that uses `createClient`, `getSession`, `getVisitor` or `requireRole` sets
   `Cache-Control: private, no-store` itself.
-- A route that says who is signed in (`/api/session`) uses `getVisitor()`, which gives a session,
-  `null` or `UNKNOWN`.
-- To let other sites read that answer, allow only an origin `allowedOrigin` accepts, with
-  credentials and `Vary: Origin`.
-- A redirect from `proxy.ts` after `sessionOf(request, response)` keeps the `Set-Cookie` lines of
-  `updateSession`'s response and is `private, no-store`. The page still calls `requireRole`.
-- The sign-in callback calls `clearVerifiers(request, response)`, however the sign-in ended.
-- Write a cookie of your own with `sharedCookieOptions()`, set its `httpOnly` yourself, and remove
-  it with `removeCookie`.
-- Call `loginUrl(next)` and `noAccessUrl()` on the server, with `next` as an absolute URL.
+- A route that says who is signed in (`/api/session`) uses `getVisitor()`. It gives a session,
+  `null` (nobody) or `UNKNOWN` (cannot tell).
+- That route lets another site read its answer only when `allowedOrigin` accepts the `Origin`. It
+  always sends `Vary: Origin`.
+- `proxy.ts` may redirect by what `sessionOf(request, response)` gives. The page still calls
+  `requireRole`.
+- That redirect copies the `Set-Cookie` lines of `updateSession`'s response and is
+  `private, no-store`.
+- The sign-in callback always calls `clearVerifiers(request, response)`.
+- A cookie of your own takes `sharedCookieOptions()`. You say whether it is `httpOnly`.
+- Remove that cookie with `removeCookie`, giving the `path` it was written with.
+- Call `loginUrl(next)` and `noAccessUrl()` on the server. `next` is an absolute URL.
 
 In this repo:
 
