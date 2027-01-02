@@ -1,6 +1,9 @@
 import type { SupabaseClient, AuthError } from "@supabase/supabase-js";
+import type { ClientDeps, CookieStore } from "./client.ts";
+import type { AuthConfig } from "./config.ts";
 import type { Refusal } from "./refusal.ts";
-import { claimsOf, type StoredSession, type TokenClaims } from "./stored-session.ts";
+import { claimsOf, type Cookie, type StoredSession, type TokenClaims } from "./stored-session.ts";
+import type { Fetch } from "./within.ts";
 
 /** A session somebody signed in with, and what Supabase gave. */
 type SignIn = StoredSession & { given: Tokens };
@@ -83,6 +86,54 @@ export interface RefreshState {
 }
 
 export const newRefreshState = (): RefreshState => ({ transientFailure: false, used: new Set(), over: new Set(), never: new Set(), users: new Map(), questions: new Map(), endedTokens: new Set(), done: [], entered: [], renewed: [] });
+
+/** What Supabase says of an access token: whose it is, or the code of its refusal, or nothing. */
+export type About = { user?: string; code?: string };
+
+/** A sign-in or a sign-out of a client that has its turn, or waits for it. */
+export interface Running {
+  /** When its turn came. */
+  began: Promise<number>;
+  done: Promise<void>;
+}
+
+/**
+ * What the parts of one session client share: what it was made with, and what it keeps from one call to another.
+ * `createSessionClient` makes one.
+ */
+export interface SharedState {
+  config: AuthConfig;
+  url: string;
+  authUrl: string;
+  base: Fetch;
+  store: CookieStore;
+  state: RefreshState;
+  deps: ClientDeps;
+  skipRenewal: boolean | "unexpired";
+  told: string | undefined;
+  keysWithRenewal: boolean | undefined;
+  onlyItsSession: boolean;
+  timeoutMs: number;
+  onlyOf: string | undefined;
+  signingOut: boolean;
+  leavingNow: number;
+  isRevoking: boolean;
+  hasToSignOut: boolean;
+  isVisit: boolean;
+  givingBack: number;
+  seenCopies: StoredSession[];
+  given: Cookie[];
+  isApart: boolean;
+  doing: number;
+  deadline: number;
+  asked: Map<string, Promise<About>>;
+  chosenFrom: string;
+  closed: StoredSession[];
+  writing: Promise<void> | undefined;
+  saving: Promise<void> | undefined;
+  entering: Running[];
+  leaving: Running[];
+}
 
 interface Tokens {
   access_token: string;
