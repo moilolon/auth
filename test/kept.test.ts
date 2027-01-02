@@ -1219,6 +1219,44 @@ describe("a session that was signed out", () => {
     }
   });
 
+  // A copy kept with no access token is renewed to be read, and `refreshSession()` then renews it again: the one just
+  // written answers when that fails. No sign-out left its id, so nothing is asked about it.
+  it("is not one that no sign-out left the id of: its newer copy answers for a renewal that failed with no call", async () => {
+    const [ran, other] = [await supabase.issue("b", "expired"), await supabase.issue("c", "live")];
+    const short = await keptCookiesOf({ ...storedSessions([ran.cookies], SUPABASE_URL)[0]!, accessToken: "" }, SUPABASE_URL);
+    for (const marks of [[], [mark("x")]]) for (const fails of [() => json(429, { code: "over_request_rate_limit" }), hang]) {
+      supabase.start([ran, other], "families");
+      const jar = new Map([...marks, { name: `${COOKIE_NAME}-signed-in`, value: "b" }, ...short, ...other.cookies].map(({ name, value }) => [name, value]));
+      const sent = [...jar].map(([name, value]) => ({ name, value }));
+      let renewals = 0;
+      const { client, paths } = clientWith(sent, {
+        store: {
+          getAll: () => [...jar].map(([name, value]) => ({ name, value })),
+          setAll: (list) => list.forEach(({ name, value }) => void (value ? jar.set(name, value) : jar.delete(name))),
+        },
+        answer: (path) => (path === "token" && renewals++ > 0 ? fails() : undefined),
+      });
+      const { value: { data, error } } = await timed(() => client.auth.refreshSession());
+      // The one call is about the session the renewal takes the cookie of.
+      assert.deepEqual([supabase.idOf(data.session?.access_token), error, paths], ["b", null, ["token", "user", "token"]]);
+    }
+  });
+
+  it("is nobody by the newer copy that answers for a renewal that failed, while Supabase does not say", async () => {
+    const [older, newer] = [await supabase.issue("b", "expired", { ago: 4000 }), await supabase.issue("b", "live", { life: 600 })];
+    const sent = [...(await keptCookiesOf(storedSessions([newer.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...older.cookies];
+    for (const fails of [() => json(500, {}), hang]) {
+      const { value, took } = await timed(async () => {
+        await forgetKeys();
+        supabase.start([older, newer], "families");
+        const { client, writes } = clientWith([mark("b"), ...sent], { answer: async (path) => (path.includes("jwks") ? void (await waiting(3000)) : path === "token" ? waiting(4000).then(() => json(429, { code: "over_request_rate_limit" })) : fails()) });
+        return [await readVisitor(client), writes];
+      });
+      assert.deepEqual(value, [UNKNOWN, []]);
+      assert.ok(took <= AUTH_TIMEOUT_MS, `${took} ms`);
+    }
+  });
+
   // Of the next session of the same person. Its token is good: nobody, as nothing of supabase-js says that a call
   // failed. Its token has run out: it is renewed as the one read, and a renewal that fails is unknown.
   it("is over, and Supabase does not say of the next one: nobody, or unknown when a renewal of the next one failed", async () => {

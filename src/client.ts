@@ -74,6 +74,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     givingBack: 0,
     // Every copy of a session with an access token that `choose` (`choose.ts`) saw in the browser.
     seenCopies: [],
+    // The ids of the sessions a sign-out of this browser left, as `choose` read them last.
+    signedOut: [],
     // What supabase-js read last: its writes are what changes from there.
     given: [],
     // The host has a cookie of its own whose chunks are mixed with those of somebody else's for the domain:

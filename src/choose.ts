@@ -122,6 +122,7 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
     const both = [...good, ...kept.filter(({ accessToken }) => accessToken)];
     // Not one of a session that a sign-out of this browser left the id of: nothing here says that it goes on.
     shared.seenCopies = both.filter(({ id }) => id !== undefined && !signedOut.includes(id));
+    shared.signedOut = signedOut;
     const latest = shared.signingOut ? [] : latestIn(all);
     const isIn = (one?: StoredSession) => one?.id !== undefined && latest.includes(one.id);
     const hasLatest = [...both, ...kept].some(isIn);
@@ -400,8 +401,8 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
       if (!(await (isOneLeftOut ? isSignedNow : isSigned)(one.accessToken))) continue;
       isOneLeftOut = isBefore(one) && Boolean(await isSignedNow(read.accessToken));
       if (isOneLeftOut) continue;
-      // `choose` left out of `seenCopies` the sessions a sign-out left the id of: Supabase is asked about one of those.
-      if (!shared.seenCopies.some(({ id }) => id === one.id) && (await isOver(one, left())) !== false) return undefined;
+      // Supabase is asked about a session a sign-out of this browser left the id of, as in `choose`.
+      if (shared.signedOut.includes(one.id!) && (await isOver(one, left())) !== false) return undefined;
       return answerOf(one);
     }
     return undefined;

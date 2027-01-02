@@ -202,6 +202,7 @@ export interface SharedState {
   isVisit: boolean;
   givingBack: number;
   seenCopies: StoredSession[];
+  signedOut: string[];
   given: Cookie[];
   isApart: boolean;
   doing: number;
