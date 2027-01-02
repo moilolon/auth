@@ -133,7 +133,7 @@ export function settleOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
       const isHostKnown = Boolean(state.signedIn || isOwnLast || sentLast?.isOfDomain || isLastBad || isTooLong);
       const isOwnGone = isOwnLast || (isTooLong && !sentLast?.isOfDomain);
       // Nor for the session of the last sign-in, which every host reads. That one leaves its id: a host may
-      // have another in a cookie of its own, which nobody sees here, or be writing it now (`choose`).
+      // have another in a cookie of its own, which nobody sees here, or be writing it now (`choose` in `choose.ts`).
       const goesOn = !state.signedIn && isId(now?.id) && !latest.includes(now.id) && (isOwnGone || (pinned && pinned.user === now.user)) ? now.id : undefined;
       const ofHost = { ...config, cookieDomain: undefined };
       const signedIn = claimsOf(state.signedIn?.access_token ?? "").id;
@@ -238,7 +238,7 @@ export function settleOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
   // person who goes on, and with a token that is still good, as `isOver` says; of the others, it only asks whether
   // they are over, and one whose token has expired is kept with no call.
   // Another host may go on with one of them from a cookie of its own, which nobody sees here. It then
-  // goes on with this one (`goOnWithAnother`), but not if it had ended this one at the same time: so a
+  // goes on with this one (`goOnWithAnother` in `choose.ts`), but not if it had ended this one at the same time: so a
   // session never ends one with a greater id, and of any number of them one is always left.
   async function ending(dropped: StoredSession[], now?: StoredSession): Promise<StoredSession[]> {
     const sessions = dropped.filter(({ accessToken }) => !state.endedTokens.has(accessToken));

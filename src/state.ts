@@ -168,7 +168,7 @@ export interface Running {
 
 /**
  * What the parts of one session client share: what it was made with, and what it keeps from one call to another.
- * `createSessionClient` makes one.
+ * `createSessionClient` makes one, and says there what each one with no comment here is.
  */
 export interface SharedState {
   config: AuthConfig;

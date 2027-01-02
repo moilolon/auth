@@ -9,8 +9,8 @@ const written = new WeakSet<object>();
 export const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
 /**
- * What one client reads and writes of the browser's cookies, over what its parts share. What is taken from the object here
- * is set when the client is made and never again.
+ * What one client reads and writes of the browser's cookies. It works on what the parts of that client share: what is
+ * taken from the object here is set when the client is made and never again.
  */
 export function browserOf(shared: SharedState) {
   const { config, url, store } = shared;

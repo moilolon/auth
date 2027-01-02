@@ -44,9 +44,9 @@ import type { turnsOf } from "./turns.ts";
 import { askWithin, fetchWithin, msUntil } from "./within.ts";
 
 /**
- * What chooses the session one client reads, and what asks Supabase about a token of the others, over what its parts
- * share. What is taken from the object here is set when the client is made and never again; the rest is read from it at
- * each call.
+ * What chooses the session one client reads, and what asks Supabase about a token of the others. It works on what the
+ * parts of that client share: what is taken from the object here is set when the client is made and never again, and
+ * the rest is read from it at each call.
  */
 export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>, browser: ReturnType<typeof browserOf>) {
   const { config, url, authUrl, base, store, state, skipRenewal, told, onlyItsSession, timeoutMs, isSigned, loadKeys } = shared;

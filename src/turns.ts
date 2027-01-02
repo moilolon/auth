@@ -11,8 +11,8 @@ type Entered = ReturnType<Auth["setSession"]>;
 export const isSignIn = (name: string) => /^(signIn|signUp$|exchangeCodeForSession$|linkIdentity|setSession$|verify|challengeAndVerify$)/.test(name);
 
 /**
- * The time limit and the turns of one client, over what its parts share. What is taken from the object here is set when
- * the client is made and never again; the rest is read from it at each call.
+ * The time limit and the turns of one client. It works on what the parts of that client share: what is taken from the
+ * object here is set when the client is made and never again, and the rest is read from it at each call.
  */
 export function turnsOf(shared: SharedState) {
   const { config, state, timeoutMs } = shared;
