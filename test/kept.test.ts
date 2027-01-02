@@ -1161,15 +1161,15 @@ describe("a session that was signed out", () => {
     assert.ok(value.split(".")[0] === "a" && value.length <= 32 * 37, `${value.length}`);
   });
 
-  // The newest copy has run out, so nothing is asked about it, and another has a token still good: a kept one, or
+  // The copy read has run out, so nothing is asked about it, and another has a token still good: a kept one, or
   // an older session cookie of the same name. Under a cookie Supabase did not sign, too.
   const others = async () => {
-    const [newest, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
+    const [ran, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
     const forged = forge(await supabase.issue("f", "live"), 1000);
     const beside = await supabase.issue("t", "live", { user: SOMEONE_ELSE });
     return {
-      "a kept copy": [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...newest.cookies],
-      "an older session cookie": [...copy.cookies, ...newest.cookies],
+      "a kept copy": [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...ran.cookies],
+      "an older session cookie": [...copy.cookies, ...ran.cookies],
       // With another person's session beside them, or a forged cookie alone is read as it is.
       "a copy under a forged cookie": [...beside.cookies, ...copy.cookies, ...forged],
     };
@@ -1193,8 +1193,8 @@ describe("a session that was signed out", () => {
   });
 
   it("is read by another copy with a good token when Supabase says it is still valid, with that one call", async () => {
-    const [newest, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
-    const sent = [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...newest.cookies];
+    const [ran, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
+    const sent = [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...ran.cookies];
     const { who, paths, writes } = await visit([mark("b"), ...sent], { known: [copy] });
     assert.deepEqual([who, paths, writes], ["b", ["user"], []]);
     // With no such id, or the id of another session, nothing is asked.
