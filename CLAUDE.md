@@ -40,6 +40,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `sharedCookieRemovals`), `client.ts` (the Supabase client and the refresh guard), `auth-call.ts` (which call of
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
+  `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the
   other sessions), `keys.ts` (whether Supabase signed a token), `refusal.ts` (what `proxy.ts` tells of a
@@ -1043,9 +1044,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `older-copy-proxy` has what `proxy.ts` tells the page when only an older copy answers.
 - **The simulator** (`test/sim/`). It makes random sign-outs and visits of one client from seeds, runs each on two trees
   of the package and prints the rows that differ. It runs thousands of orders of copies, refusals and times that no
-  suite names, so a change to `src/client.ts` that is to change nothing is checked with it against `main`. It is no
-  test: its files are not `*.test.ts`, so neither `npm test` nor the GitHub checks run it, as it takes minutes; `npm
-  test` only checks its types.
+  suite names, so a change to `src/client.ts`, or to a module taken out of it, that is to change nothing is checked
+  with it against `main`. It is no test: its files are not `*.test.ts`, so neither `npm test` nor the GitHub checks run
+  it, as it takes minutes; `npm test` only checks its types.
     - **To compare two trees:** `npm run sim -- <family> <first seed> <how many> <tree> <other tree>` (`compare.ts`), as
       `npm run sim -- two-any 1 3000 ../main .`. The first tree is the one the other is compared with. It ends with 0
       when no row differs, with 1 when some do and with 2 when it could not run. It prints how many rows differ in each
