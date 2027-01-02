@@ -40,12 +40,14 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `sharedCookieRemovals`), `client.ts` (the Supabase client), `turns.ts` (the time limit all that a call
   of the site asks shares, and the turns of the writes, the sign-ins and the sign-outs of one client: `turnsOf`),
   `state.ts` (what one client knows of its session: what Supabase answered it, and who signed in with it;
-  `hasLostSession`; and `SharedState`, what the parts of that client share),
+  `hasLostSession`; `SharedState`, what the parts of that client share; and the types a client is made with, which
+  `client.ts` exports again),
   `guard.ts` (the refresh guard: the `fetch` of that client), `auth-call.ts` (which call of
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
   `browser.ts` (what one client reads and writes of the browser's cookies: `browserOf`),
   `choose.ts` (which session a client reads, and what it asks Supabase about a token: `chooseOf`),
+  `settle.ts` (what settles the cookies once Supabase has answered or a session is over: `settleOf`),
   `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the

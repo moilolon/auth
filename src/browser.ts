@@ -1,6 +1,5 @@
-import type { CookieToSet } from "./client.ts";
 import { isKeptCookie, isSessionCookie, isVerifierCookie, neverCookieName, personCookieName, signedInCookieName } from "./cookies.ts";
-import type { SharedState } from "./state.ts";
+import type { CookieToSet, SharedState } from "./state.ts";
 import type { Cookie } from "./stored-session.ts";
 
 // What a client has written the session cookies on. The sessions the browser sent are dealt with by
