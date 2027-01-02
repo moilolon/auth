@@ -149,8 +149,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the scope `local` or `global`, a newer flow (which writes over the current one and evicts the oldest of five, but
       for one started on a client whose session was dropped: *The limits that stay*), or the 400 days of its cookie, as
       in a browser that had no session.
-  @supabase/ssr gives the cache headers with its first write only, which may be one of those left out: they are kept for
-  the next one (`heldHeaders`).
+- **A response that sets or removes a session cookie is never cacheable** (`setAll` in `client.ts`). @supabase/ssr gives
+  the cache headers (`no-store` and the rest) with its first write only, and that one may write nothing here: every
+  removal in it left out, or a renewal of the session before a sign-in. They are then kept (`heldHeaders`, of that client
+  alone) and go with whatever it writes next. A response no cookie is written on gets none. A sign-out writes its
+  removals with a `Cache-Control: no-store` of its own. A store that cannot set headers gets none: `createClient`, which
+  writes through `cookies()`.
 - **A call of Supabase Auth is known by its whole address** (`authCall`, with `authUrlOf` of `config.ts`), never by how it
   ends or by a part of it. supabase-js sends everything through the `fetch` of the client, and a visitor may choose the
   path of a file of Storage: one at `…/files/u1/auth/v1/.well-known/jwks.json` would be the signing keys of the whole
@@ -1105,6 +1109,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `require-role` has nobody against unknown for each answer home told apart, `getVisitor`, `sessionOf` and the two
   addresses; `cookies` the options and the removals of a site's own cookie, line by line as home wrote them; `safe-next`
   the origins. `auth-calls` has which calls are of Supabase Auth, with files of Storage at paths like theirs.
+  `cache-headers` has the responses whose first write of cookies wrote nothing.
   `visit-limits` has what closes or narrows each limit of a visit since 0.3.3, and what has to stay as it was.
   `older-copy-proxy` has what `proxy.ts` tells the page when only an older copy answers.
 - **The simulator** (`test/sim/`). It makes random sign-outs and visits of one client from seeds, runs each on two trees
