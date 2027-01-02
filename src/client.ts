@@ -20,6 +20,7 @@ import {
 import { guardFetch } from "./guard.ts";
 import { hasKeyOf, hasKeys, knownKeys, namesKey, rememberKeys, signatureChecker } from "./keys.ts";
 import { isAsGiven, issueOf, isUnexpired, lastsLongest, lifeOf, MARGIN_MS, MAX_OTHER_SESSIONS, MAX_SESSIONS, MAX_SIGNED_OUT_LENGTH, needsRenewal, newestFirst, PATIENCE, sorted } from "./rank.ts";
+import { settleOf } from "./settle.ts";
 import { newRefreshState, states, type ClientDeps, type CookieStore, type CookieToSet, type RefreshState, type SessionClient, type SharedState } from "./state.ts";
 import {
   cookieValueOf,
@@ -34,7 +35,6 @@ import {
   type StoredSession,
   type TokenClaims,
 } from "./stored-session.ts";
-import { settleOf } from "./settle.ts";
 import { isSignIn, turnsOf } from "./turns.ts";
 import { AUTH_TIMEOUT_MS } from "./within.ts";
 
