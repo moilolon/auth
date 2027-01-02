@@ -31,9 +31,9 @@ import type { turnsOf } from "./turns.ts";
 import { msUntil } from "./within.ts";
 
 /**
- * What settles the browser's cookies once Supabase has answered one client, or a session is over, over what its parts
- * share. What is taken from the object here is set when the client is made and never again; the rest is read from it at
- * each call.
+ * What settles the browser's cookies once Supabase has answered one client or a session is over. It works on what the
+ * parts of that client share: what is taken from the object here is set when the client is made and never again, and
+ * the rest is read from it at each call.
  */
 export function settleOf(shared: SharedState, turns: ReturnType<typeof turnsOf>, browser: ReturnType<typeof browserOf>, choose: ReturnType<typeof chooseOf>) {
   const { config, url, store, state, onlyItsSession, timeoutMs } = shared;
