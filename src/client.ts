@@ -166,11 +166,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     onlyItsSession,
     timeoutMs,
     onlyOf,
+    another: createSessionClient,
     // They are made below, from this object: each is looked up when it is called.
     isSigned: (token) => isSigned(token),
     loadKeys: () => loadKeys(),
     supabaseSignOut: (...args) => supabaseSignOut(...args),
-    another: createSessionClient,
     supabaseSetSession: (session) => setSession.call(client.auth, session),
     // Its removals are then the ones the sign-out writes at the end.
     signingOut: false,

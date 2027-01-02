@@ -119,7 +119,7 @@ export interface SharedState {
   isSigned: (token: string) => Promise<boolean | undefined>;
   /** Asks for those keys. */
   loadKeys: () => Promise<unknown>;
-  /** The `signOut` of supabase-js, which ends the session it reads and no other. */
+  /** The `signOut` of supabase-js, before this package wraps it: it asks with the session it reads, and with no other. */
   supabaseSignOut: SupabaseClient["auth"]["signOut"];
   /** The `setSession` of supabase-js, before this package wraps it. */
   supabaseSetSession: SupabaseClient["auth"]["setSession"];
