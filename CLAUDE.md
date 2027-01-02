@@ -48,6 +48,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `browser.ts` (what one client reads and writes of the browser's cookies: `browserOf`),
   `choose.ts` (which session a client reads, and what it asks Supabase about a token: `chooseOf`),
   `settle.ts` (what settles the cookies once Supabase has answered or a session is over: `settleOf`),
+  `sign-out.ts` (what a sign-out asks for, in which order, and what it returns and removes: `signOutOf`),
   `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the
