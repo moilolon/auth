@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it, mock } from "node:test";
 import { AUTH_TIMEOUT_MS, MAX_OTHER_SESSIONS, MAX_SESSIONS } from "../src/client.ts";
+import { readVisitor, UNKNOWN } from "../src/session.ts";
 import { lengthOf, MAX_KEPT_LENGTH } from "../src/keep.ts";
 import { cookieValueOf, keptCookiesOf, keptSessions, storedSessions, type Cookie } from "../src/stored-session.ts";
 import { COOKIE_NAME, cookiesOf, forge, forgetKeys, giveKeys, hang, json, standStill, SUPABASE_URL, timed, waiting, type HeldSession, type TestKey } from "./helpers.ts";
@@ -1158,6 +1159,84 @@ describe("a session that was signed out", () => {
     await client.auth.signOut();
     const value = writes.find(({ name, value }) => name === SIGNED_OUT && value)?.value ?? "";
     assert.ok(value.split(".")[0] === "a" && value.length <= 32 * 37, `${value.length}`);
+  });
+
+  // The newest copy has run out, so nothing is asked about it, and another has a token still good: a kept one, or
+  // an older session cookie of the same name. Under a cookie Supabase did not sign, too.
+  const others = async () => {
+    const [newest, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
+    const forged = forge(await supabase.issue("f", "live"), 1000);
+    const beside = await supabase.issue("t", "live", { user: SOMEONE_ELSE });
+    return {
+      "a kept copy": [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...newest.cookies],
+      "an older session cookie": [...copy.cookies, ...newest.cookies],
+      // With another person's session beside them, or a forged cookie alone is read as it is.
+      "a copy under a forged cookie": [...beside.cookies, ...copy.cookies, ...forged],
+    };
+  };
+  const sessionWritten = (writes: Cookie[]) => writes.findLast(({ name }) => name === COOKIE_NAME)?.value;
+
+  it("is nobody by another copy with a good token, and its cookies are removed once Supabase says it is over", async () => {
+    for (const [what, sent] of Object.entries(await others())) {
+      const { who, paths, writes } = await visit([mark("b"), ...sent], { known: [] });
+      // The removal takes the other cookies too, which are asked about: two more beside a forged one.
+      const calls = what === "a copy under a forged cookie" ? ["user", "user", "user"] : ["user"];
+      assert.deepEqual([who, paths, sessionWritten(writes)], [undefined, calls, ""], what);
+    }
+  });
+
+  it("is nobody by another copy with a good token, and its cookies stay, while Supabase does not say", async () => {
+    for (const [what, sent] of Object.entries(await others())) for (const fails of [() => json(500, {}), hang]) {
+      const { who, writes } = await visit([mark("b"), ...sent], { known: [], answer: (path) => (path === "user" ? fails() : undefined) });
+      assert.deepEqual([who, writes], [undefined, []], what);
+    }
+  });
+
+  it("is read by another copy with a good token when Supabase says it is still valid, with that one call", async () => {
+    const [newest, copy] = [await supabase.issue("b", "expired", { ago: 10, life: 600 }), await supabase.issue("b", "live", { life: 400 })];
+    const sent = [...(await keptCookiesOf(storedSessions([copy.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...newest.cookies];
+    const { who, paths, writes } = await visit([mark("b"), ...sent], { known: [copy] });
+    assert.deepEqual([who, paths, writes], ["b", ["user"], []]);
+    // With no such id, or the id of another session, nothing is asked.
+    for (const cookies of [sent, [mark("x"), ...sent]]) {
+      const other = await visit(cookies, { known: [copy] });
+      assert.deepEqual([other.who, other.paths], ["b", []]);
+    }
+  });
+
+  // The older copy is sent, as the keys come too late to choose, and its renewal is refused once they are here.
+  it("is nobody by the newer copy that answers for a renewal that failed, when Supabase says it is over", async () => {
+    const [older, newer] = [await supabase.issue("b", "expired", { ago: 4000 }), await supabase.issue("b", "live", { life: 600 })];
+    const sent = [...(await keptCookiesOf(storedSessions([newer.cookies], SUPABASE_URL)[0]!, SUPABASE_URL)), ...older.cookies];
+    for (const [known, who] of [[[], undefined], [[older, newer], "b"]] as const) {
+      const { value } = await timed(async () => {
+        await forgetKeys();
+        supabase.start([...known], "families");
+        const { client } = clientWith([mark("b"), ...sent], { answer: async (path) => (path.includes("jwks") ? void (await waiting(3000)) : path === "token" ? waiting(1000).then(() => json(429, { code: "over_request_rate_limit" })) : undefined) });
+        return (await client.auth.getClaims()).data?.claims.session_id;
+      });
+      assert.equal(value, who);
+    }
+  });
+
+  // Of the next session of the same person. Its token is good: nobody, as nothing of supabase-js says that a call
+  // failed. Its token has run out: it is renewed as the one read, and a renewal that fails is unknown.
+  it("is over, and Supabase does not say of the next one: nobody, or unknown when a renewal of the next one failed", async () => {
+    const cases = [
+      [await supabase.issue("n", "live", { life: 2000 }), (path: string) => (path === "user" ? "n" : undefined), null],
+      [await supabase.issue("n", "expired"), (path: string) => (path === "token" ? "n" : undefined), UNKNOWN],
+    ] as const;
+    for (const [next, isOfNext, expected] of cases) {
+      supabase.start([next], "families");
+      const kept = await keptCookiesOf(storedSessions([next.cookies], SUPABASE_URL)[0]!, SUPABASE_URL);
+      const { client } = clientWith([mark("b"), ...kept, ...(await supabase.issue("b", "live")).cookies], {
+        fetch: async (input, init) =>
+          (isOfNext(String(input).includes("/token") ? "token" : String(input).split("/").at(-1)!) && supabase.sessionOf(init) === "n"
+            ? json(500, {})
+            : supabase.fetch(input, init)),
+      });
+      assert.equal(await readVisitor(client), expected);
+    }
   });
 
   it("gives way to one somebody signed in with later", async () => {

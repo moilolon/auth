@@ -78,8 +78,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       `bad_jwt`) or by the name supabase-js gives it (`AuthInvalidJwtError`; `AuthSessionMissingError`, which is how
       `session_not_found` comes, with no code), never by its status; and what `getClaims` throws for a token whose `alg`
       is not the one of its key (`isWrongAlg`, by the message of supabase-js or of Node.js); and, for that request, a
-      session with a token still good that a sign-out of this browser left noted as ended, while Supabase does not say
-      whether it is. Any other error, and anything else it throws (signing keys that are no list, a broken key), is
+      session with a token still good, in whichever copy, that a sign-out of this browser left noted as ended, while
+      Supabase does not say whether it is (or, when it is over, does not say of another one of the same person with a
+      token still good). Any other error, and anything else it throws (signing keys that are no list, a broken key), is
       unknown. `getVisitor` answers `UNKNOWN` under `UNREACHABLE_HEADER` without a call, where `getSession` answers
       `null`. `saysNobody` is for the error of a visit (`getClaims`, `getUser`): to a sign-in `validation_failed` is a
       bad request. `getSession` and `requireRole` do not go through `getVisitor`: their path has the awaits it had.
@@ -425,8 +426,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       without it, so that every visit reads the same. If its chunks are of two people, the host goes on
       with its own, which it knows by the other one having the mark, and writes it for itself alone
       (`isApart`), or with the one of the domain.
-    - **When a sign-out left its id** (`…-signed-out`, below), Supabase is asked. If it is over, the next
-      one of the same person is read, as below, or nobody.
+    - **When a sign-out left its id** (`…-signed-out`, below) and a token of it is still good, Supabase is asked:
+      about the one read, and also about a copy that would take its place, when the one read has run out or is a
+      cookie Supabase did not sign. If it is over, the next one of the same person is read, as below, or nobody.
   A copy or another cookie only takes the place of the last one if Supabase signed its token
   (`signatureChecker`, with no call for each token). It is not done with `skipRenewal`, whose time is
   spent: then only the ids of the last sign-in and of the person cookie count. When the project signs with
@@ -436,7 +438,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   visitor would change accounts and not know. First the one whose token runs out last (`nextOf`), in
   its newest copy: one with a token still good is asked about (`GET /auth/v1/user`), as the person may have
   signed out everywhere from another device, and an expired one is renewed; when it is over too, the next. When
-  Supabase does not say, the visitor is unknown for that request and the cookies stay.
+  Supabase does not say, the cookies stay and that request has no session. It is unknown when a renewal failed, the
+  one of the next session or the one that said that the one read is over. It is nobody (`null`) when nothing was
+  renewed: the one read was asked about because of `…-signed-out`, and so was the next one, whose token is still
+  good.
+- **A newer copy that answers for a renewal that failed** (`goOnWithNewest`) is asked about first when a sign-out of
+  this browser left the id of its session, and does not answer when Supabase says it is over or does not say.
 - **An older copy may say who is visiting** (the `getClaims` wrapper of `createSessionClient`) when the renewal of the session
   read fails for no reason of the session, its token has run out and the browser has another copy of it with a token still
   good, which the keys the process has say that Supabase signed. Of several, eight at most, the first one that is signed.
@@ -566,8 +573,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   for each server process every ten minutes, and one for each other session with a good token, `MAX_OTHER_SESSIONS`
   (eight) at most. At a renewal, one more for each kept one with a good token, eight at most. A renewal writes `follows`,
   28 characters more of session in the cookie. When the one read is over, one call for each other one of the same person until one is good,
-  eight at most. When a sign-out left the id of the one read, or its token names no key that is published, one more for
-  each client, and in the second case another when Supabase refuses it with a code that does not say that the session is
+  eight at most. When a sign-out left the id of the one read, or of a copy that would take its place, or the token of
+  the one read names no key that is published, one more for each client (in up to the time limit when Supabase does not
+  answer), and in the second case another when Supabase refuses it with a code that does not say that the session is
   over (`bad_jwt`). No token is asked about twice (`askAbout`, `RefreshState.users`, `endedTokens`), but for one no key
   can
   verify, as said above, and all of it shares the deadline of the client: what has no answer by then, fails or
@@ -613,7 +621,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   out (32 at most, 1,184 characters; no token), with the attributes of the session cookie, for the life
   of the longest access token it found, an hour at least and a week at most (`lifeOf`). A visit still running may
   write its cookies after the sign-out, and its access token would be good until it ran out. So when the session read
-  is one of those, the visit asks Supabase: if it is over, the visitor is nobody and the cookies are removed; if
+  is one of those, or a copy of it that would take the place of the one read, and that token is still good, the visit
+  asks Supabase (not after a renewal that hung, `skipRenewal`, which leaves no time to): if it is over, the visitor is
+  nobody and the cookies are removed; if
   not, everything goes on as before. **A planted one signs nobody out:** it makes each client of a visit
   ask once more, makes the visit not fall back to a session it names and, while Supabase does not
   answer that call, makes the visitor nobody for that request, with the cookies left as they were.
