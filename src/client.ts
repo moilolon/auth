@@ -1,10 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { authCall, hasTimeLimit, requestUrl } from "./auth-call.ts";
+import { authCall, hasTimeLimit, isExchange, requestUrl } from "./auth-call.ts";
 import { browserOf, isRemoval } from "./browser.ts";
 import { chooseOf } from "./choose.ts";
 import { authUrlOf, type AuthConfig } from "./config.ts";
-import { cookieOptions, hostOnlyName, isKeptCookie, signedInCookieName } from "./cookies.ts";
+import { cookieOptions, hostOnlyName, isKeptCookie, isVerifierCookie, signedInCookieName } from "./cookies.ts";
 import { guardFetch } from "./guard.ts";
 import { hasKeyOf, hasKeys, knownKeys, namesKey, rememberKeys, signatureChecker } from "./keys.ts";
 import { isUnexpired, lastsLongest, MARGIN_MS, MAX_OTHER_SESSIONS, MAX_SESSIONS } from "./rank.ts";
@@ -63,6 +63,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     signingOut: false,
     // How many sign-outs of this client are on their way.
     leavingNow: 0,
+    // This client has a sign-in of its own: it stored a PKCE verifier, or asked to exchange a code.
+    hasFlow: false,
+    // @supabase/ssr gives the cache headers with its first write only: kept from one that wrote nothing, for the next.
+    heldHeaders: {},
     // While supabase-js signs out, with any scope: a renewal then is for a token to do it with.
     isRevoking: false,
     // Somebody has called `signOut`, with any scope, also when it still waits for a sign-in.
@@ -176,9 +180,19 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         // After a renewal that failed nothing is removed, but for the chunks a session written now has no use for:
         // somebody signed in, and the new one would not read with them.
         const hasSession = (cookies as CookieToSet[]).some((cookie) => isSession(cookie) && !isRemoval(cookie));
+        // supabase-js removes the PKCE verifiers with a session it drops, and a visit would so break the sign-in this
+        // browser has under way: its callback could not exchange the code. Only a client with a sign-in of its own
+        // removes them here. A sign-out and `clearVerifiers` write their removals without coming through here.
+        shared.hasFlow ||= (cookies as CookieToSet[]).some((cookie) => !isRemoval(cookie) && isVerifierCookie(cookie.name, url));
         const toWrite = (cookies as CookieToSet[]).filter((cookie) => !isRemoval(cookie) ||
-          !((state.transientFailure && !hasSession) || shared.signingOut || (store.keepsHostOnly && isHostOnly(cookie))));
-        if (toWrite.length === 0) return;
+          !((state.transientFailure && !hasSession) || shared.signingOut || (store.keepsHostOnly && isHostOnly(cookie)) ||
+            (!shared.hasFlow && isVerifierCookie(cookie.name, url))));
+        // Without a verifier among them nothing is held: a visit with none answers as it did.
+        if (toWrite.length === 0) {
+          if ((cookies as CookieToSet[]).some((cookie) => isVerifierCookie(cookie.name, url))) Object.assign(shared.heldHeaders, headers);
+          return;
+        }
+        headers = { ...shared.heldHeaders, ...headers };
         // Of several sign-ins at once supabase-js writes the one it saved last, which may not be the one answered last:
         // the last one is then that, or neither would be written. A code written alone says nothing of it: the cookies
         // read may still have another of them, and the next renewal would change the visitor.
@@ -217,6 +231,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     global: {
       fetch: (input, init) => {
         const call = authCall(requestUrl(input), init?.method ?? "GET", authUrl);
+        if (call === "sign-in" && isExchange(requestUrl(input))) shared.hasFlow = true;
         if (!hasTimeLimit(call)) return guarded(input, init);
         return sharing(async () => {
           // With the scope `local` supabase-js says that nobody is signed in, and waits for whoever hears of it, before

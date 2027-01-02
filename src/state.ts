@@ -197,6 +197,8 @@ export interface SharedState {
   another: (config: AuthConfig, store: CookieStore, deps: ClientDeps) => SessionClient;
   signingOut: boolean;
   leavingNow: number;
+  hasFlow: boolean;
+  heldHeaders: Record<string, string>;
   isRevoking: boolean;
   hasToSignOut: boolean;
   isVisit: boolean;
