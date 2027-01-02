@@ -122,6 +122,7 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
     const both = [...good, ...kept.filter(({ accessToken }) => accessToken)];
     // Not one of a session that a sign-out of this browser left the id of: nothing here says that it goes on.
     shared.seenCopies = both.filter(({ id }) => id !== undefined && !signedOut.includes(id));
+    shared.signedOut = signedOut;
     const latest = shared.signingOut ? [] : latestIn(all);
     const isIn = (one?: StoredSession) => one?.id !== undefined && latest.includes(one.id);
     const hasLatest = [...both, ...kept].some(isIn);
@@ -150,18 +151,31 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
     const mine = await firstSigned(own, upTo(PATIENCE), true);
     if (!mine && short) return giving(short);
     const read = mine ?? last;
-    const isMarked = !shared.signingOut && read?.id !== undefined && signedOut.includes(read.id) && (read.exp ?? 0) * 1000 > Date.now();
-    const isOut = isMarked && (await isOver(read, needsRenewal(read) ? left() / 2 : left()));
-    // Supabase did not say: this request has no session, and nothing is written.
-    if (isMarked && isOut === undefined) return without;
-    if (isOut) {
+    // A session a sign-out of this browser left the id of is not taken at the word of a token that is still good, of
+    // whichever copy: Supabase is asked about it first.
+    const isMarked = (one?: StoredSession) =>
+      !shared.signingOut && one?.id !== undefined && signedOut.includes(one.id) && (one.exp ?? 0) * 1000 > Date.now();
+    // What is read in the place of such a one when Supabase says it is over, or does not say. Nothing when it goes on.
+    const insteadOf = async (one: StoredSession): Promise<Cookie[] | undefined> => {
+      const isOut = await isOver(one, needsRenewal(one) ? left() / 2 : left());
+      // Supabase did not say: this request has no session, and nothing is written.
+      if (isOut === undefined) return without;
+      if (!isOut) return undefined;
       state.until = end;
-      state.done.push(...both.filter(({ id }) => id === read.id));
-      const next = await nextOf(read, all, end);
+      state.done.push(...both.filter(({ id }) => id === one.id));
+      const next = await nextOf(one, all, end);
       // `{}` is what supabase-js takes for a session that is broken, and removes.
       if (!next) return [...without, { name: sessionCookieName(url), value: "{}" }];
       return next === "unknown" ? without : giving(next);
+    };
+    if (isMarked(read)) {
+      const instead = await insteadOf(read!);
+      if (instead) return instead;
     }
+    // Another copy than the one read, when nothing was asked of that session yet: the one read has run out, or is of
+    // another session. With nothing to ask, no turn more is taken.
+    const taking = (one: StoredSession): Cookie[] | Promise<Cookie[]> =>
+      isMarked(one) && !(one.id === read?.id && isMarked(read)) ? insteadOf(one).then((instead) => instead ?? giving(one)) : giving(one);
     const asRead = read === last ? cookies : giving(read!);
     // When the last cookie has none, the chunks sent may be of two people. Then only the session every host
     // has will do: another would be written for the domain, and the hosts that read that one would change
@@ -174,7 +188,7 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
       const under = read && lastIn((all.at(-1) ?? []).filter(({ value }) => !read.text?.includes(value)));
       const copies = both.filter(({ id }) => id && id === under?.id);
       const other = (await firstSigned(copies, upTo(PATIENCE), false, needs)) ?? (await firstSigned(others, upTo(PATIENCE), false, needs));
-      return other ? giving(other) : asRead;
+      return other ? taking(other) : asRead;
     }
     // The newer one may be of this host alone. Then the others have the older one, and may send it at the
     // same time: Supabase takes the refresh token before the last one, but not the one before that. So
@@ -214,7 +228,7 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
     // Nor is the one read waited for, when it names another key and the one that runs out last is not next to it.
     const isReadWaitedFor = () => canTell(read!) || isSentAnyway([chosen!, ...lasting.filter((one) => signed.has(one))].toSorted(lastsLongest)[0]!);
     if (isNext && isReadWaitedFor() && (await isSignedBy(read!.accessToken, known))) return asRead;
-    return chosen ? giving(chosen) : asRead;
+    return chosen ? taking(chosen) : asRead;
   }
   // The session in the cookie of the host alone, when its chunks are mixed with those of somebody else's for the
   // domain: the one with no mark while the other has it. Not another one of the same person, as a kept one: it
@@ -386,7 +400,10 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
     for (const one of newer) {
       if (!(await (isOneLeftOut ? isSignedNow : isSigned)(one.accessToken))) continue;
       isOneLeftOut = isBefore(one) && Boolean(await isSignedNow(read.accessToken));
-      if (!isOneLeftOut) return answerOf(one);
+      if (isOneLeftOut) continue;
+      // Supabase is asked about a session a sign-out of this browser left the id of, as in `choose`.
+      if (shared.signedOut.includes(one.id!) && (await isOver(one, left())) !== false) return undefined;
+      return answerOf(one);
     }
     return undefined;
   }
