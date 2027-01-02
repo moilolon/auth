@@ -146,8 +146,9 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       challenge that flow sent (PKCE): it signs nobody in by itself, and a code of another flow is refused with it. That
       flow is one this browser started, and could be finished before the visit too.
     - **How long it stays,** when that sign-in is never finished: until `clearVerifiers` at a callback, a sign-out with
-      the scope `local` or `global`, a newer flow (which writes over the current one and evicts the oldest of five), or
-      the 400 days of its cookie, as in a browser that had no session.
+      the scope `local` or `global`, a newer flow (which writes over the current one and evicts the oldest of five, but
+      for one started on a client whose session was dropped: *The limits that stay*), or the 400 days of its cookie, as
+      in a browser that had no session.
   @supabase/ssr gives the cache headers with its first write only, which may be one of those left out: they are kept for
   the next one (`heldHeaders`).
 - **A call of Supabase Auth is known by its whole address** (`authCall`, with `authUrlOf` of `config.ts`), never by how it
@@ -755,10 +756,16 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       cookie read last is one of those, no signed one is the one read, so 33 signed ones in all already make a
       global sign-out, and 32 do not.
 - **The limits that stay.** The README lists none; keep them here, exact, each with what would close it:
-    - **A client that has itself found a session over reads the PKCE verifiers as removed** (supabase-js keeps that in
-      memory, also since 0.3.5, when their cookies stay): `exchangeCodeForSession` of that same client fails. A callback
-      that exchanges the code on a client that has not read the session first, or after `proxy.ts`, which is another
-      client, is not affected. Closing it would take changing what supabase-js holds.
+    - **A client whose session supabase-js has dropped reads the PKCE verifiers as removed:** Supabase said that it is
+      over, or its token has run out and its renewal failed for whatever reason. supabase-js keeps that in memory, also
+      since 0.3.5, when their cookies stay. Closing it would take changing what supabase-js holds. So:
+        - `exchangeCodeForSession` of that same client fails, also behind a `proxy.ts` that Supabase did not answer. A
+          callback that exchanges the code before it reads the session, as the one of home, is not affected;
+        - a sign-in started on that client leaves an index with its own flow alone: the verifiers of the ones before
+          stay, some 200 characters each, and no newer flow evicts them. Until 0.3.4 they were removed when the session
+          was over. Start a sign-in on a client that has not read the session;
+        - when the session is dropped at the very moment a sign-in starts on that client, the verifier just written may
+          go too, as until 0.3.4, and that sign-in fails once.
     - **A session whose refresh token was used** (`refresh_token_already_used`) may have an access token
       that is good until it runs out: at moilolon.com, ten minutes after it was given. Ending it takes that token
       or an admin key, and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase

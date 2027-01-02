@@ -224,7 +224,7 @@ for (const domain of [".moilolon.com", undefined]) {
           const after = createRouteClient(new NextRequest(CALLBACK, { headers: { cookie: jar.header() } }), NextResponse.json(null));
           assert.equal((await after.auth.getClaims()).data?.claims.session_id, "new");
           // The client that exchanged the code still removes the verifier it used.
-          assert.ok(!jar.header().includes(`${flowId ?? "unnamed"}-code-verifier`));
+          assert.ok(!jar.header().includes(`${COOKIE_NAME}${flowId ? `-flow-${flowId}` : ""}-code-verifier`));
 
           clearVerifiers(new Request(CALLBACK, { headers: { cookie: jar.header() } }), callback);
           jar.receive(callback.headers.getSetCookie());
