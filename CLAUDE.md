@@ -55,7 +55,15 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   other sessions), `keys.ts` (whether Supabase signed a token), `refusal.ts` (what `proxy.ts` tells of a
   renewal refused), `safe-next.ts` (`safeNext`, `allowedOrigin`), `matcher.ts`. Only
   `next.ts` imports Next.js (`cookies()`, `headers()`, `redirect`, `NextResponse`) and binds the
-  rest to a request.
+  rest to a request. `index.ts` is what the package exports.
+- **The parts of one client.** `createSessionClient` makes one object for each client (`shared`, a `SharedState`) and
+  calls each maker once, in this order, as a maker takes what it uses of the ones made before it: `turnsOf(shared)`,
+  `browserOf(shared)`, `chooseOf(shared, turns, browser)`, and `settleOf` and `signOutOf`, which take those four. Each
+  one holds its functions, and what changes of a client is in `shared`, never in a maker or in a module (but `written`
+  in `browser.ts`, which goes by the store the clients write on), as a process has many clients and a sign-out makes
+  more. What is made later (`isSigned`, `loadKeys`, the `signOut` and `setSession` of supabase-js) and another client
+  (`another`) are reached through `shared`. So no module taken out of `client.ts` imports it, also for types: none of
+  those of the makers, nor `auth-call.ts`, `within.ts`, `answers.ts`, `rank.ts`, `state.ts` or `guard.ts`.
 - **The rules a site takes, and does not write again** (since 0.3.0; home and dashboard had each its own copy).
   Every one reads the environment by itself, and the ones that do not ask who is visiting need nothing of Supabase set:
     - **Nobody or unknown** (`readVisitor`, `getVisitor`, `UNKNOWN`, `saysNobody`). `readSession` and `readVisitor` are
