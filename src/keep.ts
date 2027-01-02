@@ -1,5 +1,5 @@
 // What a visit writes to keep the sessions it takes from the session cookies: only which cookies, and
-// what they hold. When it does is in `client.ts`.
+// what they hold. When it does is in `settle.ts`.
 import type { AuthConfig } from "./config.ts";
 import { cookieOptions, cookieRemoval, isKeptCookie, keptCookieName, NOT_ALL_KEPT } from "./cookies.ts";
 import { distinct, keptCookiesOf, keptSessions, type Cookie, type StoredSession } from "./stored-session.ts";

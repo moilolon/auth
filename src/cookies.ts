@@ -30,7 +30,7 @@ export function isSessionCookie(name: string, supabaseUrl: string): boolean {
 }
 
 /**
- * Where a visit keeps a session it takes from the session cookies (`client.ts`), until a sign-out
+ * Where a visit keeps a session it takes from the session cookies (`settle.ts`), until a sign-out
  * revokes it: a name of its own for each, whole or in chunks. supabase-js does not read it.
  */
 export const keptCookieName = (id: string, supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-kept-${id}`;
@@ -56,7 +56,7 @@ export const signedInCookieName = (supabaseUrl: string): string => `${sessionCoo
 /**
  * Which session a host goes on with when the one of the domain is of somebody else: its `session_id`, a
  * dot and what `signedInCookieName` had then, and no token. A cookie of the host alone, in place of the session
- * cookie it had there, which said the same (`settling` in `client.ts`). Of no use once the browser does not
+ * cookie it had there, which said the same (`settling` in `settle.ts`). Of no use once the browser does not
  * have that session, or when somebody signs in later in any host.
  */
 export const personCookieName = (supabaseUrl: string): string => `${sessionCookieName(supabaseUrl)}-person`;
