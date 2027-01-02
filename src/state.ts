@@ -1,5 +1,5 @@
 import type { SupabaseClient, AuthError } from "@supabase/supabase-js";
-import type { ClientDeps, CookieStore } from "./client.ts";
+import type { ClientDeps, CookieStore, SessionClient } from "./client.ts";
 import type { AuthConfig } from "./config.ts";
 import type { Refusal } from "./refusal.ts";
 import { claimsOf, type Cookie, type StoredSession, type TokenClaims } from "./stored-session.ts";
@@ -115,6 +115,16 @@ export interface SharedState {
   onlyItsSession: boolean;
   timeoutMs: number;
   onlyOf: string | undefined;
+  /** Whether Supabase signed a token, by the keys of the project (`signatureChecker`). */
+  isSigned: (token: string) => Promise<boolean | undefined>;
+  /** Asks for those keys. */
+  loadKeys: () => Promise<unknown>;
+  /** The `signOut` of supabase-js, which ends the session it reads and no other. */
+  supabaseSignOut: SupabaseClient["auth"]["signOut"];
+  /** The `setSession` of supabase-js, before this package wraps it. */
+  supabaseSetSession: SupabaseClient["auth"]["setSession"];
+  /** Another client, with a state of its own: `createSessionClient`, which the modules that take this do not import. */
+  another: (config: AuthConfig, store: CookieStore, deps: ClientDeps) => SessionClient;
   signingOut: boolean;
   leavingNow: number;
   isRevoking: boolean;
