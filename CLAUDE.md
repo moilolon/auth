@@ -45,6 +45,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
   `browser.ts` (what one client reads and writes of the browser's cookies: `browserOf`),
+  `choose.ts` (which session a client reads, and what it asks Supabase about a token: `chooseOf`),
   `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the
@@ -294,7 +295,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   to a renewal makes it write, or to the question about a session signed out, and nothing else.
   A mix of chunks that is no JSON is no reason to remove them. Through `cookies()` it does not remove those of the
   host alone either (`CookieStore.keepsHostOnly`), as they may be of another session.
-- **Which session is read** (`choose` in `client.ts`). When the browser sends two session cookies of
+- **Which session is read** (`choose` in `choose.ts`). When the browser sends two session cookies of
   one name, every client, `proxy.ts` and the pages read the last one, but for this:
     - **Of two copies of one session, the newest** (session cookies and kept ones), because Supabase
       ends a session when an old refresh token comes back. A renewal marks the session as written for
