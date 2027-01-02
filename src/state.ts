@@ -159,7 +159,7 @@ export interface SessionClient {
   state: RefreshState;
 }
 
-/** A sign-in or a sign-out of a client that has its turn, or waits for it. */
+/** A sign-in or a sign-out of a client: one that waits for its turn, that has it or that has ended. */
 export interface Running {
   /** When its turn came. */
   began: Promise<number>;
@@ -168,7 +168,8 @@ export interface Running {
 
 /**
  * What the parts of one session client share: what it was made with, and what it keeps from one call to another.
- * `createSessionClient` makes one, and says there what each one with no comment here is.
+ * `createSessionClient` makes one, and says there what each one from `signingOut` on is. Those before that have no
+ * comment here are what the client was made with (`ClientDeps` says what each of its own is) and what comes of that.
  */
 export interface SharedState {
   config: AuthConfig;

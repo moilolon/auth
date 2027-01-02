@@ -85,10 +85,11 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // What has no limit, as a sign-in or a data query, takes no part in it: it would use up the one of the rest.
     doing: 0,
     deadline: 0,
-    // What Supabase was asked about each access token, by that token (`askAbout` in `choose.ts`): once for each.
+    // What Supabase says of each access token this client asks it about, by that token: once for each (`askAbout` in
+    // `choose.ts`).
     asked: new Map(),
-    // The cookies `getAll` (`choose.ts`) chose from last. supabase-js reads them several times in each call: the answer
-    // is the same while they are.
+    // What `getAll` (`choose.ts`) chose from last: the cookies, and what else the choice goes by. supabase-js reads
+    // them several times in each call: the answer is the same while that is.
     chosenFrom: "",
     // The sessions somebody signed in with that a sign-out ends and removes the cookies of. One it no longer waited for may
     // be on its way to the browser, which would show it, over as it is.
@@ -102,7 +103,8 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     // supabase-js saves the new session for that one, and the call that signs in finds nothing left to write: it would
     // return first, and the route answer without the cookies of the others.
     saving: undefined,
-    // The sign-ins and the sign-outs of this client that have their turn or wait for it (`after` in `turns.ts`).
+    // Every sign-in and every sign-out of this client, in the order they were called, also once they have ended
+    // (`after` in `turns.ts`).
     entering: [],
     leaving: [],
   };
@@ -114,6 +116,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
   const { getAll, toldOf, isNever, goOnWithAnother, goOnWithNewest, askAbout, isSignedNow } = choose;
   const { settling, afterWriting, isOutdated, ofHostAlone } = settleOf(shared, turns, browser, choose);
   const { signOutInTurn } = signOutOf(shared, turns, browser, choose);
+  // While `call` is on its way, the session read is the last copy issued (`readsLast` in `choose.ts`).
   function readingLast<T>(call: () => Promise<T>): Promise<T> {
     shared.givingBack += 1;
     const answer = call();

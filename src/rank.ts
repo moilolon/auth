@@ -18,7 +18,8 @@ export const MAX_OTHER_SESSIONS = 8;
 
 /**
  * How many it revokes one by one in all. A header of 16 KB, the most Node.js takes, does not hold as many.
- * Of the ones Supabase signed beyond them, it signs out of everywhere the people they are of (`endAll`).
+ * Of the ones Supabase signed beyond them, it signs out of everywhere the people they are of (`endAll` in
+ * `sign-out.ts`).
  */
 export const MAX_SESSIONS = 32;
 
@@ -45,7 +46,8 @@ export function issueOf(sessions: StoredSession[]): (session: StoredSession) => 
 }
 // The order of the copies of one session: before all, those with a token that needs no renewal, as nothing is sent of
 // them, and then the last one issued, as Supabase ends a session when an old refresh token comes back. `needs` says
-// which ones need it: all of them, when the one read is sent or written whatever its token (`readingLast`).
+// which ones need it: all of them, when the one read is sent or written whatever its token (`readingLast` in
+// `client.ts`).
 export type Needs = (session: StoredSession) => boolean;
 export function newestFirst(sessions: StoredSession[], needs: Needs = needsRenewal): (a: StoredSession, b: StoredSession) => number {
   const issuedAt = issueOf(sessions);

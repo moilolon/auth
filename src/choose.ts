@@ -53,9 +53,10 @@ export function chooseOf(shared: SharedState, turns: ReturnType<typeof turnsOf>,
   const { left, sharing, by } = turns;
   const { isSession, lists } = browser;
 
-  // Then the one read is the last copy issued, as when all need a renewal (`choose`): an older one with a token still
-  // good would go back to Supabase two renewals behind, or over the newest. Not in a sign-out, which asks for all of them
-  // (but with the scope `others`, which reads one).
+  // While `refreshSession()` or `updateUser()` is on its way (`givingBack`), the one read is the last copy issued, as
+  // when all need a renewal (`choose`): an older one with a token still good would go back to Supabase two renewals
+  // behind, or over the newest. Not in a sign-out, which asks for all of them (but with the scope `others`, which reads
+  // one).
   const readsLast = () => shared.givingBack > 0 && !shared.signingOut;
 
   // Only a visit goes by what `proxy.ts` said. A sign-out asks again, as a session is ended only with a token Supabase
