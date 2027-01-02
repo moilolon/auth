@@ -187,12 +187,10 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         const toWrite = (cookies as CookieToSet[]).filter((cookie) => !isRemoval(cookie) ||
           !((state.transientFailure && !hasSession) || shared.signingOut || (store.keepsHostOnly && isHostOnly(cookie)) ||
             (!shared.hasFlow && isVerifierCookie(cookie.name, url))));
-        // Without a verifier among them nothing is held: a visit with none answers as it did.
-        if (toWrite.length === 0) {
-          if ((cookies as CookieToSet[]).some((cookie) => isVerifierCookie(cookie.name, url))) Object.assign(shared.heldHeaders, headers);
-          return;
-        }
+        // @supabase/ssr does not give the cache headers again, so what writes nothing holds them for the next write: a
+        // response that sets or removes a session cookie must never be cacheable.
         headers = { ...shared.heldHeaders, ...headers };
+        if (toWrite.length === 0) return void Object.assign(shared.heldHeaders, headers);
         // Of several sign-ins at once supabase-js writes the one it saved last, which may not be the one answered last:
         // the last one is then that, or neither would be written. A code written alone says nothing of it: the cookies
         // read may still have another of them, and the next renewal would change the visitor.
@@ -209,7 +207,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
         if (shared.isApart && !state.signedIn && !shared.signingOut) return void (await write(await ofHostAlone(list), headers));
         const settle = await settling(list);
         // Somebody may sign in meanwhile, and what is then written is of the session before, which the sign-in keeps.
-        if (isOutdated(list)) return;
+        if (isOutdated(list)) return void Object.assign(shared.heldHeaders, headers);
         if (!(await write(list, headers))) return;
         const more = await settle();
         // By now the session of a sign-in may have been renewed, as when the clock of the host is ahead by the life of
