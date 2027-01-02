@@ -121,6 +121,8 @@ export interface SharedState {
   loadKeys: () => Promise<unknown>;
   /** The `signOut` of supabase-js, which ends the session it reads and no other. */
   supabaseSignOut: SupabaseClient["auth"]["signOut"];
+  /** The `setSession` of supabase-js, before this package wraps it. */
+  supabaseSetSession: SupabaseClient["auth"]["setSession"];
   /** Another client, with a state of its own: `createSessionClient`, which the modules that take this do not import. */
   another: (config: AuthConfig, store: CookieStore, deps: ClientDeps) => SessionClient;
   signingOut: boolean;

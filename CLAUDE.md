@@ -37,7 +37,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **Layout.** The logic takes what it needs as arguments and does not import `next`:
   `config.ts` (the environment; `readCookieConfig` and `readAddresses` are the parts that need nothing
   of Supabase), `cookies.ts` (cookie options, and the ones of a site's own cookie: `sharedCookieOptions`,
-  `sharedCookieRemovals`), `client.ts` (the Supabase client), `state.ts` (what one client knows
+  `sharedCookieRemovals`), `client.ts` (the Supabase client), `turns.ts` (the time limit all that a call
+  of the site asks shares, and the turns of the writes, the sign-ins and the sign-outs of one client: `turnsOf`), `state.ts` (what one client knows
   of its session: what Supabase answered it, and who signed in with it; `hasLostSession`; and `SharedState`, what the
   parts of that client share),
   `guard.ts` (the refresh guard: the `fetch` of that client), `auth-call.ts` (which call of
@@ -126,7 +127,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   path of a file of Storage: one at `…/files/u1/auth/v1/.well-known/jwks.json` would be the signing keys of the whole
   process, and who wrote it anybody they liked. The same goes for the user, the token endpoint (a file with a session
   would be a sign-in) and the sign-out. `SUPABASE_URL` may have a path or end in a slash.
-- **Time limit** (`client.ts`, `guard.ts` and `within.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site
+- **Time limit** (`client.ts`, `turns.ts`, `guard.ts` and `within.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site
   to a client asks
   (the signing keys, the refresh, `GET /auth/v1/user`, what a visit asks about other sessions) shares one
   deadline (`sharing`, `left`), from the first thing it does; no call has a limit of its own, and with no
