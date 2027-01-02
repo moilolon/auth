@@ -44,6 +44,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   `guard.ts` (the refresh guard: the `fetch` of that client), `auth-call.ts` (which call of
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
+  `browser.ts` (what one client reads and writes of the browser's cookies: `browserOf`),
   `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
   `session.ts` (`getClaims` read as a session or as a visitor, `requireRoleWith`, the redirects, `loginUrl`,
   `noAccessUrl`), `stored-session.ts` (the sessions some cookies hold), `keep.ts` (the cookies that keep the

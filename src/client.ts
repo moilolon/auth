@@ -2,6 +2,7 @@ import { createServerClient } from "@supabase/ssr";
 import { AuthError, type SupabaseClient } from "@supabase/supabase-js";
 import { aboutToken, errorOf, GONE, isDone, OVER, transientRefreshFailure, userIn } from "./answers.ts";
 import { authCall, hasTimeLimit, refreshRequest, requestUrl } from "./auth-call.ts";
+import { browserOf, isRemoval } from "./browser.ts";
 import { authUrlOf, type AuthConfig } from "./config.ts";
 import {
   cookieOptions,
@@ -9,8 +10,6 @@ import {
   hostOnlyName,
   hostOnlyRemovals,
   isKeptCookie,
-  isSessionCookie,
-  isVerifierCookie,
   keptCookieName,
   neverCookieName,
   NOT_ALL_KEPT,
@@ -122,14 +121,8 @@ export interface ClientDeps {
   onlyOf?: string;
 }
 
-// What a client has written the session cookies on. The sessions the browser sent are dealt with by
-// then: a sign-out revoked them, or a visit kept them.
-const written = new WeakSet<object>();
-
 const LEFT_OUT = "The browser holds more sessions than one sign-out revokes: some may still be valid";
 const UNASKED = "The session could not be renewed, so the others were not signed out";
-
-const isRemoval = (cookie: CookieToSet) => cookie.value === "" || cookie.options?.maxAge === 0;
 
 export interface SessionClient {
   client: SupabaseClient;
@@ -217,9 +210,7 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     leaving: [],
   };
   const { restart, left, sharing, by, inTurn, saved, enter, after } = turnsOf(shared);
-  const isSession = ({ name }: Cookie) => isSessionCookie(name, url);
-  const ofThisProject = (name: string) =>
-    [personCookieName(url), signedInCookieName(url), neverCookieName(url)].includes(name) || [isSessionCookie, isKeptCookie, isVerifierCookie].some((is) => is(name, url));
+  const { isSession, ofThisProject, isHostOnly, seen, lists, write } = browserOf(shared);
   // Then the one read is the last copy issued, as when all need a renewal (`choose`): an older one with a token still
   // good would go back to Supabase two renewals behind, or over the newest. Not in a sign-out, which asks for all of them
   // (but with the scope `others`, which reads one).
@@ -232,15 +223,6 @@ export function createSessionClient(config: AuthConfig, store: CookieStore, deps
     answer.then(end, end);
     return answer;
   }
-  const isHostOnly = ({ options }: CookieToSet) => config.cookieDomain !== undefined && !options.domain;
-  const seen = async () => [store.getAll(), ...((await store.seen?.()) ?? [])];
-  // The places that still say what the browser has: not what it sent, once a client has written.
-  const lists = async () => (store.target && written.has(store.target) ? [store.getAll()] : await seen());
-  const write = async (list: CookieToSet[], headers: Record<string, string>): Promise<boolean> => {
-    if ((await store.setAll(list, headers)) === false) return false;
-    if (store.target && list.some(isSession)) written.add(store.target);
-    return true;
-  };
 
   // Nobody asks here who is visiting.
   const isForNobody = () => onlyItsSession || shared.signingOut || shared.isRevoking;
