@@ -266,12 +266,13 @@ describe("a cookie of the host alone, with AUTH_COOKIE_DOMAIN", () => {
     assertBoth(lines, [verifier]);
   });
 
-  it("updateSession removes it too when Supabase rejects the session", async () => {
+  it("updateSession removes the session of both when Supabase rejects it, and no verifier", async () => {
     const exp = Math.floor(Date.now() / 1000) - 60;
     const { value } = sessionCookie(await signToken(await makeKey(), { exp }), { expires_at: exp });
     const supabase = fakeSupabase({ token: () => json(400, { code: "refresh_token_not_found" }) });
     const response = await updateSession(visit(`${COOKIE_NAME}=${value}; ${verifier}=x`), { fetch: supabase.fetch });
-    assertBoth(response.headers.getSetCookie(), [COOKIE_NAME, verifier]);
+    assertBoth(response.headers.getSetCookie(), [COOKIE_NAME]);
+    assert.deepEqual([...new Set(response.headers.getSetCookie().map(nameOf))], [COOKIE_NAME]);
   });
 
   it("both removals of a renewal Supabase refuses survive that merge, and a session renewed has no past expiry", async (t) => {

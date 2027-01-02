@@ -185,9 +185,9 @@ export async function updateSession(request: NextRequest, deps: ClientDeps = {})
   let response = NextResponse.next({ request: { headers: requestHeaders } });
   if (!isRefreshable(request.nextUrl.pathname)) return response;
 
-  // supabase-js writes in several goes (a rejected session: each pending verifier, their index and
-  // then the rest) and each one builds the response again, so what was written before is kept here:
-  // those cookies are already off the request, and no later code could remove them.
+  // supabase-js may write in several goes (a renewal or a removal, and then what settles it) and each one builds
+  // the response again, so what was written before is kept here: those cookies are already off the request, and no
+  // later code could remove them.
   const config = readConfig();
   const written = new Map<string, CookieToSet>();
   const writtenHeaders: Record<string, string> = {};

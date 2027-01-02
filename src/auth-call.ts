@@ -20,6 +20,9 @@ export function authCall(url: string, method: string, authUrl: string): AuthCall
   return /^(signup|(.+\/)?verify)$/.test(path) ? "sign-in" : undefined;
 }
 
+// The one that trades the code of a sign-in for its session, with the verifier of that sign-in.
+export const isExchange = (url: string): boolean => new URL(url).searchParams.get("grant_type") === "pkce";
+
 // The calls a page waits for before it knows who is visiting, and the one a sign-out waits for.
 export const hasTimeLimit = (call?: AuthCall) => call === "keys" || call === "user" || call === "renewal" || call === "sign-out";
 
