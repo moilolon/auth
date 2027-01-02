@@ -37,7 +37,8 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
 - **Layout.** The logic takes what it needs as arguments and does not import `next`:
   `config.ts` (the environment; `readCookieConfig` and `readAddresses` are the parts that need nothing
   of Supabase), `cookies.ts` (cookie options, and the ones of a site's own cookie: `sharedCookieOptions`,
-  `sharedCookieRemovals`), `client.ts` (the Supabase client and the refresh guard), `auth-call.ts` (which call of
+  `sharedCookieRemovals`), `client.ts` (the Supabase client), `state.ts` (what Supabase
+  answered to one client), `guard.ts` (the refresh guard: the `fetch` of that client), `auth-call.ts` (which call of
   Supabase Auth a request is, and the renewal one), `within.ts` (the time limit of a call), `answers.ts` (the codes of
   Supabase, what an answer says, the ones made up for supabase-js, and `saysNobody`),
   `rank.ts` (which of the copies of a session goes first, and how many sessions are looked at),
@@ -83,7 +84,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
     - **`loginUrl(next?)` and `noAccessUrl()`**: what `requireRole` redirects to (`loginRedirectUrl`), by
       `AUTH_LOGIN_URL` and `AUTH_ALLOWED_HOSTS`. Home's marker cookie (`moilolon-session`) is home's own: nothing of
       it is here.
-- **The refresh guard** (`client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
+- **The refresh guard** (`guard.ts` and `client.ts`): `@supabase/ssr` clears the cookie when supabase-js drops
   the session, and supabase-js drops it after a 429 (spike S2) and after any other refusal. The
   client wraps `fetch`: a refresh that fails is recorded, and from then on its cookie removals are
   not written, unless Supabase says that the session is over, by the code of its answer (`OVER`:
@@ -123,7 +124,7 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
   path of a file of Storage: one at `…/files/u1/auth/v1/.well-known/jwks.json` would be the signing keys of the whole
   process, and who wrote it anybody they liked. The same goes for the user, the token endpoint (a file with a session
   would be a sign-in) and the sign-out. `SUPABASE_URL` may have a path or end in a slash.
-- **Time limit** (`client.ts` and `within.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site to a client asks
+- **Time limit** (`client.ts`, `guard.ts` and `within.ts`, `AUTH_TIMEOUT_MS`, 5 s). All that one call of the site to a client asks
   (the signing keys, the refresh, `GET /auth/v1/user`, what a visit asks about other sessions) shares one
   deadline (`sharing`, `left`), from the first thing it does; no call has a limit of its own, and with no
   time left nothing is sent (`askWithin`). The body counts. A refresh that times out is a network error
