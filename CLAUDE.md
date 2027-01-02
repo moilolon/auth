@@ -149,12 +149,12 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
       the scope `local` or `global`, a newer flow (which writes over the current one and evicts the oldest of five, but
       for one started on a client whose session was dropped: *The limits that stay*), or the 400 days of its cookie, as
       in a browser that had no session.
-- **A response that sets or removes a session cookie is never cacheable** (`setAll` in `client.ts`). @supabase/ssr gives
+- **A response on which `createRouteClient` or `updateSession` sets or removes a session cookie says `no-store`**
+  (`setAll` in `client.ts`; what goes through `cookies()` does not: *The limits that stay*). @supabase/ssr gives
   the cache headers (`no-store` and the rest) with its first write only, and that one may write nothing here: every
   removal in it left out, or a renewal of the session before a sign-in. They are then kept (`heldHeaders`, of that client
   alone) and go with whatever it writes next. A response no cookie is written on gets none. A sign-out writes its
-  removals with a `Cache-Control: no-store` of its own. A store that cannot set headers gets none: `createClient`, which
-  writes through `cookies()`.
+  removals with a `Cache-Control: no-store` of its own, over the value there was.
 - **A call of Supabase Auth is known by its whole address** (`authCall`, with `authUrlOf` of `config.ts`), never by how it
   ends or by a part of it. supabase-js sends everything through the `fetch` of the client, and a visitor may choose the
   path of a file of Storage: one at `…/files/u1/auth/v1/.well-known/jwks.json` would be the signing keys of the whole
@@ -770,6 +770,13 @@ graph (`.claude/rules/orchestration.md` has the roles and the process).
           was over. Start a sign-in on a client that has not read the session;
         - when the session is dropped at the very moment a sign-in starts on that client, the verifier just written may
           go too, as until 0.3.4, and that sign-in fails once.
+    - **A session cookie written through `cookies()` goes with no cache header:** by `createClient`, and so by
+      `getSession`, `getVisitor` and `requireRole`, which use it. Next.js lets nobody set a header of the response from
+      there, and adds none to the answer of a route handler. So a route outside `proxy.ts` that renews a session, or
+      finds it over, answers with its `Set-Cookie` and no `Cache-Control`, unless the route sets one. Behind `proxy.ts`
+      the renewal is of `updateSession`, with its header, but for one that failed there and is then answered to the
+      page. It closes in the site: `Cache-Control: private, no-store` on the answer of every route handler that asks
+      who is visiting, or `createRouteClient` there.
     - **A session whose refresh token was used** (`refresh_token_already_used`) may have an access token
       that is good until it runs out: at moilolon.com, ten minutes after it was given. Ending it takes that token
       or an admin key, and the package has neither: `signOut` returns the error. A shorter JWT expiry in Supabase

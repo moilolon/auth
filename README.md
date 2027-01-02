@@ -66,8 +66,9 @@ never by the visitor, and it is checked against the token's signature, not again
 cookie says.
 
 A response on which `createRouteClient` or `updateSession` sets or removes a session cookie is
-marked not to be cached (`Cache-Control` with `no-store`). `createClient` writes through Next.js's
-`cookies()` and sets no header.
+marked not to be cached (`Cache-Control` with `no-store`). `createClient`, and `getSession`,
+`getVisitor` and `requireRole`, which use it, write through Next.js's `cookies()` and set no header: a
+route handler that calls them sets `Cache-Control: private, no-store` on its own answer.
 
 A renewal that fails because Supabase is busy (a 429) or unreachable, or because something other
 than the session is wrong (a hook of the project, a publishable key that is refused), never closes

@@ -88,8 +88,10 @@ for (const domain of [".moilolon.com", undefined]) {
     });
 
     // A sign-in answered between the answer to a renewal and its write, and written after it: what the renewal was
-    // going to write is of the session before, and is not written. No timing of the fake gets there, as a sign-in that
-    // begins its write sooner is given the headers too: so the test says that somebody has signed in, at that moment.
+    // going to write is of the session before, and is not written. Real calls get there, as with a session that is
+    // over, signing keys that are late and a sign-in meanwhile, but in every timing tried the sign-in had begun its own
+    // write by the time the first one ended, and is then given the headers too. So the test says that somebody has
+    // signed in, at that moment, and signs in after it.
     it("is on a sign-in written after a renewal that was of the session before", async () => {
       if (domain) process.env.AUTH_COOKIE_DOMAIN = domain;
       const key = await makeKey();
